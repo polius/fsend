@@ -88,39 +88,18 @@ highlights.
 ## Packaging
 
 Homebrew builds fsend from the tagged source release, so this repository
-carries no formula. The package lives in `Homebrew/homebrew-core` (or,
-until it is accepted, in `polius/homebrew-tap`): `brew create
---set-name fsend <tarball-url> --go` generates it, and `brew audit
---strict --new` and `brew test-bot` validate it. After acceptance
-BrewTestBot bumps it from `livecheck`, so a release needs no packaging
-step here.
-
-Three contracts that package depends on:
+carries no formula: it lives in `homebrew-core`, or in `polius/homebrew-tap`
+until accepted. Three contracts it depends on:
 
 - **Self-update is compiled out.** `-tags brew` sets `brewBuild`
-  (`cmd/fsend/brew.go`), which makes `--update` and `--uninstall` refuse
-  with E039 before any network or filesystem work. Homebrew requires the
-  behaviour to be disabled, not detected from the install path at runtime.
-- **Man pages come from a second build.** `-tags fsend_man` adds the
-  hidden `__man <dir>` command; the formula builds that binary, writes
-  `man1`, then builds the real one, so `cobra/doc` never ships.
-- **Completions keep cobra's shape.** `fsend completion <shell>` must
-  accept `bash`, `zsh`, `fish` and `powershell`: brew's
-  `generate_completions_from_executable(..., shell_parameter_format: :cobra)`
-  calls exactly that.
+  (`cmd/fsend/brew.go`), so `--update` and `--uninstall` refuse with E039.
+- **Man pages come from a second build.** `-tags fsend_man` adds the hidden
+  `__man <dir>` command, keeping `cobra/doc` out of the shipped binary.
+- **Completions keep cobra's shape.** `fsend completion <shell>` must accept
+  `bash`, `zsh`, `fish` and `powershell` (brew's `:cobra` helper).
 
-`checks.yml` compiles `-tags brew` and runs its refusal tests on every
-pull request; goreleaser's release hooks exercise `-tags fsend_man` and
-the completion command on every tag.
-
-**`go.mod`'s `toolchain` is the build floor.** Homebrew sets
-`GOTOOLCHAIN=local`, so a `toolchain` line ahead of core's `go` formula
-fails the build instead of downloading one. Core tracks the newest patch,
-so this only bites if go-patch.yml lands a bump before Homebrew does.
-
-The `polius/homebrew-tap` tap still ships a cask of the release binaries;
-`brew install polius/tap/fsend` keeps working until fsend lands in
-homebrew-core.
+`checks.yml` builds `-tags brew` and runs its refusal tests on every pull
+request.
 
 ## Terminal UI rules
 
