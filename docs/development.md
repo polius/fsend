@@ -85,21 +85,17 @@ release body lists the commit titles since the last tag, plus a footer
 (`release.footer` in `.goreleaser.yml`). Edit it on GitHub to add
 highlights.
 
-Once the tag is pushed, point `Formula/fsend.rb` at it in a follow-up
-commit; the script rewrites the `url` and its `sha256` from the tag's
-source archive:
-
-```sh
-scripts/bump-formula.sh v1.19.0
-```
-
 ## Packaging
 
-`Formula/fsend.rb` builds the released tarball from source, the way
-homebrew-core would. `.github/workflows/brew.yml` audits, installs and
-tests it on Apple Silicon and Intel whenever it changes.
+Homebrew builds fsend from the tagged source release, so this repository
+carries no formula. The package lives in `Homebrew/homebrew-core` (or,
+until it is accepted, in `polius/homebrew-tap`): `brew create
+--set-name fsend <tarball-url> --go` generates it, and `brew audit
+--strict --new` and `brew test-bot` validate it. After acceptance
+BrewTestBot bumps it from `livecheck`, so a release needs no packaging
+step here.
 
-Three contracts the formula depends on:
+Three contracts that package depends on:
 
 - **Self-update is compiled out.** `-tags brew` sets `brewBuild`
   (`cmd/fsend/brew.go`), which makes `--update` and `--uninstall` refuse
@@ -112,25 +108,18 @@ Three contracts the formula depends on:
   accept `bash`, `zsh`, `fish` and `powershell`: brew's
   `generate_completions_from_executable(..., shell_parameter_format: :cobra)`
   calls exactly that.
-- **`go.mod`'s `toolchain` is the build floor.** Homebrew sets
-  `GOTOOLCHAIN=local`, so a `toolchain` line ahead of core's `go` formula
-  fails the build instead of downloading one. Core tracks the newest
-  patch, so this only bites if go-patch.yml lands a bump before Homebrew
-  does.
 
-Check the formula locally the way CI does:
+`checks.yml` compiles `-tags brew` and runs its refusal tests on every
+pull request; goreleaser's release hooks exercise `-tags fsend_man` and
+the completion command on every tag.
 
-```sh
-brew tap-new --no-git local/fsend-prep && brew trust local/fsend-prep
-mkdir -p "$(brew --repo local/fsend-prep)/Formula"
-cp Formula/fsend.rb "$(brew --repo local/fsend-prep)/Formula/"
-brew audit --strict --new local/fsend-prep/fsend
-brew install --build-from-source local/fsend-prep/fsend
-brew test local/fsend-prep/fsend
-```
+**`go.mod`'s `toolchain` is the build floor.** Homebrew sets
+`GOTOOLCHAIN=local`, so a `toolchain` line ahead of core's `go` formula
+fails the build instead of downloading one. Core tracks the newest patch,
+so this only bites if go-patch.yml lands a bump before Homebrew does.
 
 The `polius/homebrew-tap` tap still ships a cask of the release binaries;
-`brew install polius/tap/fsend` keeps working until this formula lands in
+`brew install polius/tap/fsend` keeps working until fsend lands in
 homebrew-core.
 
 ## Terminal UI rules

@@ -225,7 +225,7 @@ jobs:
       # The installer's pre-checked os/arch list must match what the
       # release actually builds (see .goreleaser.yml).
       - run: python3 scripts/check-release-targets.py
-      - run: shellcheck scripts/install.sh scripts/smoke-install.sh scripts/coverage.sh scripts/bump-formula.sh
+      - run: shellcheck scripts/install.sh scripts/smoke-install.sh scripts/coverage.sh
       # Full download -> verify -> install cycle against a local fixture
       # server. --with-root-test asserts the root refusal; --with-busybox-test
       # exercises the wget fallback + ash semantics in an Alpine container.
