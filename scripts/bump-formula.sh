@@ -3,7 +3,7 @@
 # sha256 from that tag's source archive. Run after the tag is pushed;
 # the brew workflow re-validates the formula on the commit that lands.
 #
-#   scripts/bump-formula.sh v1.19.0
+#   scripts/bump-formula.sh v1.2.3
 
 set -euo pipefail
 
@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 
 formula=Formula/fsend.rb
 
-usage() { echo "usage: $0 <tag>   e.g. $0 v1.19.0" >&2; exit 2; }
+usage() { echo "usage: $0 <tag>   e.g. $0 v1.2.3" >&2; exit 2; }
 
 [ $# -eq 1 ] || usage
 tag=${1#v}
