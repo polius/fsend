@@ -36,6 +36,13 @@ var (
 // check reports instead of installing: it shares the lookup and the
 // wording, and stops before anything is written.
 func runUpdate(check bool) error {
+	// A brew build has self-update compiled out (see brew.go), so this
+	// comes before the dev-build check: the message must name brew, not a
+	// rebuild. --check is refused too — there is nothing to install.
+	if brewBuild {
+		return fmt.Errorf("%w: update it with: brew upgrade fsend", fserrors.ErrHomebrewManaged)
+	}
+
 	current := strings.TrimPrefix(version.Version, "v")
 	if current == "" || current == "dev" {
 		return fserrors.ErrUpdateDevBuild

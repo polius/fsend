@@ -85,6 +85,52 @@ release body lists the commit titles since the last tag, plus a footer
 (`release.footer` in `.goreleaser.yml`). Edit it on GitHub to add
 highlights.
 
+Bump `Formula/fsend.rb` in the same PR: the `url` tag and its `sha256`.
+
+```sh
+curl -sL https://github.com/polius/fsend/archive/refs/tags/v1.19.0.tar.gz | shasum -a 256
+```
+
+## Packaging
+
+`Formula/fsend.rb` builds the released tarball from source, the way
+homebrew-core would. `.github/workflows/brew.yml` audits, installs and
+tests it whenever it changes.
+
+Three contracts the formula depends on:
+
+- **Self-update is compiled out.** `-tags brew` sets `brewBuild`
+  (`cmd/fsend/brew.go`), which makes `--update` and `--uninstall` refuse
+  with E039 before any network or filesystem work. Homebrew requires the
+  behaviour to be disabled, not detected from the install path at runtime.
+- **Man pages come from a second build.** `-tags fsend_man` adds the
+  hidden `__man <dir>` command; the formula builds that binary, writes
+  `man1`, then builds the real one, so `cobra/doc` never ships.
+- **Completions keep cobra's shape.** `fsend completion <shell>` must
+  accept `bash`, `zsh`, `fish` and `powershell`: brew's
+  `generate_completions_from_executable(..., shell_parameter_format: :cobra)`
+  calls exactly that.
+- **`go.mod`'s `toolchain` is the build floor.** Homebrew sets
+  `GOTOOLCHAIN=local`, so a `toolchain` line ahead of core's `go` formula
+  fails the build instead of downloading one. Core tracks the newest
+  patch, so this only bites if go-patch.yml lands a bump before Homebrew
+  does.
+
+Check the formula locally the way CI does:
+
+```sh
+brew tap-new --no-git local/fsend-prep && brew trust local/fsend-prep
+mkdir -p "$(brew --repo local/fsend-prep)/Formula"
+cp Formula/fsend.rb "$(brew --repo local/fsend-prep)/Formula/"
+brew audit --strict --new local/fsend-prep/fsend
+brew install --build-from-source local/fsend-prep/fsend
+brew test local/fsend-prep/fsend
+```
+
+The `polius/homebrew-tap` tap still ships a cask of the release binaries;
+`brew install polius/tap/fsend` keeps working until this formula lands in
+homebrew-core.
+
 ## Terminal UI rules
 
 All stderr output goes through `internal/uxlog`.

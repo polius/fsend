@@ -119,7 +119,7 @@ func installedBy() installer {
 
 // installerOf is installedBy for a given binary path.
 func installerOf(binPath string) installer {
-	if managedByHomebrew(binPath) {
+	if brewBuild || managedByHomebrew(binPath) {
 		return installer{brew: true}
 	}
 	return installer{pkg: packagedAs(binPath)}
