@@ -85,6 +85,22 @@ release body lists the commit titles since the last tag, plus a footer
 (`release.footer` in `.goreleaser.yml`). Edit it on GitHub to add
 highlights.
 
+## Packaging
+
+Homebrew builds fsend from the tagged source release, so this repository
+carries no formula: it lives in `homebrew-core`, or in `polius/homebrew-tap`
+until accepted. Three contracts it depends on:
+
+- **Self-update is compiled out.** `-tags brew` sets `brewBuild`
+  (`cmd/fsend/brew.go`), so `--update` and `--uninstall` refuse with E039.
+- **Man pages come from a second build.** `-tags fsend_man` adds the hidden
+  `__man <dir>` command, keeping `cobra/doc` out of the shipped binary.
+- **Completions keep cobra's shape.** `fsend completion <shell>` must accept
+  `bash`, `zsh`, `fish` and `powershell` (brew's `:cobra` helper).
+
+`checks.yml` builds `-tags brew` and runs its refusal tests on every pull
+request.
+
 ## Terminal UI rules
 
 All stderr output goes through `internal/uxlog`.

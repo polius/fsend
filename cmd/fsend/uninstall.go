@@ -19,6 +19,11 @@ import (
 // Config dir first because it's always writable; binary may live in a
 // privileged directory and need the user to escalate by hand.
 func runUninstall(f *flags) error {
+	// A brew build has uninstall compiled out (see brew.go).
+	if brewBuild {
+		return fmt.Errorf("%w: uninstall it with: brew uninstall fsend", fserrors.ErrHomebrewManaged)
+	}
+
 	// A brew-managed binary belongs to brew: deleting it strands the
 	// formula's metadata and `brew list/upgrade` keep believing it's
 	// installed. Refuse before even asking for confirmation.
