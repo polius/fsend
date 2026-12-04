@@ -85,10 +85,12 @@ release body lists the commit titles since the last tag, plus a footer
 (`release.footer` in `.goreleaser.yml`). Edit it on GitHub to add
 highlights.
 
-Bump `Formula/fsend.rb` in the same PR: the `url` tag and its `sha256`.
+Once the tag is pushed, point `Formula/fsend.rb` at it in a follow-up
+commit; the script rewrites the `url` and its `sha256` from the tag's
+source archive:
 
 ```sh
-curl -sL https://github.com/polius/fsend/archive/refs/tags/v1.19.0.tar.gz | shasum -a 256
+scripts/bump-formula.sh v1.19.0
 ```
 
 ## Packaging
