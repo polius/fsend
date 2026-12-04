@@ -30,6 +30,15 @@ jobs:
         with:
           persist-credentials: false
 
+      # The Intel image ships an older Homebrew than the arm64 one, and the
+      # older release has no `fetch` hook: `deny_network_access!` then left
+      # the Go build without its module cache. Core's test-bot always runs
+      # the latest brew, so this job must too.
+      - name: Update Homebrew
+        run: |
+          brew --version
+          brew update
+
       # brew audit only accepts a formula that lives in a tap, and brew 7
       # refuses to load an untrusted one.
       - name: Stage the formula in a scratch tap
