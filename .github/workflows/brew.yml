@@ -17,7 +17,13 @@ permissions:
 
 jobs:
   formula:
-    runs-on: macos-latest
+    # Intel as well as Apple Silicon: core builds bottles for both, and the
+    # Intel prefix (/usr/local) differs from /opt/homebrew.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

@@ -97,7 +97,7 @@ scripts/bump-formula.sh v1.19.0
 
 `Formula/fsend.rb` builds the released tarball from source, the way
 homebrew-core would. `.github/workflows/brew.yml` audits, installs and
-tests it whenever it changes.
+tests it on Apple Silicon and Intel whenever it changes.
 
 Three contracts the formula depends on:
 
