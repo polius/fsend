@@ -10,21 +10,11 @@
 <p align="center">One command to send, one to receive.<br>End-to-end encrypted. No account, nothing to configure.</p>
 
 <p align="center">
-  <a href="https://github.com/polius/fsend/actions/workflows/checks.yml"><img src="https://github.com/polius/fsend/actions/workflows/checks.yml/badge.svg" alt="checks"></a>
-  <a href="https://github.com/polius/fsend/releases"><img src="https://img.shields.io/github/v/release/polius/fsend" alt="Release"></a>
-  <a href="https://github.com/polius/fsend/releases"><img src="https://img.shields.io/github/downloads/polius/fsend/total" alt="Downloads"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License"></a>
+  <a href="https://github.com/polius/fsend/actions/workflows/checks.yml"><img src="https://github.com/polius/fsend/actions/workflows/checks.yml/badge.svg" alt="CI status"></a>
+  <a href="https://github.com/polius/fsend/releases"><img src="https://img.shields.io/github/v/release/polius/fsend" alt="Latest release"></a>
+  <a href="https://github.com/polius/fsend/releases"><img src="https://img.shields.io/github/downloads/polius/fsend/total" alt="Total downloads"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
   <a href="https://fsend.alzina.dev/metrics.json"><img src="https://img.shields.io/website?url=https%3A%2F%2Ffsend.alzina.dev%2Fhealth&up_message=up&down_message=down&label=public%20server" alt="Public server status"></a>
-</p>
-
-<p align="center">
-  <a href="#install">Install</a> ·
-  <a href="#why-fsend">Why fsend</a> ·
-  <a href="#usage">Usage</a> ·
-  <a href="#how-it-compares">Comparison</a> ·
-  <a href="#how-it-works">How it works</a> ·
-  <a href="#security">Security</a> ·
-  <a href="#documentation">Docs</a>
 </p>
 
 <p align="center">
