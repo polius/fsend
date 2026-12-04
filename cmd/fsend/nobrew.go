@@ -2,7 +2,6 @@
 
 package main
 
-// brewBuild is false for every binary fsend ships itself. Those still
-// recognise a Homebrew-managed path at runtime (managedByHomebrew) so the
-// tap's cask gets the right advice, but nothing is compiled out.
+// brewBuild is false for every binary fsend ships itself; a Homebrew path is
+// still recognised at runtime for the tap's cask.
 const brewBuild = false

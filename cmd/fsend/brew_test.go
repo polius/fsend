@@ -10,9 +10,7 @@ import (
 	"github.com/polius/fsend/internal/fserrors"
 )
 
-// The brew build must not be able to update or remove itself: brew owns
-// the binary and the metadata that tracks it. Both refusals are compile-
-// time (brew.go), so they hold regardless of where the binary lives.
+// Brew owns the binary, so a brew build must refuse to update or remove it.
 func TestBrewBuildDisablesSelfUpdate(t *testing.T) {
 	for _, check := range []bool{false, true} {
 		err := runUpdate(check)
@@ -35,8 +33,7 @@ func TestBrewBuildDisablesUninstall(t *testing.T) {
 	}
 }
 
-// The "newer fsend available" notice must point at brew even for a path
-// the runtime check would not recognise.
+// The notice points at brew even for a path the runtime check misses.
 func TestBrewBuildNoticePointsAtBrew(t *testing.T) {
 	if got := installerOf("/usr/local/bin/fsend"); !got.brew {
 		t.Fatalf("installerOf(/usr/local/bin/fsend) = %+v, want brew", got)
