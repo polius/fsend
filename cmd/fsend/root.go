@@ -141,8 +141,8 @@ func rootCmd() *cobra.Command {
 	// Transfer behavior
 	c.Flags().StringVar(&f.textArg, "text", "", "send a literal string instead of a file")
 	c.Flags().StringVar(&f.as, "as", "", "file name the receiver saves a piped stream as")
-	c.Flags().StringVar(&f.passArg, "password", "",
-		"password gate. Bare --password prompts (sender: suggests a random default); inline: --password=SECRET. Env: FSEND_PASSWORD (or FSEND_PASSWORD_FILE)")
+	c.Flags().StringVarP(&f.passArg, "password", "p", "",
+		"password gate. Bare -p/--password prompts (sender: suggests a 256-bit default); inline: -p=SECRET or --password=SECRET. Env: FSEND_PASSWORD (or FSEND_PASSWORD_FILE)")
 	// Bare --password (no value) collapses to this sentinel; the dispatch
 	// layer treats it as "ask interactively, with input hidden." We
 	// blank DefValue so cobra's --help doesn't print the sentinel.
@@ -186,9 +186,9 @@ func rootCmd() *cobra.Command {
 
 	c.Flags().StringVar(&f.mode, "mode", "", "")
 	_ = c.Flags().MarkHidden("mode")
-	// --local is the public face of --mode=local: no pairing server at all,
-	// for when it is down or must not be used.
-	c.Flags().BoolVar(&f.local, "local", false, "local network only; never contact the pairing server")
+	// --local is the public face of --mode=local: no pairing server, relay,
+	// or update check at all, for when it is down or must not be used.
+	c.Flags().BoolVar(&f.local, "local", false, "local network only; no pairing server, relay, or update check")
 
 	c.AddCommand(serverCmd())
 	c.AddCommand(doctorCmd())
@@ -293,8 +293,8 @@ USAGE
   fsend --text "hello world"   Send a literal string (the receiver prints it)
 
 SENDING
-  --password             Require a password; the receiver passes it too.
-                         Bare --password prompts; or --password=SECRET
+  -p, --password         Require a password; the receiver passes it too.
+                         Bare -p prompts; or -p=SECRET
   --exclude <glob,…>     Skip entries matching these globs in a folder
   --as <name>            File name the receiver saves a piped stream as
   --preview              List what would be sent (CSV: path,size) and exit
@@ -310,10 +310,10 @@ RECEIVING
 
 GENERAL
   -q, --quiet            Errors only (send still prints the code to stdout)
+  --local                Local network only; no server, relay, or update check
   --json                 NDJSON events on stdout (schema under LEARN MORE)
   --server <host>        Use this server for this run only, not saved
-  -h, --help             Show this help
-  -v, --version          Show version
+  -h, --help / -v, --version   Show help / version
 
   More flags, environment variables, exit status:  fsend help advanced
 
@@ -343,7 +343,6 @@ SERVER
                          HTTPS unless you write http://host
   --connect default      Back to the built-in server
   --server <host>        Use a server for this run only (or FSEND_SERVER)
-  --local                Local network only: never contact the server
 
 MAINTENANCE
   --update               Update fsend to the latest release
@@ -684,7 +683,7 @@ func dispatch(cmd *cobra.Command, f *flags) error {
 	// `--password=` (explicitly empty): the user asked for a password gate but
 	// supplied none — proceeding would run the transfer unprotected.
 	if cmd.Flags().Changed("password") && f.passArg == "" {
-		return fmt.Errorf("%w: --password requires a non-empty password (bare --password prompts interactively)",
+		return fmt.Errorf("%w: --password requires a non-empty password (bare -p/--password prompts interactively)",
 			fserrors.ErrUsage)
 	}
 
@@ -701,8 +700,8 @@ func dispatch(cmd *cobra.Command, f *flags) error {
 				continue
 			}
 			if _, err := os.Stat(a); os.IsNotExist(err) {
-				return fmt.Errorf("%w: %q is not a file; if it's the password, use --password=%s (bare --password prompts)",
-					fserrors.ErrUsage, a, a)
+				return fmt.Errorf("%w: %q is not a file; if it's the password, use --password=%s (or -p=%s; bare -p/--password prompts)",
+					fserrors.ErrUsage, a, a, a)
 			}
 		}
 	}
@@ -718,7 +717,7 @@ func dispatch(cmd *cobra.Command, f *flags) error {
 
 	// Bare --password (no value) is resolved inside runSend / runReceive so
 	// each role can show the right prompt: the sender gets a random
-	// four-word suggestion, the receiver gets a hidden no-echo prompt.
+	// 32-byte suggestion, the receiver gets a hidden no-echo prompt.
 
 	// --server / FSEND_SERVER: validated before any work so a typo fails
 	// before a code is issued.

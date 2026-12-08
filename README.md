@@ -98,8 +98,9 @@ scripts in `completions/` and the pages in `manpages/`.
 
 - **Direct.** The bytes go straight from sender to receiver, on one network
   or across the internet. An encrypted relay is only the fallback.
-- **Private.** End-to-end encrypted, with a post-quantum key exchange. The
-  server never learns the code, the file names or the contents.
+- **Private.** End-to-end encrypted, with a post-quantum key exchange. Add
+  `--password` for a post-quantum authentication factor. The server never
+  learns the code, password, file names or contents.
 - **Fast.** Parallel connections and compression fill your link: 10,939 small
   files cross a lossy 100 Mbit/s path in 4.8 s ([benchmarks](#how-it-compares)).
 - **Resumable.** A dropped transfer continues where it stopped. Re-sending a
@@ -133,8 +134,8 @@ fsend --out ~/Downloads abc-defg-jkm  # save to a specific folder
 fsend --out - abc-defg-jkm | tar x    # stream to stdout (a folder arrives as tar)
 ```
 
-No fsend on the other computer? The sender also prints a one-line command
-that installs it and receives the file. More in [Usage](docs/usage.md).
+Install fsend on the other computer first, then run the code. See
+[Install](README.md#install) or [Usage](docs/usage.md).
 
 ## How it compares
 
@@ -143,7 +144,7 @@ that installs it and receives the file. More in [Usage](docs/usage.md).
 | Works across the internet | ✓ | ✓ | ✓ | ✓ | ✗ |
 | Direct transfer, whatever the size | ✓ | ✗ | ✗ | ✓ | LAN only |
 | Works with only port 443 open | ✓ | ✗ | ✗ | ✓ | — |
-| Post-quantum key exchange | ✓ | ✗ | ✗ | ✗ | ✗ |
+| Post-quantum encryption | ✓ | ✗ | ✗ | ✗ | ✗ |
 | No part of the code reaches a server | ✓ | ✗ | ✗ | — | — |
 | Strength of the default code | ~45 bits | ~31 bits | 16 bits | — | — |
 | Stdin and stdout streaming | ✓ | ✓ | ✗ | ✗ | ✗ |
@@ -225,8 +226,12 @@ Prefer reading? See <a href="docs/architecture.md">Architecture</a>.</em></p>
   server.
 - **Key exchange:** X25519MLKEM768, a post-quantum hybrid, with no classical
   fallback.
-- **Authentication:** CPace, a PAKE that binds the share code to the TLS
-  session. A man in the middle, even the server, fails before any data moves.
+- **Authentication:** CPace binds the share code to the TLS session. The
+  10-character code alone is classical authentication. The optional
+  `--password` is a 256-bit PSK (Argon2id + HMAC), which makes the
+  peer-to-peer transfer post-quantum end to end.
+- **Local-only:** `--local` skips the pairing server, relay, and update
+  check; only local discovery and the direct LAN connection remain.
 - **Integrity:** a BLAKE3 hash per file, checked before the file is kept.
 - **What the server sees:** IP addresses, the fsend version and a value derived
   from the code. It stores nothing on disk.

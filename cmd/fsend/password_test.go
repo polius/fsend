@@ -2,39 +2,24 @@ package main
 
 import (
 	"bufio"
+	"encoding/base64"
 	"strings"
 	"testing"
 )
 
-// The word list must be big enough for the entropy the comment claims
-// (512 words → 9 bits each), unique, and easy to type: lowercase a–z.
-func TestPassphraseList(t *testing.T) {
-	words := strings.Fields(passphraseList)
-	if len(words) < 512 {
-		t.Errorf("passphraseList has %d words, want at least 512", len(words))
-	}
-	seen := map[string]bool{}
-	for _, w := range words {
-		if seen[w] {
-			t.Errorf("duplicate word %q", w)
-		}
-		seen[w] = true
-		if strings.Trim(w, "abcdefghijklmnopqrstuvwxyz") != "" || len(w) < 2 || len(w) > 8 {
-			t.Errorf("word %q is not a short lowercase word", w)
-		}
-	}
-}
-
-func TestGeneratePassphrase(t *testing.T) {
-	a, err := generatePassphrase(passphraseWords)
+func TestGeneratePassword(t *testing.T) {
+	a, err := generatePassword()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := len(strings.Split(a, "-")); n != passphraseWords {
-		t.Errorf("%q has %d words, want %d", a, n, passphraseWords)
+	raw, err := base64.RawURLEncoding.DecodeString(a)
+	if err != nil || len(raw) != 32 {
+		t.Fatalf("generatePassword() = %q (%d raw bytes, err %v), want 32 bytes base64url", a, len(raw), err)
 	}
-	// Two draws colliding at 36 bits means a broken source (a fixed seed).
-	b, _ := generatePassphrase(passphraseWords)
+	if len(a) != 43 {
+		t.Errorf("password length = %d, want 43", len(a))
+	}
+	b, _ := generatePassword()
 	if a == b {
 		t.Fatalf("two random draws collided: %q == %q", a, b)
 	}

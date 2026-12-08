@@ -435,6 +435,58 @@ func TestHelpCommand(t *testing.T) {
 	}
 }
 
+func TestPasswordShorthand(t *testing.T) {
+	cases := []struct {
+		name     string
+		args     []string
+		want     string
+		wantArgs []string
+	}{
+		{"bare", []string{"-p", "file.txt"}, passPromptSentinel, []string{"file.txt"}},
+		{"inline", []string{"-p=secret", "file.txt"}, "secret", []string{"file.txt"}},
+		{"long", []string{"--password=secret", "file.txt"}, "secret", []string{"file.txt"}},
+		{"separate_is_positional", []string{"-p", "secret", "file.txt"}, passPromptSentinel, []string{"secret", "file.txt"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := rootCmd()
+			if err := cmd.ParseFlags(tc.args); err != nil {
+				t.Fatalf("ParseFlags: %v", err)
+			}
+			got, _ := cmd.Flags().GetString("password")
+			if got != tc.want {
+				t.Errorf("password = %q, want %q", got, tc.want)
+			}
+			if got, want := strings.Join(cmd.Flags().Args(), ","), strings.Join(tc.wantArgs, ","); got != want {
+				t.Errorf("positionals = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestHelp_ShowsLocalMode(t *testing.T) {
+	if !strings.Contains(helpTemplate, "  --local ") {
+		t.Error("--local must appear on the everyday help page")
+	}
+	if !strings.Contains(helpTemplate, "no server, relay, or update check") {
+		t.Error("--local help must state the full guarantee")
+	}
+	if strings.Contains(advancedHelpTemplate, "\n  --local ") {
+		t.Error("--local should not be duplicated on the advanced page")
+	}
+	if !strings.Contains(helpTemplate, "-p, --password") {
+		t.Error("-p shorthand must appear on the everyday help page")
+	}
+}
+
+func TestUpdateCheckDisabledInLocalMode(t *testing.T) {
+	for _, f := range []*flags{{mode: modeLocal}, {local: true}, {quiet: true}} {
+		if updateCheckEnabled(f) {
+			t.Errorf("%+v enabled the update check", f)
+		}
+	}
+}
+
 // A typo'd flag names the flag it most likely meant.
 func TestFlagSuggestion(t *testing.T) {
 	cmd := rootCmd()
@@ -524,7 +576,13 @@ func TestHelpTemplate_ListsEveryFlag(t *testing.T) {
 			t.Errorf("flag --%s is registered but missing from the help pages", f.Name)
 		}
 		// Listed once on the everyday page, or the entries drift apart.
-		if n := strings.Count(helpTemplate, "  --"+f.Name+" "); n > 1 {
+		// Count the row prefix so a shorthand (-p, --password) still
+		// matches while an inline mention ("unless --overwrite") does not.
+		n := strings.Count(helpTemplate, "  --"+f.Name+" ")
+		if f.Shorthand != "" {
+			n += strings.Count(helpTemplate, "  -"+f.Shorthand+", --"+f.Name+" ")
+		}
+		if n > 1 {
 			t.Errorf("flag --%s has %d entries in helpTemplate", f.Name, n)
 		}
 	})

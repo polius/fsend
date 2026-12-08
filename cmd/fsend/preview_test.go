@@ -393,24 +393,17 @@ func TestRenderPreview_NeverHidesExactlyOneRow(t *testing.T) {
 	}
 }
 
-// A receiver without fsend gets one line to run instead: it installs fsend
-// and receives with the code. Only on the default server — a fresh install
-// pairs there — and in the code JSON event too.
-func TestPrintSendArtifact_InstallHint(t *testing.T) {
+// The human output never carries the install commands; only the JSON
+// code event does.
+func TestPrintSendArtifact_NoInstallHint(t *testing.T) {
 	plan := &sendPlan{mode: wire.ModeFiles, totalFiles: 1, totalBytes: 7, label: "a.txt"}
-	got := captureStderr(t, func() {
-		sp := printSendArtifact(&flags{}, "abc-defg-hij", plan, true)
-		sp.Stop()
-	})
-	want := "    curl -fsSL https://getfsend.alzina.dev | sh -s -- abc-defg-hij\n"
-	if !strings.Contains(got, "No fsend there yet?") || !strings.Contains(got, want) {
-		t.Errorf("install hint missing:\n%s", got)
-	}
-	got = captureStderr(t, func() {
-		sp := printSendArtifact(&flags{}, "abc-defg-hij", plan, false)
-		sp.Stop()
-	})
-	if strings.Contains(got, "curl") {
-		t.Errorf("a custom server must not get the hint:\n%s", got)
+	for _, hint := range []bool{true, false} {
+		got := captureStderr(t, func() {
+			sp := printSendArtifact(&flags{}, "abc-defg-hij", plan, hint)
+			sp.Stop()
+		})
+		if strings.Contains(got, "No fsend there yet?") || strings.Contains(got, "curl") {
+			t.Errorf("installHint=%v: human output leaked the install block:\n%s", hint, got)
+		}
 	}
 }

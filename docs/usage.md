@@ -40,17 +40,13 @@ $ fsend report.pdf
 
   One receiver · valid for 1 hour
 
-  No fsend there yet? This installs it and receives:
-    curl -fsSL https://getfsend.alzina.dev | sh -s -- abc-defg-jkm
-    iex "& {$(irm https://getfsend.alzina.dev/windows)} -Code abc-defg-jkm"
-
 ⠋ Waiting for receiver · 4 s · Ctrl-C to cancel
 ```
 
-Share the code any way you like. The two install lines are for a
-receiver without fsend: the first for macOS and Linux, the second for
-Windows PowerShell. The code lasts an hour; in its last ten minutes the
-waiting line counts down (`code expires in 4 min`).
+Share the code any way you like. Install fsend on the other machine first
+(see [Install](../README.md#install)), then run the code there. The code
+lasts an hour; in its last ten minutes the waiting line counts down
+(`code expires in 4 min`).
 
 **On the receiver:**
 
@@ -78,13 +74,13 @@ fsend [file|dir]... [flags]
 - Piped input is sent without an argument: `tar c ./build | fsend`.
 - When stdout isn't a terminal, the code is also printed there:
   `code=$(fsend file)`.
-- The sender copies `fsend <code>` to the clipboard (never with
-  `--password`).
+- The sender copies `fsend <code>` to the clipboard (never with a
+  password).
 
 | Flag | What it does |
 |---|---|
 | `--text <string>` | Sends text. The receiver prints it instead of saving a file. |
-| `--password[=<pw>]` | Requires a password. Bare `--password` prompts, with a random default. Also `FSEND_PASSWORD`. |
+| `-p, --password[=<pw>]` | Requires a password. Bare `-p`/`--password` suggests a 256-bit default; press Enter to use it. The receiver uses the same value. Also `FSEND_PASSWORD`. |
 | `--exclude <glob,…>` | Skips matching entries in a folder: `--exclude 'node_modules,*.log'`. |
 | `--as <name>` | Name for a piped stream: `pg_dump db \| fsend --as db.sql`. |
 | `--preview` | Lists what would be sent (CSV: `path,size`) and exits. |
@@ -124,14 +120,18 @@ To keep the code out of the process list, use
 | `--rename` | Keeps both, saving the new one as `name (1).ext`. |
 | `--checksum` | Compares file contents instead of size and date. Slower, but catches every change. |
 | `--manifest <file>` | Writes a CSV of what happened to each file, with its SHA-256. |
-| `--password=<pw>` | The sender's password. Also `FSEND_PASSWORD`. |
+| `-p, --password=<pw>` | The sender's password. Also `FSEND_PASSWORD`. |
 
 fsend checks for free space before writing (`E008` if there isn't
 enough).
 
 **Passwords.** Typed at the prompt, you get 3 tries. Given with
-`--password=` or `FSEND_PASSWORD`, a wrong one fails at once. The sender
-keeps waiting, so you can retry on the same device.
+`-p=`/`--password=` or `FSEND_PASSWORD`, a wrong one fails at once. The
+sender keeps waiting, so you can retry on the same device. The generated
+default is 256 bits and makes authentication post-quantum; a custom
+password is only as strong as its entropy. If you were told to use a
+password, pass it on the receiver: fsend refuses a sender that claims no
+password.
 
 ### When a file already exists
 
@@ -279,12 +279,16 @@ To run your own server, see [Self-hosting](self-hosting.md).
 | `--send`, `--receive` | Forces send or receive. |
 | `--device-name <name>` | The name the other side sees. Default: the hostname. |
 | `--server <host>` | Uses this server for one run. Also `FSEND_SERVER`. |
-| `--local` | Local network only. Never contacts the server. |
+| `--local` | Local network only. No pairing server, relay, or update check. |
 | `-q`, `--quiet` | Errors only. The sender still prints the code. |
 | `--debug` | Detailed logs on stderr. Also `FSEND_DEBUG=1`. |
 | `--update` | Updates fsend. `--update --check` only reports. |
 | `--uninstall` | Removes fsend and its config folder. `--yes` skips the question. |
 | `-h`, `--help` / `-v`, `--version` | Help and version. |
+
+`--local` requires mDNS and both devices on the same network. If the
+sender isn't found, fsend fails instead of falling back to the server.
+No pairing server, relay, or update check is contacted.
 
 ## Environment variables
 

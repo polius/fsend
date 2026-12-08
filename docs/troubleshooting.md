@@ -62,8 +62,10 @@ failed too.
 
 ### Couldn't verify the other side (`E022`)
 
-Almost always a mistyped code. Check it and try again. It can also mean
-someone tampered with the connection, and fsend refused to continue.
+Almost always a mistyped code or password. Check both and try again. It
+can also mean someone tampered with the connection, or a sender claimed
+no password when the receiver expected one, and fsend refused to
+continue. If you were told to use a password, pass it on the receiver.
 
 ### Connection dropped (`E029`, `E020`)
 

@@ -24,8 +24,10 @@ Yes, end to end. Only the two devices can read the files.
   middle, even the server, fails before any data moves.
 - The server and relay only ever carry encrypted data.
 
-Whoever has the code can receive, once. For a second secret, add
-`--password`. Details: [Security](security.md).
+Whoever has the code can receive, once. Add `--password` for a second
+factor: the generated default is 256 bits and makes authentication
+post-quantum; the code alone uses classical CPace. Details:
+[Security](security.md).
 
 ## What does the server see?
 
@@ -39,7 +41,8 @@ addresses. Details:
 [Security](security.md#what-the-pairing-server-can-see).
 
 Even on one network, the sender registers with the server, so a receiver
-elsewhere can find it. `--local` skips the server completely.
+elsewhere can find it. `--local` skips the server completely, along with
+the relay and the update check; only local discovery remains.
 
 ## Do both sides need fsend?
 
@@ -61,7 +64,8 @@ The sender prints both lines, with the real code.
 - While the sender runs, for up to an hour per wait (then `E007`).
 - For one receiver. After that, others get `E003`.
 - Guessing is impractical: about 45 bits, and each guess costs a slow,
-  memory-hard computation. Details:
+  memory-hard computation. The code alone is classical authentication;
+  add the generated `--password` for a post-quantum factor. Details:
   [Security → Share codes](security.md#share-codes).
 
 ## What if the transfer is interrupted?

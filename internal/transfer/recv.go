@@ -171,8 +171,27 @@ func Recv(ctx context.Context, s *Streams, opts RecvOptions) error {
 	return recvFiles(ctx, s, &hello, opts)
 }
 
+// checkPasswordOffer enforces the v2 password handshake before the
+// receiver commits to the transfer. A sender that predates
+// CapPasswordPSK cannot be asked for a password; a sender that says it has
+// no password while the receiver supplied one is exactly the downgrade a
+// code-knowing impersonator would try. Both fail closed.
+func checkPasswordOffer(s *Streams, hello *wire.SenderHello, opts RecvOptions) error {
+	if hello.HasPassword && !hello.Caps.Has(wire.CapPasswordPSK) {
+		return fmt.Errorf("%w: the sender uses the old password handshake; update both sides", fserrors.ErrIncompatibleVersion)
+	}
+	if !hello.HasPassword && opts.Password != "" {
+		declineTransfer(s, wire.ErrCodePasswordRequired, "the receiver expected a password the sender did not offer")
+		return fmt.Errorf("%w: the sender did not prove the password; if you were told to use one, the transfer may have been tampered with", fserrors.ErrPeerAuthFailed)
+	}
+	return nil
+}
+
 // recvFiles runs the listing → classify → consent → data flow.
 func recvFiles(ctx context.Context, s *Streams, hello *wire.SenderHello, opts RecvOptions) error {
+	if err := checkPasswordOffer(s, hello, opts); err != nil {
+		return err
+	}
 	// Proceed to listing (real accept happens after the breakdown is known).
 	ackProceed(s, opts, true)
 
@@ -1495,6 +1514,9 @@ func StreamFileName(displayName string) string {
 // recvStream receives one ModeStream payload (stdin/--text) to a sink or a
 // single file under TargetDir.
 func recvStream(ctx context.Context, s *Streams, hello *wire.SenderHello, opts RecvOptions) error {
+	if err := checkPasswordOffer(s, hello, opts); err != nil {
+		return err
+	}
 	accept := opts.Accept == nil || opts.Accept(*hello, ClassifySummary{})
 	ackProceed(s, opts, accept)
 	if !accept {

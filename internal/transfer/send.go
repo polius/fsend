@@ -131,16 +131,22 @@ func send(ctx context.Context, s *Streams, opts SendOptions, negotiated *uint8) 
 		return fmt.Errorf("send: hello: %w", err)
 	}
 
-	var ack wire.ReceiverHello
-	ft, err := wire.ReadControl(s.Control, &ack)
+	ft, body, err := wire.ReadControlRaw(s.Control)
 	if err != nil {
 		if errors.Is(err, wire.ErrUnsupportedVersion) {
 			return fserrors.ErrIncompatibleVersion
 		}
 		return fmt.Errorf("send: read hello-ack: %w", err)
 	}
+	if ft == wire.TypeError {
+		return peerError(body)
+	}
 	if ft != wire.TypeHelloAck {
 		return fmt.Errorf("%w: expected HELLO_ACK, got %v", fserrors.ErrProtocolError, ft)
+	}
+	var ack wire.ReceiverHello
+	if err := wire.Decode(body, &ack); err != nil {
+		return fmt.Errorf("send: decode hello-ack: %w", err)
 	}
 	v, ok := wire.Negotiate(ack.MinVersion, ack.MaxVersion)
 	if !ok {
@@ -159,6 +165,9 @@ func send(ctx context.Context, s *Streams, opts SendOptions, negotiated *uint8) 
 	}
 
 	if opts.Password != "" {
+		if !ack.Caps.Has(wire.CapPasswordPSK) {
+			return fmt.Errorf("%w: the receiver uses the old password handshake; update both sides", fserrors.ErrIncompatibleVersion)
+		}
 		if err := senderPasswordHandshake(s, opts.Password); err != nil {
 			return err
 		}

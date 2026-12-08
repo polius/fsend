@@ -28,11 +28,12 @@ var updateCheck struct {
 // effort and silent on failure (see internal/update); cached for a day,
 // so most runs do no network I/O at all.
 //
-// Skipped under --quiet (the stdout contract must stay clean) and when
+// Skipped under --quiet (the stdout contract must stay clean), in --local
+// mode (a local-only transfer must not make any outbound call), and when
 // stderr isn't a terminal, so piped/scripted use never triggers the
 // network call or the extra line.
 func startUpdateCheck(f *flags) {
-	if f.quiet || !term.IsTerminal(int(os.Stderr.Fd())) {
+	if !updateCheckEnabled(f) {
 		return
 	}
 	updateCheck.once.Do(func() {
@@ -46,6 +47,12 @@ func startUpdateCheck(f *flags) {
 	})
 }
 
+// updateCheckEnabled reports whether this run may make the update lookup.
+// --local promises no outbound call, so it wins over the TTY check.
+func updateCheckEnabled(f *flags) bool {
+	return !f.quiet && !f.local && f.mode != modeLocal && term.IsTerminal(int(os.Stderr.Fd()))
+}
+
 // updateNoticeGrace is how long the summary waits for a lookup still in
 // flight: enough for a warm cache or a fast network, never the 2 s timeout.
 const updateNoticeGrace = 150 * time.Millisecond
@@ -54,7 +61,7 @@ const updateNoticeGrace = 150 * time.Millisecond
 // background lookup found a newer release; a lookup still running past
 // updateNoticeGrace is dropped rather than waited on.
 func printUpdateNotice(f *flags) {
-	if f.quiet || updateCheck.done == nil {
+	if f.quiet || f.local || f.mode == modeLocal || updateCheck.done == nil {
 		return
 	}
 	select {

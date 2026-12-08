@@ -266,8 +266,9 @@ func shortRand() string {
 }
 
 // installCommand is the one line that installs fsend and receives with
-// the code, for a receiver who has never heard of it (scripts/install.sh
-// takes the code as its argument and runs the fresh binary with it).
+// the code (scripts/install.sh takes the code as its argument and runs
+// the fresh binary with it). It rides only in the JSON code event now;
+// the human output is just the code block.
 func installCommand(c string) string {
 	return "curl -fsSL https://getfsend.alzina.dev | sh -s -- " + c
 }
@@ -284,8 +285,9 @@ func installCommandPowerShell(c string) string {
 
 // printSendArtifact renders the receive-command block and starts the
 // "Waiting for receiver" spinner. --quiet emits just the code on stdout.
-// installHint adds the install-and-receive line for a receiver without
-// fsend (only meaningful on the default server).
+// installHint adds the install-and-receive commands to the JSON code
+// event (only meaningful on the default server); the human output stays
+// limited to the code block.
 func printSendArtifact(f *flags, c string, plan *sendPlan, installHint bool) *uxlog.Spinner {
 	// Under --json the code event replaces --quiet's bare-code line —
 	// stdout must carry exactly one machine format.
@@ -338,18 +340,6 @@ func printSendArtifact(f *flags, c string, plan *sendPlan, installHint bool) *ux
 	uxlog.Blank()
 	copied := copyCommand(f, "fsend "+c)
 	renderCodeBlock(os.Stderr, c, f.passArg != "", copied)
-	if install != "" {
-		// Every transfer needs a second person, who may never have heard
-		// of fsend: one faint block they can run instead — the sh line,
-		// then the PowerShell one for a Windows receiver (its address ends
-		// in /windows). Each command is one unbroken line: a pane narrower
-		// than it wraps it, and a copy still yields a runnable command; a
-		// line break of ours would not.
-		uxlog.Blank()
-		uxlog.NoteWrapped("No fsend there yet? This installs it and receives:")
-		uxlog.Item(uxlog.Muted(install))
-		uxlog.Item(uxlog.Muted(installPS))
-	}
 	uxlog.Blank()
 	return uxlog.StartSpinner("Waiting for receiver", uxlog.HintCancel)
 }

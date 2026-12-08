@@ -11,29 +11,23 @@ import (
 	"github.com/polius/fsend/internal/wire"
 )
 
-// D1: the install-and-receive block names the PowerShell line right under
-// the sh one, each alone on its line in the list column. Asserted on a
-// pipe: no colour, and no terminal width to wrap at.
-func TestPrintSendArtifact_InstallHintBothShells(t *testing.T) {
+// The human output is just the code block; the install commands live in
+// the JSON code event for machine consumers.
+func TestPrintSendArtifact_HidesInstallBlock(t *testing.T) {
 	plan := &sendPlan{mode: wire.ModeFiles, totalFiles: 1, totalBytes: 7, label: "a.txt"}
-	got := captureStderr(t, func() {
-		sp := printSendArtifact(&flags{}, "abc-defg-hij", plan, true)
-		sp.Stop()
-	})
-	want := "\n" +
-		"  No fsend there yet? This installs it and receives:\n" +
-		"    curl -fsSL https://getfsend.alzina.dev | sh -s -- abc-defg-hij\n" +
-		"    iex \"& {$(irm https://getfsend.alzina.dev/windows)} -Code abc-defg-hij\"\n" +
-		"\n"
-	if !strings.Contains(got, want) {
-		t.Errorf("install block =\n%s\nwant it to contain\n%s", got, want)
-	}
-	got = captureStderr(t, func() {
-		sp := printSendArtifact(&flags{}, "abc-defg-hij", plan, false)
-		sp.Stop()
-	})
-	if strings.Contains(got, "irm") || strings.Contains(got, "curl") {
-		t.Errorf("a server of its own must get neither line:\n%s", got)
+	for _, hint := range []bool{true, false} {
+		got := captureStderr(t, func() {
+			sp := printSendArtifact(&flags{}, "abc-defg-hij", plan, hint)
+			sp.Stop()
+		})
+		if !strings.Contains(got, "fsend abc-defg-hij") {
+			t.Errorf("installHint=%v: code block missing:\n%s", hint, got)
+		}
+		for _, banned := range []string{"No fsend there yet?", "curl", "irm"} {
+			if strings.Contains(got, banned) {
+				t.Errorf("installHint=%v: output contains %q:\n%s", hint, banned, got)
+			}
+		}
 	}
 }
 

@@ -26,7 +26,7 @@ terminal, Ctrl-C while waiting and mid-transfer, a late second receiver,
 shell completion, notifications, usage-error paths, plain mode, the
 detected background, the visual system at three widths, the clipboard,
 the prompts outside the main flow, wide (CJK) names at 40 columns,
-skipped-file lists, the install-and-receive hint and the update notice
+skipped-file lists, the JSON-only install fields and the update notice
 for each kind of install. Exit status: 0 when every check passes, or
 fails only where EXPECTED_FAILURES says it will (reported as XFAIL).
 
@@ -737,9 +737,9 @@ def s1_single_file():
     check(s, 'tagline faint', sp, 'One receiver', 'One receiver', DEFAULT, False, True)
     # R7: the code's real lifetime (pairTTL), not "while this runs".
     has_text(s, 'tagline gives the code\'s lifetime', sp, 'One receiver · valid for 1 hour')
-    # The install-and-receive hint pairs through the default server; this
-    # harness uses its own, so the hint must stay away.
-    lacks_text(s, 'no install hint on a server of its own', sp, 'No fsend there yet')
+    # The human artifact never carries the install commands; they are
+    # JSON-only now.
+    lacks_text(s, 'human output has no install block', sp, 'No fsend there yet')
     check(s, 'spinner accent', sp, 'Waiting for receiver', '⠋', ORANGE)
     check(s, 'summary ✓ success', sp, 'Sent', '✓', GREEN)
     check(s, 'summary subject bold', sp, 'Sent', 'small.txt', DEFAULT, True)
@@ -858,7 +858,7 @@ def s4_password():
     check(s, 'chip warning colour', rv, 'password required', 'password required', YELLOW)
     check(s, 'transfer succeeded', rv, 'Saved', '✓', GREEN)
     has_text(s, 'sender waits on the password, naming the device', sp, ' to enter the password')
-    glob_ok(s, 'suggestion is four words', re.fullmatch(r'[a-z]+(-[a-z]+){3}', pw) is not None, pw)
+    glob_ok(s, 'suggestion is 32 bytes base64url', re.fullmatch(r'[A-Za-z0-9_-]{43}', pw) is not None, pw)
     has_text(s, 'code block says a password is needed', sp, 'they need the password too')
     ansi_only(s, sp + rv)
     grid_ok(s, sp + rv)
@@ -1526,52 +1526,26 @@ def s25_skipped_lists():
 
 
 def s26_install_hint():
-    """D1: on the default server the sender prints a line that installs
-    fsend and receives — for sh, and for PowerShell on Windows. Both are
-    single unbroken lines (a copy must yield a runnable command) and fit 80
-    columns. A config of its own (no --connect) and --local: the default
-    server is named, never contacted."""
-    s = 'S26 install-and-receive hint'
+    """D1: the human output is just the code block. The install commands
+    live only in the JSON code event (default server)."""
+    s = 'S26 code artifact'
     home = os.path.join(H.tmp, 'home-default')
     os.makedirs(home, exist_ok=True)
     # No pairing server is used under --local; a dead proxy makes sure of it.
     env = {'HOME': home, 'XDG_CONFIG_HOME': os.path.join(home, '.config'),
            'HTTPS_PROXY': 'http://127.0.0.1:9', 'HTTP_PROXY': 'http://127.0.0.1:9', 'NO_PROXY': ''}
-    runs = []
-    for cols in (40, 60, 80, 100):
-        d = fresh(f's26-{cols}')
-        p = PtyRun([H.bin, '--local', 'small.txt'], d, runtime=4, cols=cols, env=env)
-        p.start()
-        runs.append((cols, p))
-    for cols, p in runs:
-        p.join()
-        t = p.text
-        m = re.search(r'([a-z]{3}-[a-z]{4}-[a-z]{3})\b', t)
-        code = m.group(1) if m else 'zzz-zzzz-zzz'
-        sh = f'curl -fsSL https://getfsend.alzina.dev | sh -s -- {code}'
-        ps = f'iex "& {{$(irm https://getfsend.alzina.dev/windows)}} -Code {code}"'
-        lines = [pl for pl, _ in screen_lines(t)]
-        tag = f'{cols} cols'
-        glob_ok(s, f'{tag}: sh line, alone and unbroken, in column 4', '    ' + sh in lines)
-        glob_ok(s, f'{tag}: PowerShell line, alone and unbroken, in column 4', '    ' + ps in lines,
-                repr([l for l in lines if 'irm' in l][:1]))
-        check(s, f'{tag}: sh line faint', t, 'curl -fsSL', sh, DEFAULT, False, True)
-        check(s, f'{tag}: PowerShell line faint', t, 'irm https', ps, DEFAULT, False, True)
-        k = lines.index('    ' + sh) if '    ' + sh in lines else -1
-        glob_ok(s, f'{tag}: PowerShell line right under the sh line', k >= 0 and lines[k + 1:k + 2] == ['    ' + ps])
-        if cols >= 80:
-            wide = [l for l in lines if cols_of(l) > cols - 1 and l[:1] not in SPINNER]
-            glob_ok(s, f'{tag}: every line fits', not wide, repr(wide[:1]) if wide else None)
-        else:
-            # Narrower than the commands: they stay one line each (the
-            # terminal wraps them), and the sentence above breaks between
-            # words instead of mid-word.
-            head = [l for l in lines if l.startswith('  ') and not l.startswith('   ')
-                    and ('No fsend' in l or l.strip().endswith('receives:'))]
-            glob_ok(s, f'{tag}: the heading wraps between words',
-                    bool(head) and all(cols_of(l) <= cols - 1 for l in head), repr(head))
-        grid_ok(s, t, tag)
-    # --json: the code event carries both, the new field beside the old.
+    d = fresh('s26')
+    p = PtyRun([H.bin, '--local', 'small.txt'], d, runtime=4, cols=80, env=env)
+    p.start()
+    p.join()
+    t = p.text
+    m = re.search(r'([a-z]{3}-[a-z]{4}-[a-z]{3})\b', t)
+    code = m.group(1) if m else 'zzz-zzzz-zzz'
+    glob_ok(s, 'code block is present', code in t, code)
+    for banned in ('No fsend there yet?', 'curl -fsSL', 'iex "&'):
+        lacks_text(s, f'human output omits {banned!r}', t, banned)
+    grid_ok(s, t, '80 cols')
+    # --json: the code event carries both install commands.
     d = fresh('s26-json')
     e = dict(os.environ, **env)
     e['FSEND_NO_UPDATE_CHECK'] = '1'
@@ -1592,7 +1566,7 @@ def s26_install_hint():
     glob_ok(s, 'json: code event gains "install_powershell"',
             ev.get('install_powershell') == f'iex "& {{$(irm https://getfsend.alzina.dev/windows)}} -Code {c}"',
             repr(ev.get('install_powershell')))
-    # A server of one's own: neither line, neither field.
+    # A server of one's own: no install fields.
     own = subprocess.Popen([H.bin, '--local', '--json', 'small.txt'], cwd=d,
                            env=dict(os.environ, **H.client_env(), FSEND_NO_UPDATE_CHECK='1'),
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
