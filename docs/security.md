@@ -4,11 +4,16 @@
 
 - Files are encrypted end to end, with TLS 1.3 and a post-quantum key
   exchange.
-- The share code authenticates both sides through a PAKE bound to the
+- The share code authenticates both sides through CPace bound to the
   TLS session. A man in the middle, even the server, can't get in.
-- The server never sees the code, file names, sizes or contents.
-- The code is the whole secret: whoever uses it first receives the
-  transfer. Add `--password` for a second secret.
+- The optional `--password` is a high-entropy PSK and makes the
+  authentication post-quantum too. Without it, CPace is classical.
+- The server never sees the code, password, file names, sizes or
+  contents.
+- The code is the first secret: whoever uses it first receives the
+  transfer. Add `--password` for a second, post-quantum factor.
+- Use `--local` for a transfer that never contacts the server, relay,
+  or update checker.
 
 ## Encryption and authentication
 
@@ -19,7 +24,8 @@ fallback). Across the internet it's QUIC.
 TLS alone authenticates nothing: the sender's certificate is
 self-signed and not checked. Authentication comes from **CPace**
 (draft-irtf-cfrg-cpace-21, CPACE-X25519-SHA512), a balanced PAKE. Both
-sides prove they know the code without sending it.
+sides prove they know the code without sending it; the optional password
+adds a separate PSK check on top.
 
 **Binding.** CPace uses the TLS exporter (RFC 5705) as its session id.
 Both sides then exchange confirmation tags over the exporter, the PAKE
@@ -31,21 +37,49 @@ session with each side, so the tags can't match, and the handshake fails
 a correct one. So every guess against a sender is a wrong tag that the
 sender sees and counts. A peer that leaves without a tag learns nothing.
 
-**`--password`** runs a second, mutual CPace inside the session, with
-the password as the secret. Every attempt is one online guess; nothing
-allows an offline attack. The sender allows 3 attempts per pairing and 3
-pairings per send: at most 9 guesses.
+**`--password`** is a second, symmetric factor. The sender draws a fresh
+nonce; both sides derive a key with Argon2id over the password and the
+session binding, then exchange role-separated HMAC tags. The password
+never crosses the wire. An attacker who knows the code can attack the
+password offline, so its entropy is the limit; the generated 256-bit
+default makes that infeasible. A quantum attacker who breaks the code
+PAKE is in the same position. The sender's bare `-p`/`--password`
+suggests a 32-byte password (43 base64url characters, 256 bits); press
+Enter to use it. Pass the same value on the receiver. The sender allows
+3 attempts per pairing and 3 pairings per send: at most 9 guesses. A
+custom password is only as strong as its entropy.
 
-## Post-quantum key exchange
+If the receiver has a password and the sender claims none, the receiver
+aborts: a sender cannot skip the second factor by pretending it is not
+there.
 
-The TLS key exchange between the devices is **X25519MLKEM768** (X25519
-plus ML-KEM-768, FIPS 203). It's the only option offered, so there's no
-classical fallback to downgrade to. This protects recorded traffic
-against a future quantum computer.
+## Post-quantum posture
 
-Not covered: the HTTPS connection to the server (Go's defaults), and
-CPace itself, which is classical. A quantum attacker with a recorded
-handshake could recover the code, but not decrypt the transfer.
+**Encryption.** The TLS key exchange between the devices is
+**X25519MLKEM768** (X25519 plus ML-KEM-768, FIPS 203). It's the only
+option offered, so there's no classical fallback to downgrade to. A
+passive recorder cannot decrypt the transfer with a future quantum
+computer.
+
+**Authentication without a password.** The 45-bit code runs CPace over
+X25519. It is safe against online guessing, but it is not post-quantum:
+an active quantum attacker who breaks X25519 could test code guesses
+offline. The transfer is still encrypted post-quantum, but the peer
+authentication is classical.
+
+**Authentication with a password.** The generated password is 32 random
+bytes (256 bits). It is used as a symmetric PSK — Argon2id over the
+password and session binding, then HMAC tags — not as a PAKE. A quantum
+attacker can break the code CPace, but then has to guess the password;
+256 bits is infeasible (~128-bit quantum margin). The receiver refuses a
+sender that claims no password when it expects one. With a generated
+password supplied on both sides, the peer-to-peer transfer is
+post-quantum end to end.
+
+**Not covered.** The HTTPS connection to the pairing server uses Go's
+defaults, and the server sees metadata. The TLS certificate is Ed25519,
+self-signed and unverified; identity comes from the code and password,
+not the certificate. A custom password is only as strong as its entropy.
 
 ## Keys and integrity
 
@@ -62,7 +96,9 @@ handshake could recover the code, but not decrypt the transfer.
 
 The server introduces two devices, then steps aside
 ([why a server](architecture.md#why-a-server)). Every send registers
-with it, even on one network, unless you use `--local`.
+with it, even on one network, unless you use `--local`. `--local` also
+skips the relay and the update check, so a local transfer makes no
+outbound call at all.
 
 | | Server sees |
 |---|---|
@@ -118,9 +154,18 @@ from a 23-letter alphabet (no `i`, `l`, `o`).
   On your own server these limits are off until you set them.
 - **Failed handshakes slow the sender.** After 10 on the local network,
   it stops listening there and waits through the server.
-- **Not the encryption key.** The code only drives the PAKE. It never
-  crosses the network and never feeds the encryption keys.
+- **Not the encryption key.** The code drives the PAKE; the optional
+  password drives the PSK. Neither crosses the network, and neither feeds
+  the TLS encryption keys.
 - **Chosen by fsend.** You can't pick your own code.
+
+## Local-only transfers
+
+`--local` uses mDNS discovery and a direct TCP/QUIC connection. It
+disables the pairing server, the relay/STUN path, and the update check,
+so nothing leaves the local network. It requires mDNS to work and both
+devices to be on the same network; if the sender isn't found, fsend fails
+rather than falling back to the server.
 
 ## The relay
 

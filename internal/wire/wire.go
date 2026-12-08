@@ -48,9 +48,14 @@ const (
 	// so the receiver reports the files it could not save once their
 	// bytes had arrived (a name its filesystem refused at write time).
 	CapWriteRefusals Capability = 1 << 2
+	// CapPasswordPSK: the peer speaks the v2 password handshake, a
+	// symmetric Argon2id + HMAC exchange instead of a second CPace run.
+	// Both sides require it when a password is set; an old peer is
+	// refused rather than falling back to CPace.
+	CapPasswordPSK Capability = 1 << 3
 
 	// CapsSupported is the bitmap this build advertises.
-	CapsSupported = CapSkipReasons | CapCompressedListing | CapWriteRefusals
+	CapsSupported = CapSkipReasons | CapCompressedListing | CapWriteRefusals | CapPasswordPSK
 )
 
 // Has reports whether c includes every bit of want.
@@ -85,8 +90,8 @@ type FrameType uint8
 const (
 	TypeHello             FrameType = 0x01 // sender → receiver
 	TypeHelloAck          FrameType = 0x02 // receiver → sender (carries accept/decline)
-	TypePasswordChallenge FrameType = 0x03 // sender → receiver (only if HELLO.HasPassword): CPace share
-	TypePasswordResponse  FrameType = 0x04 // receiver → sender: CPace share + confirmation tag
+	TypePasswordChallenge FrameType = 0x03 // sender → receiver (only if HELLO.HasPassword): fresh nonce
+	TypePasswordResponse  FrameType = 0x04 // receiver → sender: confirmation tag
 	TypeListingBatch      FrameType = 0x05 // sender → receiver: gob []ListingEntry (repeated)
 	TypeListingEnd        FrameType = 0x06 // sender → receiver: ends the listing
 	TypeClassifyBatch     FrameType = 0x07 // receiver → sender: gob []Decision (repeated)

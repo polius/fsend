@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/polius/fsend/internal/fserrors"
-	"github.com/polius/fsend/internal/pake"
 	"github.com/polius/fsend/internal/wire"
 )
 
@@ -691,7 +690,8 @@ func TestEngine_ReceiverPasswordPromptBounded(t *testing.T) {
 	go func() {
 		defer sender.Close()
 		_ = wire.WriteControl(sender.Control, wire.TypeHello, &wire.SenderHello{
-			MinVersion: wire.MinProtocolVersion, MaxVersion: wire.ProtocolVersion, HasPassword: true, Mode: wire.ModeFiles,
+			MinVersion: wire.MinProtocolVersion, MaxVersion: wire.ProtocolVersion, Caps: wire.CapsSupported,
+			HasPassword: true, Mode: wire.ModeFiles,
 		})
 		var rh wire.ReceiverHello
 		if _, err := wire.ReadControl(sender.Control, &rh); err != nil {
@@ -699,8 +699,7 @@ func TestEngine_ReceiverPasswordPromptBounded(t *testing.T) {
 		}
 		for {
 			var ch wire.PasswordChallenge
-			st, _ := pake.New(pake.Initiator, pake.Params{PRS: []byte("secret"), SID: ch.Nonce[:], AD: adPwSender})
-			copy(ch.Share[:], st.Share())
+			_, _ = rand.Read(ch.Nonce[:])
 			if err := wire.WriteControl(sender.Control, wire.TypePasswordChallenge, &ch); err != nil {
 				return
 			}
@@ -997,15 +996,15 @@ func TestEngine_PasswordImpostorSenderRejected(t *testing.T) {
 	go func() {
 		defer sender.Close()
 		_ = wire.WriteControl(sender.Control, wire.TypeHello, &wire.SenderHello{
-			MinVersion: wire.MinProtocolVersion, MaxVersion: wire.ProtocolVersion, HasPassword: true, Mode: wire.ModeFiles,
+			MinVersion: wire.MinProtocolVersion, MaxVersion: wire.ProtocolVersion, Caps: wire.CapsSupported,
+			HasPassword: true, Mode: wire.ModeFiles,
 		})
 		var rh wire.ReceiverHello
 		if _, err := wire.ReadControl(sender.Control, &rh); err != nil {
 			return
 		}
 		var ch wire.PasswordChallenge
-		st, _ := pake.New(pake.Initiator, pake.Params{PRS: []byte("guess"), SID: ch.Nonce[:], AD: adPwSender})
-		copy(ch.Share[:], st.Share())
+		_, _ = rand.Read(ch.Nonce[:])
 		_ = wire.WriteControl(sender.Control, wire.TypePasswordChallenge, &ch)
 		if _, _, err := wire.ReadControlRaw(sender.Control); err != nil {
 			return

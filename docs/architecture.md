@@ -44,7 +44,8 @@ server offline.
 
 - The receiver connects over **TCP** first, the fastest route on a
   local link. If TCP doesn't connect within 300 ms, it uses **QUIC**.
-- Both run the same TLS 1.3 and code check.
+- Both run the same TLS 1.3 and code check; with `--password`, a
+  symmetric PSK gate follows.
 - The data never touches the server.
 
 If mDNS is blocked (Wi-Fi client isolation, a firewall), the devices pair
@@ -98,4 +99,5 @@ Local transfers keep working. The sender shows:
 ```
 
 It keeps retrying in the background. To use another server:
-`fsend --connect <host>`.
+`fsend --connect <host>`. To never contact a server at all, use
+`--local`: it skips the pairing server, relay/STUN, and update check.

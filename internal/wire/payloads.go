@@ -35,20 +35,18 @@ type ReceiverHello struct {
 	Accepts       bool // false → user rejected at prompt; sender should ABORT
 }
 
-// PasswordChallenge opens one --password attempt: a fresh nonce (the CPace
-// session id) and the sender's CPace share over the password. The run is
-// bound to the session, so it can't be replayed or relayed elsewhere.
+// PasswordChallenge opens one --password attempt: a fresh nonce the
+// receiver mixes into the PSK derivation. The run is bound to the
+// authenticated session, so it cannot be replayed or relayed elsewhere.
 type PasswordChallenge struct {
 	Nonce [32]byte
-	Share [32]byte
 }
 
-// PasswordResponse is the receiver's CPace share plus its key-confirmation
-// tag. A wrong password yields a tag the sender can't verify, and neither
-// side learns anything an offline dictionary attack could use.
+// PasswordResponse is the receiver's key-confirmation tag. A wrong
+// password yields a tag the sender cannot verify; the password itself
+// never crosses the wire.
 type PasswordResponse struct {
-	Share [32]byte
-	Tag   [32]byte
+	Tag [32]byte
 }
 
 // PasswordVerified carries the sender's confirmation tag, proving to the

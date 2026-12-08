@@ -17,7 +17,8 @@ they work, what a server learns, and how fast they are
 | Peer authenticated by a shared secret | ✓ | ✓ | ✓ | Sender only¹ | ✗⁵ |
 | No part of the code reaches a server | ✓ | ✗ | ✗ | n/a¹ | n/a |
 | Default code strength | **~45 bits** | ~31 bits² | 16 bits | n/a¹ | n/a |
-| Post-quantum key exchange | ✓ | ✗ | ✗ | ✗ | ✗ |
+| Post-quantum encryption | ✓ | ✗ | ✗ | ✗ | ✗ |
+| Post-quantum authentication | ✓ with generated `--password` | ✗ | ✗ | ✗ | ✗ |
 | Optional end-to-end password | ✓ | ✗ | ✗ | ✗ | PIN only⁶ |
 | Online-guess protection | ✓ | ✓ | ✗ | n/a¹ | n/a |
 | Resume only by the original receiver | ✓ | ✗ | n/a | ✗ | n/a |
@@ -54,10 +55,12 @@ Gatekeeper or SmartScreen.
 - **The server never learns the code.** It sees only argon2id(code),
   salted daily. croc's relay learns the first of its three words.
 - **The code authenticates the encrypted channel itself** (CPace bound
-  to TLS 1.3). A man in the middle, even the server, fails. croc's
+  to TLS 1.3). A man in the middle, even the server, fails. Add the
+  generated `--password` for a post-quantum symmetric factor. croc's
   `--pass` only unlocks its relay; LocalSend has no shared secret.
-- **Post-quantum, always.** X25519MLKEM768 on every connection; the
-  others use classical key exchange.
+- **Post-quantum encryption, always.** X25519MLKEM768 on every
+  connection, and a 256-bit generated password makes authentication
+  post-quantum too; the others use classical key exchange.
 - **Direct whatever the size, on port 443.** croc relays everything
   under 128 MiB, uses TCP 9009–9017, and needs Tailscale for larger
   files. LocalSend works only on the local network.

@@ -26,6 +26,12 @@ before any data moves:
 
 Fix: run `fsend --update` on the older device.
 
+**Password-protected transfers** also require both builds to understand
+the v2 password handshake (`CapPasswordPSK`). A new sender with a password
+refuses an old receiver, and a new receiver with a password refuses an old
+sender; there is no CPace password fallback. Transfers without a password
+are unaffected.
+
 ## With a pairing server
 
 | Client ↓ / server → | 1.15 or older | 1.16 and later |
