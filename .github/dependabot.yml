@@ -7,6 +7,12 @@ updates:
     directory: "/"
     schedule:
       interval: "daily"
+    # Version updates default to direct dependencies only. Include indirect
+    # modules too, so a vulnerable transitive dependency is proposed on the
+    # normal daily run instead of waiting for a security update or the image
+    # scan. Security updates are enabled at the repository level as well.
+    allow:
+      - dependency-type: "all"
     cooldown:
       default-days: 7
     groups:
