@@ -288,6 +288,26 @@ func atoiOrDie(t *testing.T, s string) int {
 	return n
 }
 
+// The Windows console has no font fallback, so every kind has a one-column
+// stand-in built from characters its stock fonts carry (√ × ! ? and blank).
+func TestFontSafeGlyph(t *testing.T) {
+	if got := fontSafeGlyph(gCheck); got != "√" {
+		t.Errorf("fontSafeGlyph(gCheck) = %q, want √", got)
+	}
+	if got := fontSafeGlyph(gCross); got != "×" {
+		t.Errorf("fontSafeGlyph(gCross) = %q, want ×", got)
+	}
+	for k := gCheck; k <= gSpin; k++ {
+		got := fontSafeGlyph(k)
+		if got == "" {
+			t.Errorf("fontSafeGlyph(%d) is empty", k)
+		}
+		if w := Width(got); w != 1 {
+			t.Errorf("fontSafeGlyph(%d) = %q, width %d; want one column", k, got, w)
+		}
+	}
+}
+
 // V7: the gutter has six glyphs — ✓ ✗ ! ? and the two arrows — plus the
 // spinner. A new marker kind must reuse one of them (or the blank gutter of
 // a neutral line), so a seventh can't slip in: every glyph must exist in

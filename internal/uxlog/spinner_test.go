@@ -8,6 +8,21 @@ import (
 	"unicode/utf8"
 )
 
+// The Windows console font has no braille; the safe rotation is ASCII and
+// keeps the frame in one column so the line's grid does not shift.
+func TestSpinnerFramesSafe(t *testing.T) {
+	for _, f := range spinnerFramesSafe {
+		if w := Width(f); w != 1 {
+			t.Errorf("frame %q is %d columns, want 1", f, w)
+		}
+		for _, r := range f {
+			if r > 127 {
+				t.Errorf("frame %q is not ASCII", f)
+			}
+		}
+	}
+}
+
 // We can't easily inject stderr or fake a TTY in unit tests, so the
 // spinner tests below exercise the non-TTY path (which is what the
 // `go test` harness gives us anyway) plus the concurrency-safety

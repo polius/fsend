@@ -142,6 +142,11 @@ prompt starts with it), `→` `←` direction, and the braille spinner.
 Others (⚠ ℹ ⟳) are missing from common fonts, so don't use them. Plain
 mode uses `[OK]`, `[FAIL]`, `[!]`, `[?]`, `[i]`.
 
+Windows consoles get `√` success, `×` failure and an ASCII spinner
+(`| / - \`): conhost has no font fallback, and its stock fonts carry
+neither the tick, the cross nor braille. Keep the Windows pair in every
+monospace font and one column wide (see `fontSafeGlyph`).
+
 **Weights.** Bold for the subject, default for the sentence, faint for
 details (sizes, routes, timings, hints).
 

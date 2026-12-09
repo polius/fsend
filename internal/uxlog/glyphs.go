@@ -17,7 +17,10 @@ import (
 // The set is deliberately small and limited to symbols every monospace
 // font carries: ✓ ✗ ! ? → ← and the spinner. A glyph missing from the
 // user's font is drawn from a fallback (often the colour-emoji font) with
-// a different width and baseline, so ⚠ ℹ ⟳ ⇢ ⇣ are not used.
+// a different width and baseline, so ⚠ ℹ ⟳ ⇢ ⇣ are not used. Windows is
+// the exception: its console host has no font fallback and its stock fonts
+// lack ✓ ✗ and braille, so it gets the one-column √ × pair and an ASCII
+// spinner instead (fontSafeGlyph, spinnerRotation).
 type glyphKind int
 
 const (
@@ -44,19 +47,45 @@ func Marker(kind glyphKind) string {
 	if !renderTTY(os.Stderr) {
 		return ascii
 	}
+	glyph := utf8
+	if fontSafeGlyphs() {
+		glyph = fontSafeGlyph(kind)
+	}
 	if !colorEnabled() {
-		if bold && utf8 != " " {
-			return colorBold + utf8 + colorReset
+		if bold && glyph != " " {
+			return colorBold + glyph + colorReset
 		}
-		return utf8
+		return glyph
 	}
 	if bold {
-		return fgBold(token) + utf8 + colorReset
+		return fgBold(token) + glyph + colorReset
 	}
 	if c := fg(token); c != "" {
-		return c + utf8 + colorReset
+		return c + glyph + colorReset
 	}
-	return utf8
+	return glyph
+}
+
+// fontSafeGlyphs reports whether the design glyphs must give way to a
+// font-safe set. Windows' console host draws a glyph the selected font
+// lacks as "?", and its stock fonts (Consolas, the raster font) carry
+// neither ✓ (U+2713) nor ✗ (U+2717) nor the braille spinner. √ (U+221A)
+// and × (U+00D7) are present, so Windows gets those. Every other platform
+// keeps the design set.
+func fontSafeGlyphs() bool { return runtime.GOOS == "windows" }
+
+// fontSafeGlyph is the one-column glyph for a kind on a Windows console:
+// √ and × replace the tick and cross; the other kinds are already ASCII
+// or the blank gutter.
+func fontSafeGlyph(k glyphKind) string {
+	switch k {
+	case gCheck:
+		return "√"
+	case gCross:
+		return "×"
+	}
+	glyph, _, _, _ := glyphForKind(k)
+	return glyph
 }
 
 // Check returns the success glyph (✓ or [OK]).
