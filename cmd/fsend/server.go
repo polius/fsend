@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"net"
@@ -95,9 +96,9 @@ func runServer() error {
 	logger := slog.New(logHandler)
 	slog.SetDefault(logger)
 
-	// Print the effective config before the structured logs so an operator
-	// can confirm their FSEND_* overrides took effect.
-	_, _ = fmt.Fprint(os.Stdout, formatServerConfig(cfg))
+	// Log any overrides first so an operator can confirm their FSEND_*
+	// values took effect before the listener lines scroll past.
+	logServerOverrides(cfg, logger)
 	for _, name := range unknownServerEnv(os.Environ()) {
 		logger.Warn("ignoring unknown variable (typo?)", "name", name)
 	}
@@ -107,6 +108,11 @@ func runServer() error {
 		// length is the defense.
 		logger.Warn("FSEND_SERVER_PASSWORD is short and can be guessed online; use a random one",
 			"min_length", minServerPasswordLen, "example", "openssl rand -base64 24")
+	}
+	if cfg.serverPassword == "" && !isLoopbackListenAddr(cfg.httpAddr) {
+		// The documented default is an open server; flag it without blocking.
+		logger.Warn("no FSEND_SERVER_PASSWORD set: anyone who can reach the server can use it",
+			"hint", "set a long random one to restrict access")
 	}
 
 	s := server.New(server.Config{
@@ -149,15 +155,15 @@ func runServer() error {
 	relayCtx, relayCancel := context.WithCancel(ctx)
 	defer relayCancel()
 	relayErr := make(chan error, 1)
+	logger.Info("relay UDP listener up", "addr", udpListener.LocalAddr().String(), "udp_port", udpPort)
+	if !cfg.enableRelay {
+		logger.Info("relay forwarding disabled (FSEND_RELAY_ENABLED=false); STUN/hole-punching still active")
+	}
 	go func() {
 		if err := relaySrv.Run(relayCtx); err != nil {
 			relayErr <- err
 		}
 	}()
-	logger.Info("relay UDP listener up", "addr", cfg.udpAddr, "udp_port", udpPort)
-	if !cfg.enableRelay {
-		logger.Info("relay forwarding disabled (FSEND_RELAY_ENABLED=false); STUN/hole-punching still active")
-	}
 
 	httpSrv := &http.Server{
 		Addr:              cfg.httpAddr,
@@ -175,29 +181,60 @@ func runServer() error {
 		MaxHeaderBytes: 16 << 10,
 	}
 
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	// Bind before serving so the startup summary reports the real addresses
+	// and a busy port fails here, not after the banner says the server is up.
+	httpLn, err := net.Listen("tcp", cfg.httpAddr)
+	if err != nil {
+		return fmt.Errorf("%w: pairing TCP listen on %s: %v", fserrors.ErrServerStartup, cfg.httpAddr, err)
+	}
+	defer func() { _ = httpLn.Close() }()
 
-	errCh := make(chan error, 2)
-	go func() {
-		logger.Info("fsend server starting", "http", cfg.httpAddr, "version", version.Version)
-		errCh <- httpSrv.ListenAndServe()
-	}()
+	var metricsSrv *http.Server
+	var metricsLn net.Listener
 	if cfg.metricsAddr != "" {
 		// Its own listener so metrics never ride the public signaling port.
-		metricsSrv := &http.Server{
+		metricsSrv = &http.Server{
 			Addr:              cfg.metricsAddr,
 			Handler:           s.MetricsHandler(),
 			ReadHeaderTimeout: 5 * time.Second,
 		}
+		metricsLn, err = net.Listen("tcp", cfg.metricsAddr)
+		if err != nil {
+			return fmt.Errorf("%w: metrics TCP listen on %s: %v", fserrors.ErrServerStartup, cfg.metricsAddr, err)
+		}
 		defer func() { _ = metricsSrv.Close() }()
+	}
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+
+	errCh := make(chan error, 2)
+	logger.Info("fsend server starting", "http", httpLn.Addr().String(), "version", version.Version)
+	go func() {
+		errCh <- httpSrv.Serve(httpLn)
+	}()
+	if metricsSrv != nil {
+		mAddr := metricsLn.Addr().String()
+		private := isLoopbackListenAddr(mAddr)
+		logger.Info("metrics listener up", "addr", mAddr, "path", "/metrics.json", "private", private)
+		if !private {
+			logger.Warn("metrics listener is not loopback-bound; keep the port off the public internet",
+				"addr", mAddr, "hint", "bind FSEND_METRICS_ADDR to 127.0.0.1:9090 unless a private scraper needs another address")
+		}
 		go func() {
-			logger.Info("metrics listener up", "addr", cfg.metricsAddr)
-			if err := metricsSrv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+			if err := metricsSrv.Serve(metricsLn); !errors.Is(err, http.ErrServerClosed) {
 				errCh <- fmt.Errorf("metrics: %w", err)
 			}
 		}()
 	}
+
+	httpAddr, udpAddr := httpLn.Addr().String(), udpListener.LocalAddr().String()
+	metricsAddr := ""
+	if metricsLn != nil {
+		metricsAddr = metricsLn.Addr().String()
+	}
+	probeServerListeners(httpAddr, udpAddr, metricsAddr, logger)
+	logServerReady(version.Version, udpAddr, logger)
 
 	var exitErr error
 	select {
@@ -247,6 +284,131 @@ func runServer() error {
 	// stop_grace_period) cut the shutdown short.
 	logger.Info("shutdown complete")
 	return exitErr
+}
+
+// serverProbeTimeout bounds each startup self-check. A listener on this
+// machine answers in milliseconds; the limit only matters when one is wedged.
+const serverProbeTimeout = time.Second
+
+// serverProbeClient is for the startup self-check only. It ignores proxy
+// environment variables so a developer's HTTP_PROXY can't send a loopback
+// probe somewhere else.
+var serverProbeClient = &http.Client{
+	Timeout:   serverProbeTimeout,
+	Transport: &http.Transport{Proxy: nil},
+}
+
+// serverProbe is one listener's self-check result, named for the log line.
+type serverProbe struct {
+	name string
+	err  error
+}
+
+// probeServerListeners checks that every bound listener answers a local
+// request. It proves the process is serving, not that the firewall, NAT,
+// cloud security group or reverse proxy lets a real client through — those
+// are outside the process, so a failure is only logged, never presented as
+// a reachability verdict. The checks run together so a broken one doesn't
+// delay the others.
+func probeServerListeners(httpAddr, udpAddr, metricsAddr string, logger *slog.Logger) {
+	results := make(chan serverProbe, 3)
+	go func() { results <- serverProbe{"pairing", probeHTTPReady(httpAddr, "/healthz")} }()
+	go func() { results <- serverProbe{"relay", probeRelayReady(udpAddr)} }()
+	n := 2
+	if metricsAddr != "" {
+		n++
+		go func() { results <- serverProbe{"metrics", probeHTTPReady(metricsAddr, "/metrics.json")} }()
+	}
+	for range n {
+		if r := <-results; r.err != nil {
+			logger.Warn("startup probe failed", "endpoint", r.name, "err", r.err)
+		}
+	}
+}
+
+// probeHTTPReady asks a listener for one path and expects 200.
+func probeHTTPReady(addr, path string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), serverProbeTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+probeAddr(addr)+path, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := serverProbeClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s: status %d", path, resp.StatusCode)
+	}
+	return nil
+}
+
+// probeRelayReady sends a STUN binding request to the relay socket. A reply
+// proves the UDP listener is reading; no reply is what a blocked UDP path
+// looks like, but on loopback it usually means the relay loop is not running.
+func probeRelayReady(addr string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), serverProbeTimeout)
+	defer cancel()
+	_, err := relay.ProbeSTUN(ctx, probeAddr(addr))
+	return err
+}
+
+// probeAddr rewrites a listen address to a loopback address this process can
+// dial: ":8080" and "0.0.0.0:8080" become "127.0.0.1:8080", and "[::]:8080"
+// becomes "[::1]:8080". A specific host is kept as it is.
+func probeAddr(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	ip := net.ParseIP(host)
+	if host == "" || (ip != nil && ip.IsUnspecified()) {
+		if ip != nil && ip.To4() == nil {
+			return net.JoinHostPort("::1", port)
+		}
+		return net.JoinHostPort("127.0.0.1", port)
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// logServerReady reports the one deployment fact the operator needs: the
+// public ports to expose. It assumes the recommended TLS-proxy deployment,
+// so pairing is always TCP 443 and only the relay's UDP port is exposed
+// directly. It makes no reachability claim — the proxy, firewall and cloud
+// rules are outside this process — so the footer points at doctor for an
+// end-to-end check.
+func logServerReady(version, udpAddr string, logger *slog.Logger) {
+	logger.Info("fsend server ready",
+		"version", version,
+		"pairing", "TCP 443",
+		"relay", "UDP "+portOf(udpAddr))
+	logger.Info("to check the server from another device, run",
+		"command", "fsend doctor --server <host>")
+}
+
+// portOf returns the port half of a listen address.
+func portOf(addr string) string {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	return port
+}
+
+// isLoopbackListenAddr reports whether addr binds only the loopback
+// interface. An unspecified host (":9090", "0.0.0.0:9090", "[::]:9090")
+// listens on every interface, so it is not loopback; a host that is not a
+// literal IP (a hostname) is treated conservatively as not loopback.
+func isLoopbackListenAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // minServerPasswordLen is the length below which startup warns.
@@ -475,22 +637,22 @@ func formatPrefixes(ps []netip.Prefix) string {
 	return strings.Join(parts, ", ")
 }
 
-// formatServerConfig renders the effective server configuration as a
-// human-readable block, flagging each setting whose value differs from its
-// built-in default with a leading "*". Printed once at startup so an
-// operator can confirm at a glance that their FSEND_* overrides were
-// picked up. The password is never printed — only whether one is set.
-func formatServerConfig(cfg serverRuntimeConfig) string {
-	type setting struct {
-		name     string
-		value    string
-		modified bool
-	}
+// serverSetting is one row of the effective configuration.
+type serverSetting struct {
+	name     string
+	value    string
+	modified bool
+}
+
+// serverSettings lists every server setting with its rendered value and
+// whether it differs from the built-in default. The startup override log
+// uses this list so a renamed variable or changed default can't drift.
+func serverSettings(cfg serverRuntimeConfig) []serverSetting {
 	password := "(not set)"
 	if cfg.serverPassword != "" {
 		password = "(set)"
 	}
-	settings := []setting{
+	return []serverSetting{
 		// Grouped: server-wide (log, password), then the pairing control
 		// plane (its listener + session limits), then the relay data plane
 		// (its listener + byte limits). Matches the docs table order.
@@ -511,28 +673,18 @@ func formatServerConfig(cfg serverRuntimeConfig) string {
 		{envMaxBytesPerSession, capBytes(cfg.maxBytesPerSession), cfg.maxBytesPerSession != defaultMaxBytesPerSession},
 		{envMaxBytesPerDay, capBytes(cfg.maxBytesPerDay), cfg.maxBytesPerDay != defaultMaxBytesPerDay},
 	}
+}
 
-	width, modified := 0, 0
-	for _, s := range settings {
-		if len(s.name) > width {
-			width = len(s.name)
-		}
+// logServerOverrides logs one INFO line per setting that differs from its
+// built-in default, so an operator can confirm their FSEND_* overrides were
+// picked up without reading a table of defaults. Unchanged settings are
+// omitted; the password value is never printed — only that one is set.
+func logServerOverrides(cfg serverRuntimeConfig, logger *slog.Logger) {
+	for _, s := range serverSettings(cfg) {
 		if s.modified {
-			modified++
+			logger.Info("config override", "name", s.name, "value", s.value)
 		}
 	}
-
-	var b strings.Builder
-	fmt.Fprintf(&b, "fsend server configuration (%d of %d customized; * = changed from default):\n",
-		modified, len(settings))
-	for _, s := range settings {
-		mark := " "
-		if s.modified {
-			mark = "*"
-		}
-		fmt.Fprintf(&b, "  %s %-*s  %s\n", mark, width, s.name, s.value)
-	}
-	return b.String()
 }
 
 // orNone renders an optional setting, showing "" as "(none)".
@@ -717,10 +869,10 @@ CONFIGURATION (environment variables — all optional)
     FSEND_LOG_LEVEL                   Default info (debug/info/warn/error).
                                       Only debug logs client IPs and slots.
     FSEND_LOG_FORMAT                  Default text; json for log shippers.
-    FSEND_METRICS_ADDR                Serve /metrics (Prometheus) and
-                                      /metrics.json on this extra listener,
-                                      e.g. 127.0.0.1:9090. Default off. Keep
-                                      it off the public internet.
+    FSEND_METRICS_ADDR                Optional. Serve /metrics (Prometheus)
+                                      and /metrics.json on this extra
+                                      listener, e.g. 127.0.0.1:9090. Default
+                                      off. Keep it off the public internet.
     FSEND_SERVER_PASSWORD             Optional shared secret. When set, all
                                       endpoints except /health, /healthz,
                                       /readyz, and / require the X-Fsend-Auth
