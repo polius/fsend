@@ -648,20 +648,14 @@ type serverSetting struct {
 // whether it differs from the built-in default. The startup override log
 // uses this list so a renamed variable or changed default can't drift.
 func serverSettings(cfg serverRuntimeConfig) []serverSetting {
-	password := "(not set)"
-	if cfg.serverPassword != "" {
-		password = "(set)"
-	}
 	return []serverSetting{
-		// Grouped: server-wide (log, password), then the pairing control
-		// plane (its listener + session limits), then the relay data plane
-		// (its listener + byte limits). Matches the docs table order.
+		// Grouped: server-wide (log), then the pairing control plane (its
+		// listener + session limits), then the relay data plane (its
+		// listener + byte limits). The password is deliberately absent:
+		// see logServerOverrides.
 		{envLogLevel, logLevelName(cfg.logLevel), cfg.logLevel != slog.LevelInfo},
 		{envLogFormat, map[bool]string{false: "text", true: "json"}[cfg.logJSON], cfg.logJSON},
 		{envMetricsAddr, orNone(cfg.metricsAddr), cfg.metricsAddr != ""},
-		// Env-var name inlined (not a shared const) so gosec G101 doesn't
-		// mistake a password-named identifier for a hardcoded credential.
-		{"FSEND_SERVER_PASSWORD", password, cfg.serverPassword != ""},
 		{envServerAddr, cfg.httpAddr, cfg.httpAddr != defaultServerAddr},
 		{envTrustedProxies, formatPrefixes(cfg.trustedProxies), len(cfg.trustedProxies) > 0},
 		{envMaxSessionsPerIP, capCount(cfg.maxSessionsPerIP), cfg.maxSessionsPerIP != defaultMaxSessionsPerIP},
@@ -684,6 +678,13 @@ func logServerOverrides(cfg serverRuntimeConfig, logger *slog.Logger) {
 		if s.modified {
 			logger.Info("config override", "name", s.name, "value", s.value)
 		}
+	}
+	// The password is logged separately, and only its presence: keeping it
+	// out of serverSettings guarantees no value derived from the secret is
+	// in that table. The env-var name is inlined (not a shared const) so
+	// gosec G101 doesn't mistake it for a hardcoded credential.
+	if cfg.serverPassword != "" {
+		logger.Info("config override", "name", "FSEND_SERVER_PASSWORD", "value", "(set)")
 	}
 }
 
