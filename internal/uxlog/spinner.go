@@ -43,6 +43,19 @@ type Spinner struct {
 // gives a 1 s rotation period, which reads as "alive" without being noisy.
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
+// spinnerFramesSafe is the rotation for a terminal whose font lacks
+// braille (the Windows console). The classic quarter-turn is ASCII, one
+// column wide, and reads as the same rotation.
+var spinnerFramesSafe = []string{"|", "/", "-", "\\"}
+
+// spinnerRotation picks the frame set for the terminal's font.
+func spinnerRotation() []string {
+	if fontSafeGlyphs() {
+		return spinnerFramesSafe
+	}
+	return spinnerFrames
+}
+
 // HintCancel is the trailer long waits advertise so the escape hatch is
 // never hidden: pass it as StartSpinner's hint.
 const HintCancel = "Ctrl-C to cancel"
@@ -120,9 +133,10 @@ func (s *Spinner) run() {
 	defer close(s.done)
 	t := time.NewTicker(spinnerInterval)
 	defer t.Stop()
+	frames := spinnerRotation()
 	i := 0
 	for {
-		s.draw(spinnerFrames[i%len(spinnerFrames)])
+		s.draw(frames[i%len(frames)])
 		i++
 		select {
 		case <-s.stop:

@@ -178,6 +178,9 @@ included. See [Self-hosting](self-hosting.md).
 - **Config:** `%LOCALAPPDATA%\fsend\config.json`.
 - **Firewall:** allow fsend when asked. Otherwise local transfers go
   through the server.
+- **Icons:** Windows consoles use `√` / `×` and an ASCII spinner instead
+  of `✓` / `✗` and braille. The stock console fonts lack those glyphs,
+  and conhost has no font fallback, so it would draw them as `?`.
 - **File names** like `aux.c` or `what?.txt` can't be created on
   Windows. They're skipped and listed (`E050`).
 - **Tab completion:** add
