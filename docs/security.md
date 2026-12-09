@@ -90,7 +90,9 @@ not the certificate. A custom password is only as strong as its entropy.
 - **Integrity.** TLS protects every byte in transit. Each file also
   carries a BLAKE3 root (1 MiB blocks, plus the size). The receiver
   recomputes it and rejects a mismatch (`E011`). A resumed file's
-  existing part is checked the same way.
+  existing part is checked the same way. A clean transfer confirms it in
+  the summary (`All files transferred · 12 files verified (BLAKE3)`),
+  on both ends when both are 1.20.
 
 ## What the pairing server can see
 

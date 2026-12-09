@@ -360,7 +360,7 @@ func TestDecisionReasonIsAdditive(t *testing.T) {
 // each, the largest indexes and count) still fits a control frame, and
 // round-trips; an empty ack decodes as "nothing to report".
 func TestTransferResultFitsAControlFrame(t *testing.T) {
-	full := TransferResult{Refused: math.MaxUint32, Entries: make([]WriteRefusal, MaxWriteRefusals)}
+	full := TransferResult{Refused: math.MaxUint32, Verified: math.MaxUint32, Entries: make([]WriteRefusal, MaxWriteRefusals)}
 	for i := range full.Entries {
 		full.Entries[i] = WriteRefusal{Index: math.MaxUint32 - uint32(i), Reason: strings.Repeat("\xff", MaxRefusalReason)}
 	}
@@ -373,7 +373,7 @@ func TestTransferResultFitsAControlFrame(t *testing.T) {
 	}
 	var got TransferResult
 	ft, err := ReadControl(bytes.NewReader(buf.Bytes()), &got)
-	if err != nil || ft != TypeTransferAck || got.Refused != full.Refused || len(got.Entries) != MaxWriteRefusals ||
+	if err != nil || ft != TypeTransferAck || got.Refused != full.Refused || got.Verified != full.Verified || len(got.Entries) != MaxWriteRefusals ||
 		got.Entries[MaxWriteRefusals-1] != full.Entries[MaxWriteRefusals-1] {
 		t.Fatalf("round trip = %v, %v, %d entries", ft, err, len(got.Entries))
 	}
@@ -391,6 +391,9 @@ func TestTransferResultFitsAControlFrame(t *testing.T) {
 	}
 	if !CapsSupported.Has(CapWriteRefusals) {
 		t.Error("this build must advertise CapWriteRefusals")
+	}
+	if !CapsSupported.Has(CapVerifiedCount) {
+		t.Error("this build must advertise CapVerifiedCount")
 	}
 }
 

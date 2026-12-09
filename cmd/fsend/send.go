@@ -421,6 +421,11 @@ type senderStats struct {
 	moved        int64 // bytes pushed on the wire this run
 	skippedFiles int   // whole files (non-dir) the receiver declined, keptFiles included
 	keptFiles    int   // subset of skippedFiles the receiver kept as differing copies
+	verified     int   // files the receiver checked against our BLAKE3 roots
+	// allTransferred is set when every file crossed and the receiver
+	// confirmed it: no skips, keeps, refusals or unreadable sources. The
+	// summary then says so instead of leaving the user to infer it.
+	allTransferred bool
 }
 
 // newSenderProgress builds the progress callbacks driving a single overall
@@ -586,6 +591,9 @@ func printSendSummary(f *flags, subject string, total int64, s senderStats, elap
 	uxlog.Status(glyph, headline)
 	uxlog.Note(summaryDetail(total, s.moved, "sent", elapsed, path))
 	var exceptions []string
+	if s.verified > 0 && !s.allTransferred {
+		exceptions = append(exceptions, uxlog.CountNoun(s.verified, "file")+" verified (BLAKE3)")
+	}
 	if n := s.skippedFiles - s.keptFiles; n > 0 {
 		// The receiver's word for these is "up to date"; "skipped" reads
 		// like a failure on the side that did nothing wrong.
@@ -596,6 +604,10 @@ func printSendSummary(f *flags, subject string, total int64, s senderStats, elap
 	}
 	if len(exceptions) > 0 {
 		uxlog.Note(uxlog.Join(exceptions...))
+	}
+	if s.allTransferred {
+		uxlog.Status(uxlog.Check(), "All files transferred · "+
+			uxlog.CountNoun(s.verified, "file")+" verified (BLAKE3)")
 	}
 	if s.keptFiles == 0 && s.moved > 0 {
 		uxlog.Notify("Sent "+uxlog.HumanBytes(max(total, s.moved)), time.Since(runStart))

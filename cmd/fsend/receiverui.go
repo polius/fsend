@@ -58,6 +58,7 @@ type receiverUI struct {
 	bytesHint    int64
 	diffBytes    int64 // bytes that move only if overwrite is approved
 	manifestErr  error // a --manifest write failure, surfaced after the transfer
+	verified     int   // files whose BLAKE3 root matched this run
 
 	// choice is the answer to "what about files that already exist",
 	// asked together with the accept prompt and handed to the engine.
@@ -127,6 +128,7 @@ func (ui *receiverUI) recvOptions(hostname string) transfer.RecvOptions {
 		OnResume:       ui.onResume,
 		OnSkip:         ui.onSkip,
 		OnFileDone:     ui.onFileDone,
+		OnFileVerified: ui.onFileVerified,
 		OnConflictKept: ui.onConflictKept,
 
 		ResolveConflicts: ui.resolveConflicts,
@@ -599,6 +601,14 @@ func (ui *receiverUI) progress(fileIndex uint32, bytesWritten uint64) {
 	ui.jp.emit(ui.total+ui.skipped, ui.bytesHint, ui.names[fileIndex])
 }
 
+// onFileVerified records one file whose content is confirmed: a BLAKE3
+// match, or an empty file created from a zero-size entry.
+func (ui *receiverUI) onFileVerified(uint32) {
+	ui.mu.Lock()
+	ui.verified++
+	ui.mu.Unlock()
+}
+
 // onFileDone records each saved file's path for the summary headline and
 // the JSON done event. (Per-file SHA-256 hashes are not surfaced in the
 // terminal — they flooded it after folder receives; --manifest's CSV is
@@ -619,6 +629,7 @@ func (ui *receiverUI) resetAttemptCounts() {
 	ui.files = ui.files[:0]
 	ui.skippedSame = 0
 	ui.kept = 0
+	ui.verified = 0
 	ui.notSaved = nil
 	ui.changed = nil
 	ui.mu.Unlock()
@@ -730,8 +741,14 @@ func finishReceive(f *flags, ui *receiverUI, elapsed time.Duration) error {
 	kept := ui.kept
 	keptByChoice := ui.keptByChoice
 	skippedSame := ui.skippedSame
+	verified := 0
+	if h != nil && h.Mode == wire.ModeFiles {
+		verified = ui.verified
+	}
 	skipped := append([]string(nil), ui.notSaved...)
 	changed := append([]string(nil), ui.changed...)
+	allTransferred := verified > 0 && kept == 0 && skippedSame == 0 &&
+		len(skipped) == 0 && len(changed) == 0
 	ui.mu.Unlock()
 
 	if !firstByte.IsZero() {
@@ -754,7 +771,7 @@ func finishReceive(f *flags, ui *receiverUI, elapsed time.Duration) error {
 				return err
 			}
 		}
-		printRecvSummary(f, "Received text", total, moved, kept, 0, keptByChoice, elapsed, ui.pathInfo)
+		printRecvSummary(f, "Received text", total, moved, verified, allTransferred, kept, 0, keptByChoice, elapsed, ui.pathInfo)
 	} else {
 		headline := ui.headline(h, files)
 		// With kept-back or skipped files the peer-supplied display name ("2
@@ -767,7 +784,7 @@ func finishReceive(f *flags, ui *receiverUI, elapsed time.Duration) error {
 			headline = fmt.Sprintf("Saved %d of %s to %s",
 				len(files), uxlog.CountNoun(len(files)+skippedSame+kept+len(skipped), "file"), saveTargetLabel(ui.outDir))
 		}
-		printRecvSummary(f, headline, total, moved, kept, skippedSame, keptByChoice, elapsed, ui.pathInfo)
+		printRecvSummary(f, headline, total, moved, verified, allTransferred, kept, skippedSame, keptByChoice, elapsed, ui.pathInfo)
 		printSkippedList(f, "", skipped, 0)
 		if !f.quiet {
 			for _, c := range changed {
@@ -798,6 +815,9 @@ func finishReceive(f *flags, ui *receiverUI, elapsed time.Duration) error {
 		if deliberateChoice(retErr) {
 			ev.Exit = 0
 		}
+	}
+	if verified > 0 {
+		ev.FilesVerified = ptrInt(verified)
 	}
 	if !isText {
 		ev.FilesSaved, ev.FilesSame, ev.FilesKept = ptrInt(len(files)), ptrInt(skippedSame), ptrInt(kept)
@@ -934,9 +954,13 @@ func (ui *receiverUI) headline(h *wire.SenderHello, files []string) string {
 // unless the user chose to keep them at the prompt, which is their
 // decision, not a warning (no glyph, matching renderError's
 // errKeptByChoice).
-func printRecvSummary(f *flags, headline string, total, moved int64, kept, skippedSame int, keptByChoice bool, elapsed time.Duration, path connpath.Info) {
+func printRecvSummary(f *flags, headline string, total, moved int64, verified int, allTransferred bool, kept, skippedSame int, keptByChoice bool, elapsed time.Duration, path connpath.Info) {
 	if f.quiet {
 		return
+	}
+	verifiedClause := ""
+	if verified > 0 && !allTransferred {
+		verifiedClause = uxlog.CountNoun(verified, "file") + " verified (BLAKE3)"
 	}
 	glyph := uxlog.Check()
 	switch {
@@ -973,11 +997,14 @@ func printRecvSummary(f *flags, headline string, total, moved int64, kept, skipp
 	case autoKept:
 		uxlog.Status(glyph, headline)
 		uxlog.Note(summaryDetail(total, moved, "received", elapsed, path))
-		uxlog.Note(uxlog.Join("kept "+yours, upToDate))
+		uxlog.Note(uxlog.Join(verifiedClause, "kept "+yours, upToDate))
 	default:
 		uxlog.Status(glyph, headline)
 		uxlog.Note(summaryDetail(total, moved, "received", elapsed, path))
 		var exceptions []string
+		if verifiedClause != "" {
+			exceptions = append(exceptions, verifiedClause)
+		}
 		if upToDate != "" {
 			exceptions = append(exceptions, upToDate)
 		}
@@ -992,6 +1019,10 @@ func printRecvSummary(f *flags, headline string, total, moved int64, kept, skipp
 		e, _ := fserrors.Lookup(fserrors.ErrTargetExists)
 		uxlog.Line(e.Action + " " + uxlog.Muted("["+e.Code+"]"))
 		keptReported = true
+	}
+	if allTransferred {
+		uxlog.Status(uxlog.Check(), "All files received · "+
+			uxlog.CountNoun(verified, "file")+" verified (BLAKE3)")
 	}
 	if kept == 0 && moved > 0 {
 		uxlog.Notify("Received "+uxlog.HumanBytes(total), time.Since(runStart))

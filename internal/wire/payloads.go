@@ -123,6 +123,11 @@ type TransferResult struct {
 	// MaxWriteRefusals of them.
 	Refused uint32
 	Entries []WriteRefusal
+	// Verified is how many files the receiver confirmed against the sender's
+	// BLAKE3 roots (sent only to a sender advertising CapVerifiedCount).
+	// Skipped files are not part of it; empty files are, because their
+	// content is fixed by the zero-size entry.
+	Verified uint32
 }
 
 // WriteRefusal is one entry of a TransferResult.

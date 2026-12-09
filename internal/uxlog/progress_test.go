@@ -404,6 +404,26 @@ func TestRateChip_HoldsTheFirstSecond(t *testing.T) {
 	}
 }
 
+// A pause is "waiting" for the first ten seconds and only then "stalled":
+// a healthy receive fsyncs commit batches for seconds at a time, and the
+// warning word made those look like failures. An advance clears either.
+func TestRateChip_WaitsBeforeItStalls(t *testing.T) {
+	win := &rateWindow{}
+	start := time.Unix(1000, 0)
+	cum := int64(2_000_000)
+	win.observe(start, cum)
+	win.observe(start.Add(time.Second), cum)
+	if got := rateChip(win, start, start.Add(4*time.Second), cum, true); got != waitingChip {
+		t.Errorf("chip after 3 s idle = %q, want %q", got, waitingChip)
+	}
+	if got := rateChip(win, start, start.Add(stalledThreshold+time.Second), cum, true); got != stalledChip {
+		t.Errorf("chip at the stalled threshold = %q, want %q", got, stalledChip)
+	}
+	if got := rateChip(win, start, start.Add(stalledThreshold+2*time.Second), cum+1_000_000, true); got == "" || got == stalledChip || got == waitingChip {
+		t.Errorf("chip after bytes moved again = %q, want a rate", got)
+	}
+}
+
 // Drop, like Done, is safe on a nil bar and on a plain-mode one.
 func TestProgress_DropNilSafe(t *testing.T) {
 	var p *Progress

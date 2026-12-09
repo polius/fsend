@@ -13,9 +13,19 @@ const rateWindowSpan = 5 * time.Second
 // stallThreshold is how long the window may see no new bytes before the
 // bar names the condition. Deliberately shorter than rateWindowSpan:
 // during a stall the windowed rate decays through fictional values (the
-// span grows while the byte delta doesn't), so the switch to "stalled"
-// must happen before that decay plays out.
+// span grows while the byte delta doesn't), so the switch away from a
+// rate must happen before that decay plays out.
+//
+// The first word is "waiting", not "stalled": a healthy receive pauses
+// for seconds at a time while the receiver fsyncs a commit batch, so the
+// warning word is reserved for stalledThreshold.
 const stallThreshold = 3 * time.Second
+
+// stalledThreshold is when a pause stops looking like routine local work
+// (a commit flush, a slow read) and earns the warning colour. The
+// transport's idle timeout is around 30 s, so a real network stall has
+// usually become an error by then.
+const stalledThreshold = 10 * time.Second
 
 // rateWindow measures throughput over the last rateWindowSpan of samples
 // so the bar's rate and ETA track current conditions instead of the
@@ -63,11 +73,22 @@ func (w *rateWindow) rate() float64 {
 }
 
 // stalled reports whether observe has seen no byte advance for more than
-// stallThreshold. False before the first sample.
+// stallThreshold. False before the first sample. The caller uses it to
+// hide the ETA and the decayed rate; the chip itself distinguishes
+// waiting from stalled (see idleFor).
 func (w *rateWindow) stalled(now time.Time) bool {
+	return w.idleFor(now) > stallThreshold
+}
+
+// idleFor is how long observe has seen no new bytes, or 0 before the
+// first sample.
+func (w *rateWindow) idleFor(now time.Time) time.Duration {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return !w.lastAdvance.IsZero() && now.Sub(w.lastAdvance) > stallThreshold
+	if w.lastAdvance.IsZero() {
+		return 0
+	}
+	return max(now.Sub(w.lastAdvance), 0)
 }
 
 func (w *rateWindow) rateLocked() float64 {

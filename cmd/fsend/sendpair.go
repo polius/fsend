@@ -1197,6 +1197,7 @@ func runSenderTransferLoop(ctx context.Context, f *flags, plan *sendPlan, pathIn
 	// summary read like a glacial transfer.
 	start := time.Now()
 	var firstByte time.Time
+	peerVerified := 0
 	progress := func(fi uint32, b uint64) {
 		if firstByte.IsZero() {
 			firstByte = time.Now()
@@ -1299,6 +1300,9 @@ func runSenderTransferLoop(ctx context.Context, f *flags, plan *sendPlan, pathIn
 					onRefused(i, why)
 				},
 				OnRefusedMore: onRefusedMore,
+				OnVerified: func(n int) {
+					peerVerified = n
+				},
 			})
 		})
 	if err != nil {
@@ -1317,10 +1321,21 @@ func runSenderTransferLoop(ctx context.Context, f *flags, plan *sendPlan, pathIn
 	// dropping to the sent bytes. The skipped-file count explains the gap and
 	// reconciles with the receiver's breakdown. printSend* no-op under --quiet.
 	s := stats()
+	// A stream (stdin/--text) is verified too, but "1 file verified" would
+	// misname it; the success line already says it arrived.
+	if plan.mode == wire.ModeFiles {
+		s.verified = peerVerified
+	}
 	refusedRows, refusedMore := refused()
+	s.allTransferred = plan.mode == wire.ModeFiles && s.verified > 0 &&
+		s.skippedFiles == 0 && s.keptFiles == 0 &&
+		len(refusedRows)+refusedMore == 0 && len(unreadable()) == 0
 	printSendSummary(f, sendSubject(plan), conv.Int64(plan.totalBytes), s, elapsed, pathInfo)
 	ev := jsonDoneEvent{Ok: true, Role: "sender",
 		BytesMoved: ptr64(s.moved), DurationMS: msPtr(elapsed), Route: jsonRoute(pathInfo.Kind)}
+	if s.verified > 0 {
+		ev.FilesVerified = ptrInt(s.verified)
+	}
 	// A piped stdin stream has no known size; per the JSON contract an omitted
 	// bytes_total means "not known", so don't emit a bogus 0.
 	if plan.mode != wire.ModeStream || plan.isText {

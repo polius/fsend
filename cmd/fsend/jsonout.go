@@ -163,16 +163,18 @@ type jsonDoneEvent struct {
 	BytesMoved *int64 `json:"bytes_moved,omitempty"`
 	// Sender: files_sent / files_skipped (receiver-declined, reason
 	// unknown for old peers) / files_kept. Receiver: files_saved /
-	// files_up_to_date / files_kept.
-	FilesSent    *int   `json:"files_sent,omitempty"`
-	FilesSkipped *int   `json:"files_skipped,omitempty"`
-	FilesSaved   *int   `json:"files_saved,omitempty"`
-	FilesSame    *int   `json:"files_up_to_date,omitempty"`
-	FilesKept    *int   `json:"files_kept,omitempty"`
-	DurationMS   *int64 `json:"duration_ms,omitempty"`
-	Route        string `json:"route,omitempty"`
-	Dir          string `json:"dir,omitempty"`  // receiver: where files landed
-	Text         string `json:"text,omitempty"` // receiver: --text payload (replaces raw stdout)
+	// files_up_to_date / files_kept. Both: files_verified, the count the
+	// receiver checked against the sender's BLAKE3 roots.
+	FilesSent     *int   `json:"files_sent,omitempty"`
+	FilesSkipped  *int   `json:"files_skipped,omitempty"`
+	FilesSaved    *int   `json:"files_saved,omitempty"`
+	FilesSame     *int   `json:"files_up_to_date,omitempty"`
+	FilesKept     *int   `json:"files_kept,omitempty"`
+	FilesVerified *int   `json:"files_verified,omitempty"`
+	DurationMS    *int64 `json:"duration_ms,omitempty"`
+	Route         string `json:"route,omitempty"`
+	Dir           string `json:"dir,omitempty"`  // receiver: where files landed
+	Text          string `json:"text,omitempty"` // receiver: --text payload (replaces raw stdout)
 }
 
 func jsonEmitCode(code, install, installPowerShell string) {

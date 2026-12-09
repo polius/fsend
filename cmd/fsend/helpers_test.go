@@ -1446,7 +1446,7 @@ func TestPrintRecvSummary_KeptCarriesNoFlagAdvice(t *testing.T) {
 	keptReported = false
 	t.Cleanup(func() { keptReported = false })
 	autoKept := captureStderr(t, func() {
-		printRecvSummary(&flags{}, "", 0, 0, 1, 0, false, time.Second, mustLANInfo())
+		printRecvSummary(&flags{}, "", 0, 0, 0, false, 1, 0, false, time.Second, mustLANInfo())
 	})
 	if strings.Count(autoKept, "--overwrite") != 1 || strings.Count(autoKept, "[E013]") != 1 {
 		t.Errorf("auto-kept summary must give the remedy and E013 once: %q", autoKept)
@@ -1459,7 +1459,7 @@ func TestPrintRecvSummary_KeptCarriesNoFlagAdvice(t *testing.T) {
 	}
 
 	byChoice := captureStderr(t, func() {
-		printRecvSummary(&flags{}, "Saved 0 of 1 file to /tmp", 0, 0, 1, 0, true, time.Second, mustLANInfo())
+		printRecvSummary(&flags{}, "Saved 0 of 1 file to /tmp", 0, 0, 0, false, 1, 0, true, time.Second, mustLANInfo())
 	})
 	if strings.Contains(byChoice, "--overwrite") || !strings.Contains(byChoice, uxlog.Info()) {
 		t.Errorf("kept-by-choice must render as the user's decision: %q", byChoice)
@@ -1507,6 +1507,44 @@ func TestPrintSendSummary_TwoShortLines(t *testing.T) {
 		if n := utf8.RuneCountInString(l); n > 60 {
 			t.Errorf("line is %d columns: %q", n, l)
 		}
+	}
+}
+
+// The summaries say what was actually checked and, for a clean transfer,
+// state plainly that everything arrived. A partial transfer keeps the
+// count without claiming all.
+func TestSummaries_ReportVerifiedFiles(t *testing.T) {
+	sent := captureStderr(t, func() {
+		printSendSummary(&flags{}, "f.txt", 4096,
+			senderStats{moved: 4096, verified: 1, allTransferred: true}, time.Second, mustLANInfo())
+	})
+	if !strings.Contains(sent, "All files transferred · 1 file verified (BLAKE3)") {
+		t.Errorf("sender summary missing the all-files confirmation: %q", sent)
+	}
+
+	received := captureStderr(t, func() {
+		printRecvSummary(&flags{}, "Saved f.txt to ./out", 4096, 4096, 1, true, 0, 0, false, time.Second, mustLANInfo())
+	})
+	if !strings.Contains(received, "All files received · 1 file verified (BLAKE3)") {
+		t.Errorf("receiver summary missing the all-files confirmation: %q", received)
+	}
+
+	// Partial transfer: the count is still there, but no "all files" claim.
+	partial := captureStderr(t, func() {
+		printSendSummary(&flags{}, "f.txt", 4096,
+			senderStats{moved: 4096, verified: 1, skippedFiles: 2}, time.Second, mustLANInfo())
+	})
+	if strings.Contains(partial, "All files transferred") || !strings.Contains(partial, "1 file verified (BLAKE3)") {
+		t.Errorf("partial summary must count without claiming all: %q", partial)
+	}
+
+	// No count from an old receiver: say nothing rather than "0 files
+	// verified", which would read like a failure.
+	old := captureStderr(t, func() {
+		printSendSummary(&flags{}, "f.txt", 4096, senderStats{moved: 4096}, time.Second, mustLANInfo())
+	})
+	if strings.Contains(old, "verified") {
+		t.Errorf("summary invented a verification line without a count: %q", old)
 	}
 }
 
