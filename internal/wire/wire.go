@@ -53,9 +53,14 @@ const (
 	// Both sides require it when a password is set; an old peer is
 	// refused rather than falling back to CPace.
 	CapPasswordPSK Capability = 1 << 3
+	// CapVerifiedCount: the receiver reports, in its final ack, how many
+	// files it verified against the sender's BLAKE3 roots. Without it the
+	// sender can't tell how many files were checked (old receivers send
+	// no count), so it simply omits the verification line.
+	CapVerifiedCount Capability = 1 << 4
 
 	// CapsSupported is the bitmap this build advertises.
-	CapsSupported = CapSkipReasons | CapCompressedListing | CapWriteRefusals | CapPasswordPSK
+	CapsSupported = CapSkipReasons | CapCompressedListing | CapWriteRefusals | CapPasswordPSK | CapVerifiedCount
 )
 
 // Has reports whether c includes every bit of want.

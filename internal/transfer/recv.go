@@ -75,6 +75,12 @@ type RecvOptions struct {
 	// empty ones) with its absolute path and, when OnManifest is set, its
 	// SHA-256 hex digest. Not called for sink streams.
 	OnFileDone func(path, sha256Hex string)
+	// OnFileVerified fires once per file after its content is confirmed:
+	// its BLAKE3 root matched the sender's, or it is an empty file the
+	// receiver created from a zero-size listing entry. Skipped files are
+	// not reported. Sink streams report too: their bytes are verified the
+	// same way.
+	OnFileVerified func(index uint32)
 	// OnConflictKept fires once per differing/conflicting entry left
 	// untouched (no consent). The CLI uses it to set a non-zero exit code.
 	OnConflictKept func(rel string)
@@ -232,6 +238,9 @@ type receiver struct {
 	ready   map[string]struct{} // folders readyDir has prepared
 	wantSHA bool
 	plans   []entryPlan
+	// verified counts files whose BLAKE3 root matched the sender's; the
+	// final ack reports it to a sender that asked (CapVerifiedCount).
+	verified uint32
 	// late: files refused only once they were written (the first
 	// wire.MaxWriteRefusals) and how many there were, for the final ack.
 	late      []wire.WriteRefusal
@@ -371,12 +380,28 @@ func (r *receiver) checkSpace(need uint64) error {
 
 // result is what the final ack carries: nothing (an empty ack, the only
 // form a v3 peer without CapWriteRefusals expects) unless entries were
-// refused at write time and the sender said it reads the report.
+// refused at write time or the sender asked for the verified count.
 func (r *receiver) result(hello *wire.SenderHello) *wire.TransferResult {
-	if r.lateCount == 0 || !hello.Caps.Has(wire.CapWriteRefusals) || !r.opts.caps().Has(wire.CapWriteRefusals) {
+	var res *wire.TransferResult
+	if r.lateCount > 0 && hello.Caps.Has(wire.CapWriteRefusals) && r.opts.caps().Has(wire.CapWriteRefusals) {
+		res = &wire.TransferResult{Refused: r.lateCount, Entries: r.late}
+	}
+	if r.verified > 0 && hello.Caps.Has(wire.CapVerifiedCount) && r.opts.caps().Has(wire.CapVerifiedCount) {
+		if res == nil {
+			res = new(wire.TransferResult)
+		}
+		res.Verified = r.verified
+	}
+	return res
+}
+
+// verifiedAck is the final ack for a receive that verified n files and
+// has no refusal report: nil unless both peers speak CapVerifiedCount.
+func verifiedAck(hello *wire.SenderHello, opts *RecvOptions, n uint32) *wire.TransferResult {
+	if n == 0 || !hello.Caps.Has(wire.CapVerifiedCount) || !opts.caps().Has(wire.CapVerifiedCount) {
 		return nil
 	}
-	return &wire.TransferResult{Refused: r.lateCount, Entries: r.late}
+	return &wire.TransferResult{Verified: n}
 }
 
 // skipAtWrite records an entry that could not be saved once its bytes had
@@ -1074,6 +1099,10 @@ func (rf *recvFile) finalize(root [32]byte) error {
 		declineTransfer(r.s, wire.ErrCodeFileHashMismatch, "root hash mismatch")
 		return fserrors.ErrHashMismatch
 	}
+	r.verified++
+	if r.opts.OnFileVerified != nil {
+		r.opts.OnFileVerified(p.entry.Index)
+	}
 	if rf.tailHole {
 		if err := rf.f.Truncate(conv.Int64(p.entry.Size)); err != nil {
 			rf.abandon(true)
@@ -1383,6 +1412,12 @@ func (r *receiver) materialize(p *entryPlan) error {
 		}
 		t := time.Unix(p.entry.ModTimeSec, 0)
 		_ = os.Chtimes(path, t, t)
+		// An empty file has no data segment to hash, but its content is
+		// known from the zero-size entry: it is correct by construction.
+		r.verified++
+		if r.opts.OnFileVerified != nil {
+			r.opts.OnFileVerified(p.entry.Index)
+		}
 		return r.commit.add(pendingFile{f: f, partial: path, plan: p})
 	default:
 		// Defense in depth: classify already refuses every other type (a
@@ -1592,6 +1627,9 @@ func recvStream(ctx context.Context, s *Streams, hello *wire.SenderHello, opts R
 	if err != nil {
 		return err
 	}
+	if opts.OnFileVerified != nil {
+		opts.OnFileVerified(0)
+	}
 	if f != nil {
 		if err := moveFile(partial, target); err != nil {
 			ps.remove(rel)
@@ -1605,7 +1643,7 @@ func recvStream(ctx context.Context, s *Streams, hello *wire.SenderHello, opts R
 			opts.OnFileDone(target, hex.EncodeToString(sha.Sum(nil)))
 		}
 	}
-	return finishRecv(s, nil)
+	return finishRecv(s, verifiedAck(hello, &opts, 1))
 }
 
 // streamPayload reads chunks for a single file/stream and writes their bytes

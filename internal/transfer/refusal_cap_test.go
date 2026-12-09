@@ -113,15 +113,31 @@ func TestWriteRefusal_ReachesTheSender(t *testing.T) {
 	}
 }
 
-// With nothing to report the ack is the empty frame it has always been,
-// whatever the peers' capabilities.
-func TestWriteRefusal_CleanTransferAcksEmpty(t *testing.T) {
+// With a clean transfer and both sides new enough, the ack carries the
+// verified count (see CapVerifiedCount) and no refusals.
+func TestWriteRefusal_CleanTransferAcksVerified(t *testing.T) {
 	run := runWriteRefusal(t, []string{"a.txt", "b.txt"}, t.TempDir(), 0, 0)
 	if run.sendErr != nil || run.recvErr != nil {
 		t.Fatalf("send=%v recv=%v", run.sendErr, run.recvErr)
 	}
+	var result wire.TransferResult
+	if err := wire.Decode(ackBody(t, run.recvControl), &result); err != nil {
+		t.Fatalf("decode ack: %v", err)
+	}
+	if result.Refused != 0 || result.Verified != 2 {
+		t.Errorf("clean ack = refused %d, verified %d; want 0 and 2", result.Refused, result.Verified)
+	}
+}
+
+// With a sender too old for CapVerifiedCount, the ack stays the empty
+// frame it has always been.
+func TestWriteRefusal_CleanTransferToOldSenderAcksEmpty(t *testing.T) {
+	run := runWriteRefusal(t, []string{"a.txt", "b.txt"}, t.TempDir(), wire.CapsSupported, 0)
+	if run.sendErr != nil || run.recvErr != nil {
+		t.Fatalf("send=%v recv=%v", run.sendErr, run.recvErr)
+	}
 	if b := ackBody(t, run.recvControl); len(b) != 0 {
-		t.Errorf("a clean transfer's ack carries %d bytes, want none", len(b))
+		t.Errorf("the ack to a sender without the capability carries %d bytes, want none", len(b))
 	}
 }
 
@@ -256,9 +272,9 @@ func TestWriteRefusal_FoldersAreNotInTheReport(t *testing.T) {
 	}
 }
 
-// A refused folder with nothing in it leaves nothing to tell the sender:
-// the ack stays empty, as it is for an empty folder refused up front.
-func TestWriteRefusal_EmptyFolderAloneAcksEmpty(t *testing.T) {
+// A refused folder with nothing in it contributes no refusal to the ack;
+// the one file that did arrive is still reported as verified.
+func TestWriteRefusal_EmptyFolderAloneReportsNoRefusal(t *testing.T) {
 	src := t.TempDir()
 	sources := []Source{
 		{AbsPath: src, Entry: wire.ListingEntry{Index: 0, RelativePath: strings.Repeat("d", 300), Type: wire.EntryDir, Mode: 0o755}},
@@ -273,8 +289,12 @@ func TestWriteRefusal_EmptyFolderAloneAcksEmpty(t *testing.T) {
 	if len(run.recv) != 1 {
 		t.Errorf("receiver listed %v, want the folder", run.recv)
 	}
-	if b := ackBody(t, run.recvControl); len(b) != 0 {
-		t.Errorf("the ack carries %d bytes for a folder with no files", len(b))
+	var result wire.TransferResult
+	if err := wire.Decode(ackBody(t, run.recvControl), &result); err != nil {
+		t.Fatalf("decode ack: %v", err)
+	}
+	if result.Refused != 0 || result.Verified != 1 {
+		t.Errorf("ack = refused %d, verified %d; want 0 and 1", result.Refused, result.Verified)
 	}
 	if len(run.send) != 0 || run.more != 0 {
 		t.Errorf("sender reported %v (+%d)", run.send, run.more)

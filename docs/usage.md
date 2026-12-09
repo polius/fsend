@@ -165,8 +165,13 @@ The name `.fsend` is reserved for partial downloads.
 
 ### Verifying what you received
 
-fsend checks every file against a hash sent by the sender before keeping
-it. For your own check, `--manifest` records each file's SHA-256 to
+fsend checks every file against a BLAKE3 root sent by the sender before
+keeping it. A clean 1.20 transfer ends with `All files received · 12
+files verified (BLAKE3)`; a 1.20 sender shows `All files transferred ·
+12 files verified (BLAKE3)` when the receiver is 1.20 too (older
+receivers verify as before, but send no count). If files were skipped or
+kept, the line keeps the count and adds those exceptions without saying
+"all". For your own check, `--manifest` records each file's SHA-256 to
 compare with `shasum -a 256` on the sender.
 
 ### Resuming an interrupted transfer
@@ -203,7 +208,7 @@ stderr, and exit codes don't change.
 {"v":1,"event":"peer","name":"mbp","route":"local"}
 {"v":1,"event":"accepted"}
 {"v":1,"event":"progress","bytes":1048576,"total":2100000}
-{"v":1,"event":"done","ok":true,"role":"sender","exit":0,"bytes_total":2100000,"bytes_moved":2100000,"files_sent":1,"files_skipped":0,"files_kept":0,"duration_ms":312,"route":"local"}
+{"v":1,"event":"done","ok":true,"role":"sender","exit":0,"bytes_total":2100000,"bytes_moved":2100000,"files_sent":1,"files_skipped":0,"files_kept":0,"files_verified":1,"duration_ms":312,"route":"local"}
 ```
 
 | Event | When | Fields |
@@ -225,6 +230,7 @@ stderr, and exit codes don't change.
 | `bytes_moved` | Bytes that crossed the network in this run. |
 | `files_sent`, `files_skipped`, `files_kept` | Sender counts. |
 | `files_saved`, `files_up_to_date`, `files_kept` | Receiver counts. |
+| `files_verified` | Files checked against the sender's BLAKE3 roots, on either side. |
 | `duration_ms`, `route` | Time from the first byte; `local`, `direct` or `relay`. |
 | `dir` | Receiver: the folder files were saved in. |
 | `text` | Receiver: the text of a `--text` send. |

@@ -232,7 +232,8 @@ Prefer reading? See <a href="docs/architecture.md">Architecture</a>.</em></p>
   peer-to-peer transfer post-quantum end to end.
 - **Local-only:** `--local` skips the pairing server, relay, and update
   check; only local discovery and the direct LAN connection remain.
-- **Integrity:** a BLAKE3 hash per file, checked before the file is kept.
+- **Integrity:** a BLAKE3 hash per file, checked before the file is kept, and
+  the count reported in the summary on both sides.
 - **What the server sees:** IP addresses, the fsend version and a value derived
   from the code. It stores nothing on disk.
 - **Releases:** reproducible builds, a Sigstore signature, build attestations

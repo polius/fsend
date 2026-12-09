@@ -75,6 +75,7 @@ func recvFilesToSink(ctx context.Context, s *Streams, hello *wire.SenderHello, e
 	if single {
 		// A zero-byte file carries no data phase (the sender skips it), so
 		// waiting on streamPayload would hang until the idle timeout.
+		verified := uint32(0)
 		if entries[0].Size > 0 {
 			if err := streamPayload(ctx, s, opts.Sink, func(n uint64) {
 				if opts.ProgressFn != nil {
@@ -83,19 +84,31 @@ func recvFilesToSink(ctx context.Context, s *Streams, hello *wire.SenderHello, e
 			}); err != nil {
 				return err
 			}
+			verified = 1
+			if opts.OnFileVerified != nil {
+				opts.OnFileVerified(0)
+			}
+		} else if entries[0].Type == wire.EntryFile {
+			// Zero bytes: nothing to stream, but the empty content is
+			// already what the listing declared.
+			verified = 1
+			if opts.OnFileVerified != nil {
+				opts.OnFileVerified(0)
+			}
 		}
-		return finishRecv(s, nil)
+		return finishRecv(s, verifiedAck(hello, &opts, verified))
 	}
-	if err := streamTar(ctx, s, entries, names, opts); err != nil {
+	verified := uint32(0)
+	if err := streamTar(ctx, s, entries, names, opts, &verified); err != nil {
 		return err
 	}
-	return finishRecv(s, nil)
+	return finishRecv(s, verifiedAck(hello, &opts, verified))
 }
 
 // streamTar writes the listing as a tar archive. Headers for folders and
 // empty files are emitted in listing order around the data files, whose
 // bytes are copied through as they arrive and verified per file.
-func streamTar(ctx context.Context, s *Streams, entries []wire.ListingEntry, names []string, opts RecvOptions) error {
+func streamTar(ctx context.Context, s *Streams, entries []wire.ListingEntry, names []string, opts RecvOptions, verified *uint32) error {
 	tw := tar.NewWriter(opts.Sink)
 	sinkErr := func(err error) error {
 		_ = s.Data.Close()
@@ -123,6 +136,14 @@ func streamTar(ctx context.Context, s *Streams, entries []wire.ListingEntry, nam
 			if e := entries[next]; e.Type == wire.EntryDir || e.Size == 0 {
 				if err := header(next); err != nil {
 					return sinkErr(err)
+				}
+				if e.Type == wire.EntryFile {
+					// An empty file carries no data to verify; the header
+					// itself is the whole content.
+					*verified = *verified + 1
+					if opts.OnFileVerified != nil {
+						opts.OnFileVerified(e.Index)
+					}
 				}
 			}
 		}
@@ -217,6 +238,10 @@ func streamTar(ctx context.Context, s *Streams, entries []wire.ListingEntry, nam
 						return fserrors.ErrHashMismatch
 					}
 					h = nil
+					*verified = *verified + 1
+					if opts.OnFileVerified != nil {
+						opts.OnFileVerified(seg.FileIndex)
+					}
 					delete(pending, seg.FileIndex)
 					cur = -1
 				}

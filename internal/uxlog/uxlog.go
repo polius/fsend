@@ -247,20 +247,27 @@ func liveLayout(width int, total int64, showNames bool) barLayout {
 // frame; content sized to the width should too, so a mid-transfer resize
 // re-flows instead of leaving stale geometry.
 // stalledChip marks the rate chip's "stalled" state for its colouring.
-const stalledChip = Sep + "stalled"
+// waitingChip is the same condition before stalledThreshold: a pause that
+// is often routine local work (a commit flush), so it stays calm.
+const (
+	waitingChip = Sep + "waiting"
+	stalledChip = Sep + "stalled"
+)
 
 // rateChip is the rate decorator's text at now: it feeds the window (the
 // ETA reads it even while the chip is hidden), then shows " · 12 MB/s",
-// "stalled", or nothing. Like the ETA it waits out the first second: a
-// figure over a fraction of a second rests on two or three uneven frames
-// and came out far below the truth.
+// " · waiting", " · stalled", or nothing. Like the ETA it waits out the
+// first second: a figure over a fraction of a second rests on two or
+// three uneven frames and came out far below the truth.
 func rateChip(win *rateWindow, start, now time.Time, current int64, show bool) string {
 	r := win.observe(now, current)
 	if current < rateThreshold || !show || now.Sub(start) < time.Second {
 		return ""
 	}
-	if win.stalled(now) {
+	if idle := win.idleFor(now); idle >= stalledThreshold {
 		return stalledChip
+	} else if idle > stallThreshold {
+		return waitingChip
 	}
 	// Below 1 B/s the figure rounds to "0 B/s"; show nothing rather than a
 	// rate that reads as stalled.

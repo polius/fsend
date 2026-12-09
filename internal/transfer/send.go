@@ -48,6 +48,11 @@ type SendOptions struct {
 	// refused at write time than its bounded report lists.
 	OnRefusedMore  func(n int)
 	OnStreamingEOF func(index uint32, finalBytes uint64)
+	// OnVerified fires once, after a successful transfer, with how many
+	// files the receiver checked against the sender's BLAKE3 roots. It is
+	// 0 from a receiver too old to report the count (CapVerifiedCount), so
+	// a caller must not present 0 as "nothing verified".
+	OnVerified func(n int)
 	// OnPeer fires when the receiver answers the HELLO: its self-reported
 	// device name (peer-supplied — sanitize before display) and whether it
 	// accepted the transfer.
@@ -262,6 +267,9 @@ func sendFiles(ctx context.Context, s *Streams, opts SendOptions, peerCaps wire.
 		return err
 	}
 	reportWriteRefusals(result, decisions, opts)
+	if result != nil && result.Verified > 0 && opts.OnVerified != nil {
+		opts.OnVerified(int(result.Verified))
+	}
 	return nil
 }
 
@@ -744,8 +752,14 @@ func sendStream(ctx context.Context, s *Streams, opts SendOptions) error {
 	}
 
 	// A stream has no entries for the receiver to refuse one by one.
-	_, err = finishSend(s)
-	return err
+	result, err := finishSend(s)
+	if err != nil {
+		return err
+	}
+	if result != nil && result.Verified > 0 && opts.OnVerified != nil {
+		opts.OnVerified(int(result.Verified))
+	}
+	return nil
 }
 
 // notifyPeer posts a terminal ERROR so the peer can tell the real cause
