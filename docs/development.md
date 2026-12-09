@@ -54,8 +54,10 @@ XDG_CONFIG_HOME=/tmp/fsend-dev /tmp/fsend --connect 127.0.0.1:18080
 
 `.github/workflows/checks.yml` runs on every pull request:
 
-- Tests on Linux, macOS (ARM and Intel), Windows (x86-64 and ARM),
-  32-bit x86 and FreeBSD, plus `-race`.
+- Tests on Linux, macOS (Intel), Windows (x86-64 and ARM), 32-bit x86
+  and FreeBSD, plus `-race`. GitHub's arm64 macOS runners are too
+  unreliable to gate on, so they're not in the PR matrix; the snapshot
+  build still covers darwin/arm64.
 - golangci-lint, govulncheck, fuzzing, a dead-code check.
 - A snapshot release build, checked to be byte-identical when rebuilt.
 - Install script smoke tests, the terminal UI audit (below), workflow

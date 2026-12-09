@@ -15,20 +15,23 @@ permissions:
 # and test/e2e builds the binary in a subprocess the cache key can't see,
 # so a cached e2e pass would skip the suite entirely.
 jobs:
-  # Every release target whose OS and CPU a hosted runner offers. Intel
-  # macOS and Windows on ARM ship in the release, so they're tested too.
+  # Every release target whose OS and CPU a reliable hosted runner offers.
+  # Intel macOS and Windows on ARM ship in the release, so they're tested
+  # too. Native macOS arm64 is built by the snapshot job, but GitHub's
+  # arm64 macOS runners are often unavailable and queue-cancel after 15
+  # minutes, which only produces false reds in a PR gate.
   test:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest, windows-11-arm]
+        os: [ubuntu-latest, macos-15-intel, windows-latest, windows-11-arm]
     env:
       # LAN discovery tests skip where multicast is unavailable; here a
       # skip would hide a broken discovery path, so it fails instead.
-      # Not on macos-15-intel: its runner drops multicast now and then
-      # (three tries in a row in TestReceive_LANBlackholeFallsBackFast),
-      # so a miss there skips. macos-latest still requires it on macOS.
+      # Not on macOS: the macos-15-intel runner drops multicast now and
+      # then (three tries in a row in
+      # TestReceive_LANBlackholeFallsBackFast), so a miss there skips.
       FSEND_TEST_REQUIRE_MULTICAST: ${{ matrix.os != 'macos-15-intel' && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -260,7 +263,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-15-intel]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
