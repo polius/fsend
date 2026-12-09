@@ -54,14 +54,15 @@ XDG_CONFIG_HOME=/tmp/fsend-dev /tmp/fsend --connect 127.0.0.1:18080
 
 `.github/workflows/checks.yml` runs on every pull request:
 
-- Tests on Linux, macOS (Intel), Windows (x86-64 and ARM), 32-bit x86
-  and FreeBSD, plus `-race`. GitHub's arm64 macOS runners are too
-  unreliable to gate on, so they're not in the PR matrix; the snapshot
-  build still covers darwin/arm64.
+- Tests on Linux (x86-64 and arm64), macOS (Intel), Windows (x86-64 and
+  ARM), 32-bit x86 and FreeBSD, plus `-race`. GitHub's arm64 macOS
+  runners are too unreliable to gate on, so they're not in the PR matrix;
+  Linux arm64 keeps the arm coverage, and the snapshot build still covers
+  darwin/arm64.
 - golangci-lint, govulncheck, fuzzing, a dead-code check.
 - A snapshot release build, checked to be byte-identical when rebuilt.
-- Install script smoke tests, the terminal UI audit (below), workflow
-  linting, and the coverage gate.
+- Install script smoke tests, the terminal UI audit on Linux (below),
+  workflow linting, and the coverage gate.
 
 The `ci-ok` job passes only if every other job passed. Mark only that
 one as required.
@@ -86,6 +87,9 @@ git tag v1.17.0 && git push origin v1.17.0
 release body lists the commit titles since the last tag, plus a footer
 (`release.footer` in `.goreleaser.yml`). Edit it on GitHub to add
 highlights.
+
+Before tagging, run `python3 scripts/validate-ux.py` on macOS: PR CI
+runs the terminal UI audit on Linux only (see CI above).
 
 ## Packaging
 
