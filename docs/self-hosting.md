@@ -68,6 +68,15 @@ curl https://fs.example.com/health
 
 No `ok`? See [Troubleshooting](#troubleshooting).
 
+At startup the server logs one line for each `FSEND_*` setting you changed
+(defaults are omitted), then a `fsend server ready` line naming the public
+ports to expose: TCP 443 for the proxy, plus the relay's UDP port (443 by
+default). This matches the Caddy setup above; the pairing listener itself
+stays private behind the proxy. When metrics are enabled it also logs the
+private metrics port. Startup is not a reachability check. From another
+device, run `fsend doctor --server fs.example.com` to verify the public
+path.
+
 ## Use it from your devices
 
 Run this once on each device:
@@ -131,7 +140,7 @@ no password.
 
 Every setting is optional. Set them under `environment:` in
 `docker-compose.yml`, then run `docker compose up -d`. At startup the
-server prints its settings and marks the ones you changed with `*`.
+server logs one line for each setting you changed from its default.
 
 **Limits** (recommended on a public server; the compose file has them
 commented out):
@@ -166,14 +175,18 @@ commented out):
 
 ## Metrics
 
-Metrics are off by default. Set `FSEND_METRICS_ADDR: ":9090"` to serve
-them on a separate port, reachable from the compose network:
+Metrics are optional and off by default. Set `FSEND_METRICS_ADDR: ":9090"`
+to serve them on a separate private port reachable from the compose
+network. It is a separate listener so metrics never ride the public
+pairing port:
 
 - `/metrics`: Prometheus format (names start with `fsend_`).
 - `/metrics.json`: the same, as JSON.
 
-They're totals only, with nothing per user or per code. That port has no
-password, so **never publish it**.
+No host firewall port needs opening: a scraper in the compose network
+reaches `fsend:9090` directly. Publishing it is a separate, deliberate
+proxy decision. The data is totals only, with nothing per user or per
+code, but that port has no password, so **never publish it by accident**.
 
 The most useful ones:
 

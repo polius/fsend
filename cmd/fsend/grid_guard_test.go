@@ -50,8 +50,6 @@ var gridRawWriters = map[string]string{
 	"receiverui.go:printTextPayload": "the newline that ends a received text payload on stdout",
 	"root.go:helpCmd":                "the help page on stdout",
 	"root.go:startHere":              "the start-here page on stdout",
-	"server.go:runServer":            "the server's configuration dump on stdout, ahead of its logs",
-	"server.go:formatServerConfig":   "builds that dump in a strings.Builder",
 }
 
 // gridRawText are the top-level declarations whose string literals may
@@ -64,7 +62,6 @@ var gridRawText = map[string]string{
 	"root.go:decorateHelpFlags":      "reads the help pages' own layout to colour their flags",
 	"root.go:startHere":              "the start-here page",
 	"server.go:serverHelpTemplate":   "the `fsend server --help` page",
-	"server.go:formatServerConfig":   "the server's configuration table",
 }
 
 // gridPrinters are the uxlog functions that put text on the grid, with the

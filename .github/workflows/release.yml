@@ -14,7 +14,10 @@ permissions: {}
 
 jobs:
   # Same as checks.yml's test job: tag pushes don't run PR checks, so
-  # gate the release on a fresh, uncached run.
+  # gate the release on a fresh, uncached run. Intel macOS, not the arm64
+  # macos-latest label: that runner is frequently unavailable, and a
+  # release must not wait on a queue. Darwin/arm64 is still built by
+  # goreleaser and checked by the snapshot job.
   test:
     runs-on: ${{ matrix.os }}
     permissions:
@@ -22,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-15-intel, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

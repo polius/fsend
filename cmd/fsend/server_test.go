@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -304,56 +306,134 @@ func defaultServerConfig() serverRuntimeConfig {
 	}
 }
 
-func TestFormatServerConfig_AllDefaults(t *testing.T) {
-	out := formatServerConfig(defaultServerConfig())
-	if strings.Contains(out, "* FSEND") {
-		t.Errorf("all-default config must mark nothing customized:\n%s", out)
-	}
-	if !strings.Contains(out, "(0 of ") {
-		t.Errorf("want 0 customized:\n%s", out)
-	}
-	if !strings.Contains(out, "(not set)") {
-		t.Errorf("password must read '(not set)' when empty:\n%s", out)
-	}
-	// The four caps default to 0 and must render as "0 (unlimited)".
-	if n := strings.Count(out, "0 (unlimited)"); n != 4 {
-		t.Errorf("want 4 '0 (unlimited)' lines (the default caps), got %d:\n%s", n, out)
+// captureLogs returns a text logger at INFO so tests can inspect what the
+// startup helpers emit, the same format the default server uses.
+func captureLogs(buf *bytes.Buffer) *slog.Logger {
+	return slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+}
+
+func TestLogServerOverrides_AllDefaults(t *testing.T) {
+	var buf bytes.Buffer
+	logServerOverrides(defaultServerConfig(), captureLogs(&buf))
+	if buf.Len() != 0 {
+		t.Errorf("all-default config must log nothing:\n%s", buf.String())
 	}
 }
 
-func TestFormatServerConfig_Overrides(t *testing.T) {
+func TestLogServerOverrides_Changed(t *testing.T) {
 	cfg := defaultServerConfig()
 	cfg.serverPassword = "hunter2-do-not-leak"
 	cfg.maxSessionsPerIP = 10 // a finite cap differs from the unlimited default
 	cfg.enableRelay = false
 
-	out := formatServerConfig(cfg)
+	var buf bytes.Buffer
+	logServerOverrides(cfg, captureLogs(&buf))
+	out := buf.String()
 
 	// The password value must never appear — only that one is set.
 	if strings.Contains(out, "hunter2-do-not-leak") {
-		t.Fatalf("password value leaked into output:\n%s", out)
+		t.Fatalf("password value leaked into logs:\n%s", out)
 	}
-	if !strings.Contains(out, "(set)") {
-		t.Errorf("password must read '(set)':\n%s", out)
-	}
-	// A finite cap shows the number; the still-default caps stay unlimited.
-	if !strings.Contains(out, "10\n") {
-		t.Errorf("finite cap must render as its number:\n%s", out)
-	}
-	if !strings.Contains(out, "0 (unlimited)") {
-		t.Errorf("default caps must still render as '0 (unlimited)':\n%s", out)
-	}
-	if !strings.Contains(out, "(3 of ") {
-		t.Errorf("want 3 customized:\n%s", out)
-	}
-	for _, name := range []string{"FSEND_SERVER_PASSWORD", envMaxSessionsPerIP, envRelayEnabled} {
-		if !strings.Contains(out, "* "+name) {
-			t.Errorf("expected '* %s' marker line:\n%s", name, out)
+	for _, want := range []string{
+		`msg="config override"`,
+		"FSEND_SERVER_PASSWORD",
+		"value=(set)",
+		envMaxSessionsPerIP,
+		"value=10",
+		envRelayEnabled,
+		"value=false",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
 		}
 	}
-	// An unchanged setting must stay unmarked.
-	if strings.Contains(out, "* "+envServerAddr) {
-		t.Errorf("unchanged %s must not be marked:\n%s", envServerAddr, out)
+	// Unchanged settings are omitted, not logged as defaults.
+	if strings.Contains(out, envServerAddr) {
+		t.Errorf("unchanged %s must be omitted:\n%s", envServerAddr, out)
+	}
+	if strings.Contains(out, "0 (unlimited)") {
+		t.Errorf("default caps must be omitted:\n%s", out)
+	}
+}
+
+func TestLogServerReady(t *testing.T) {
+	var buf bytes.Buffer
+	logServerReady("1.20.0", "[::]:443", captureLogs(&buf))
+	out := buf.String()
+	for _, want := range []string{
+		`msg="fsend server ready"`,
+		"version=1.20.0",
+		`pairing="TCP 443"`,
+		`relay="UDP 443"`,
+		`command="fsend doctor --server <host>"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+	for _, unwanted := range []string{"ENDPOINT", "LISTEN", "local ok", "STATUS"} {
+		if strings.Contains(out, unwanted) {
+			t.Errorf("must not contain %q:\n%s", unwanted, out)
+		}
+	}
+}
+
+func TestLogServerReady_CustomRelayPort(t *testing.T) {
+	var buf bytes.Buffer
+	logServerReady("dev", "0.0.0.0:51820", captureLogs(&buf))
+	if !strings.Contains(buf.String(), `relay="UDP 51820"`) {
+		t.Errorf("relay must use the bound UDP port:\n%s", buf.String())
+	}
+}
+
+func TestIsLoopbackListenAddr(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want bool
+	}{
+		{"127.0.0.1:9090", true},
+		{"[::1]:9090", true},
+		{":9090", false},
+		{"0.0.0.0:9090", false},
+		{"[::]:9090", false},
+		{"192.0.2.1:9090", false},
+		{"localhost:9090", false},
+		{"nonsense", false},
+	} {
+		if got := isLoopbackListenAddr(tc.in); got != tc.want {
+			t.Errorf("isLoopbackListenAddr(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestProbeAddr(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{":8080", "127.0.0.1:8080"},
+		{"0.0.0.0:8080", "127.0.0.1:8080"},
+		{"[::]:9090", "[::1]:9090"},
+		{"127.0.0.1:8080", "127.0.0.1:8080"},
+		{"192.0.2.1:443", "192.0.2.1:443"},
+	} {
+		if got := probeAddr(tc.in); got != tc.want {
+			t.Errorf("probeAddr(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestProbeHTTPReady(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" {
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	if err := probeHTTPReady(addr, "/healthz"); err != nil {
+		t.Fatalf("healthy path: %v", err)
+	}
+	if err := probeHTTPReady(addr, "/missing"); err == nil {
+		t.Fatal("404 path: want an error, got nil")
 	}
 }
 
