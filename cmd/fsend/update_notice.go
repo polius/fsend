@@ -2,11 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
-	"sync"
-	"time"
 
 	"golang.org/x/term"
 
@@ -15,70 +14,127 @@ import (
 	"github.com/polius/fsend/internal/version"
 )
 
-// updateCheck carries the background lookup's answer: the newer release,
-// or "" when there is none (or the lookup failed or is still running).
-var updateCheck struct {
-	once sync.Once
-	done chan struct{}
-	tag  string
-}
+// errUpdateDone ends a run after the user chose to update before the
+// transfer. The prompt has already printed what to do (a fresh run for a
+// self-managed build, the package manager's command otherwise), so
+// renderError treats it as a clean exit with no message of its own.
+var errUpdateDone = errors.New("update requested before transfer")
 
-// startUpdateCheck runs the "newer fsend available" lookup in the
-// background while the transfer runs, so it never delays the exit. Best-
-// effort and silent on failure (see internal/update); cached for a day,
-// so most runs do no network I/O at all.
+// stderrIsTTY reports whether the prompt can draw. A var so tests can
+// drive updatePromptEnabled without a real terminal.
+var stderrIsTTY = func() bool { return term.IsTerminal(int(os.Stderr.Fd())) }
+
+// The seams below keep offerUpdate testable without a network, a
+// terminal, or a package manager.
+var (
+	updateAvailable = update.Available
+	readUpdateLine  = readLineCtx
+	detectInstaller = installedBy
+)
+
+// promptUpdate offers a newer release before the transfer begins. It is
+// the only place the proactive update nudge runs.
 //
-// Skipped under --quiet (the stdout contract must stay clean), in --local
-// mode (a local-only transfer must not make any outbound call), and when
-// stderr isn't a terminal, so piped/scripted use never triggers the
-// network call or the extra line.
-func startUpdateCheck(f *flags) {
-	if !updateCheckEnabled(f) {
-		return
+// It is deliberately interactive-only: scripts, --quiet, --json, --yes,
+// --local and non-TTY runs must never block waiting for an answer. When
+// it is skipped, or the user declines, the transfer proceeds untouched
+// and any real incompatibility is reported later by E034 at the
+// handshake. A "yes" always ends this run (errUpdateDone): the on-disk
+// binary is changing and the current process is still the old code.
+func promptUpdate(ctx context.Context, f *flags, action string) error {
+	if !updatePromptEnabled(f) {
+		return nil
 	}
-	updateCheck.once.Do(func() {
-		updateCheck.done = make(chan struct{})
-		go func() {
-			defer close(updateCheck.done)
-			if latest, ok := update.Available(context.Background(), version.Version); ok {
-				updateCheck.tag = latest
-			}
-		}()
-	})
+	return offerUpdate(ctx, action)
 }
 
-// updateCheckEnabled reports whether this run may make the update lookup.
-// --local promises no outbound call, so it wins over the TTY check.
-func updateCheckEnabled(f *flags) bool {
-	return !f.quiet && !f.local && f.mode != modeLocal && term.IsTerminal(int(os.Stderr.Fd()))
+// updatePromptEnabled reports whether this run may stop to ask about an
+// update. --local promises no outbound call, --yes is the "no prompts"
+// switch for scripted receives, and --json owns a machine-readable
+// contract; all three win over the TTY checks.
+func updatePromptEnabled(f *flags) bool {
+	if version.Version == "" || version.Version == "dev" {
+		return false
+	}
+	return !f.quiet && !f.local && f.mode != modeLocal && !f.json && !f.yes &&
+		stdinIsTTY() && stderrIsTTY()
 }
 
-// updateNoticeGrace is how long the summary waits for a lookup still in
-// flight: enough for a warm cache or a fast network, never the 2 s timeout.
-const updateNoticeGrace = 150 * time.Millisecond
+// offerUpdate does the lookup and the prompt. It returns nil to mean
+// "continue with the transfer": no newer release, or the user declined
+// (including EOF, which is never consent). It returns errUpdateDone when
+// the user said yes, and the wrapped error when an update was attempted
+// and failed.
+func offerUpdate(ctx context.Context, action string) error {
+	latest, ok := updateAvailable(ctx, version.Version)
+	if !ok {
+		return nil
+	}
+	current := strings.TrimPrefix(version.Version, "v")
+	uxlog.Status(uxlog.Info(), fmt.Sprintf(
+		"A newer version of fsend is available: v%s (you have v%s).", latest, current))
+	uxlog.Question("Update before "+action+"?", "[y/N]")
 
-// printUpdateNotice prints the hint after a successful transfer if the
-// background lookup found a newer release; a lookup still running past
-// updateNoticeGrace is dropped rather than waited on.
-func printUpdateNotice(f *flags) {
-	if f.quiet || f.local || f.mode == modeLocal || updateCheck.done == nil {
-		return
+	line, eof, ok := readUpdateLine(ctx)
+	if !ok {
+		// Ctrl-C while the prompt waited. Cancel the run like any other
+		// interrupted prompt rather than pretending the user said no.
+		return context.Canceled
 	}
-	select {
-	case <-updateCheck.done:
-	case <-time.After(updateNoticeGrace):
-		return
+	if eof || !isYes(line) {
+		printUpdateReminder(latest)
+		return nil
 	}
-	if updateCheck.tag != "" {
-		uxlog.Blank()
-		printAvailable(updateCheck.tag, version.Version)
+	return applyUpdateChoice(latest)
+}
+
+// printUpdateReminder is the declined path's one line: how to update
+// later, named for the installation that actually owns the binary so it
+// never points at `fsend --update` where that refuses (E039).
+func printUpdateReminder(latest string) {
+	by := detectInstaller()
+	switch {
+	case by.brew:
+		uxlog.Line("Update anytime with: " + uxlog.Code(brewUpgrade))
+	case by.pkg != "":
+		uxlog.Line("Update anytime with the new ." + by.pkg + ": " + uxlog.Link(update.ReleaseURL(latest)))
+	default:
+		uxlog.Line("Update anytime with: " + uxlog.Code("fsend --update"))
 	}
 }
 
-// printAvailable prints the "a newer release exists" notice, shared by the
-// passive notice and `--update --check` so the two can never disagree: a
-// neutral line naming both versions, and under it what to do about it on
-// this installation.
+// isYes is the explicit consent the update prompt requires. An empty
+// line, "n", or anything else continues the transfer on the old binary.
+func isYes(line string) bool {
+	return line == "y" || line == "yes"
+}
+
+// applyUpdateChoice carries out a "yes". fsend can replace its own binary
+// only for a self-managed install; Homebrew and packaged installs are left
+// to their package manager. Either way the run ends: the user chose to
+// update before transferring.
+func applyUpdateChoice(latest string) error {
+	by := detectInstaller()
+	switch {
+	case by.brew:
+		uxlog.Line("This fsend is managed by Homebrew; update it with:")
+		uxlog.Line(uxlog.Code(brewUpgrade))
+		return errUpdateDone
+	case by.pkg != "":
+		uxlog.Line("This fsend was installed from a ." + by.pkg + " package.")
+		uxlog.Line("Install the new one from: " + uxlog.Link(update.ReleaseURL(latest)))
+		return errUpdateDone
+	}
+	if err := runUpdate(false); err != nil {
+		return err
+	}
+	uxlog.Status(uxlog.Check(), "Updated fsend — run fsend again to transfer.")
+	return errUpdateDone
+}
+
+// printAvailable prints the "a newer release exists" notice, shared by
+// `--update --check` so the two can never disagree: a neutral line naming
+// both versions, and under it what to do about it on this installation.
 func printAvailable(latest, current string) {
 	head, action := availableNotice(latest, current, installedBy())
 	uxlog.Status(uxlog.Info(), head)

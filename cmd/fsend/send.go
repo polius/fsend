@@ -88,12 +88,22 @@ func runSend(f *flags, paths []string) error {
 		return writeSendPreview(os.Stdout, plan.sources)
 	}
 
+	// Settle the terminal's background before the prompt draws (and
+	// before its read), as every other drawing path does.
+	if !f.quiet {
+		uxlog.DetectTheme()
+	}
+	// Offer a newer release before a code exists: a "yes" ends the run
+	// (errUpdateDone) so nothing has been shown or shared yet.
+	if err := promptUpdate(ctx, f, "sending"); err != nil {
+		return err
+	}
+
 	c, err := code.Generate()
 	if err != nil {
 		return fmt.Errorf("generating code: %w", err)
 	}
 	cfg := loadConfig(f.quiet)
-	startUpdateCheck(f)
 
 	if !f.quiet {
 		// Settle the terminal's background before anything draws (see
@@ -574,7 +584,6 @@ func printSendSummary(f *flags, subject string, total int64, s senderStats, elap
 		// The listing above already counted the files; the receiver's
 		// screen ends the same way.
 		uxlog.Status(uxlog.Check(), "Already up to date")
-		printUpdateNotice(f)
 		return
 	}
 	glyph, headline := uxlog.Check(), "Sent"
@@ -612,7 +621,6 @@ func printSendSummary(f *flags, subject string, total int64, s senderStats, elap
 	if s.keptFiles == 0 && s.moved > 0 {
 		uxlog.Notify("Sent "+uxlog.HumanBytes(max(total, s.moved)), time.Since(runStart))
 	}
-	printUpdateNotice(f)
 }
 
 // sendSubject names what a send carried, for the summary headline: the

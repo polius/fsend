@@ -147,13 +147,24 @@ func runReceive(f *flags, c string) error {
 	ctx, cancel := signalContext(f.quiet)
 	defer cancel()
 
+	// Settle the terminal's background before the prompt draws (and
+	// before its read), as every other drawing path does.
+	if !f.quiet {
+		uxlog.DetectTheme()
+	}
+	// Offer a newer release before joining and before the password prompt:
+	// a "yes" ends the run so the user can update and re-run the same
+	// command (the sender's unpaired session stays valid for an hour).
+	if err := promptUpdate(ctx, f, "receiving"); err != nil {
+		return err
+	}
+
 	// Bare --password: hidden no-echo prompt. We're not the password's
 	// author — we have to type what the sender configured — so there's
 	// no point offering a random default here.
 	if err := resolvePassword(ctx, f, false); err != nil {
 		return err
 	}
-	startUpdateCheck(f)
 
 	rs := newRecvSession(c)
 

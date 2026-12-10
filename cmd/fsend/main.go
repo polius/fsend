@@ -137,6 +137,12 @@ func renderError(err error, debug bool) int {
 	if errors.Is(err, syscall.EPIPE) {
 		return 141
 	}
+	// The update prompt already told the user what to do (update ran, or
+	// the package manager's command was printed). The transfer was not
+	// started by the user's own choice, so there is nothing to render.
+	if errors.Is(err, errUpdateDone) {
+		return 0
+	}
 	// Treat Ctrl-C / SIGTERM as a clean user cancel, not an "unexpected
 	// error". The signal handler in signalContext() cancels ctx, which
 	// propagates as context.Canceled through the call stack. Doing the
