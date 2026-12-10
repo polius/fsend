@@ -492,9 +492,6 @@ var clientEnv = []string{
 	"FSEND_THEME", "FSEND_PLAIN", "FSEND_NO_NOTIFY", "FSEND_NO_CLIPBOARD", "FSEND_NO_UPDATE_CHECK",
 	"FSEND_DEBUG", "FSEND_RELAY_TRANSPORT",
 	"FSEND_QUIC_IDLE_TIMEOUT", "FSEND_VERSION", "FSEND_PREFIX",
-	// Retired with root-install support, but still accepted so an old
-	// exported value doesn't make `fsend server` report a typo.
-	"FSEND_ALLOW_ROOT",
 }
 
 // unknownServerEnv returns the FSEND_* names in environ the server doesn't

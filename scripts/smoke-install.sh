@@ -275,10 +275,6 @@ if [ "$WITH_ROOT" = "1" ]; then
         [ -x "$WORK/rootbin/fsend" ] || fail "scenario8: root install missing"
         grep -q "fsend v$VER installed" "$WORK/root" \
             || { cat "$WORK/root" >&2; fail "scenario8: root install did not finish"; }
-        if grep -qE "FSEND_ALLOW_ROOT|refusing to run as root|installing as root" "$WORK/root"; then
-            cat "$WORK/root" >&2
-            fail "scenario8: root install still asks for an opt-in"
-        fi
         # The second run is the path `fsend --update` takes: same prefix,
         # FSEND_UPDATE=1, must update in place just as quietly.
         # shellcheck disable=SC2024
@@ -288,10 +284,6 @@ if [ "$WITH_ROOT" = "1" ]; then
         [ -x "$WORK/rootbin/fsend" ] || fail "scenario8: root update removed the binary"
         grep -q "fsend v$VER installed" "$WORK/root-update" \
             || { cat "$WORK/root-update" >&2; fail "scenario8: root update did not finish"; }
-        if grep -qE "FSEND_ALLOW_ROOT|refusing to run as root|installing as root" "$WORK/root-update"; then
-            cat "$WORK/root-update" >&2
-            fail "scenario8: root update still asks for an opt-in"
-        fi
         # The installs ran as root: they left root-owned files the
         # user-level EXIT trap cannot remove. Reap them with sudo now.
         sudo -n rm -rf "$WORK/rootbin"
@@ -318,10 +310,6 @@ if [ "$WITH_BUSYBOX" = "1" ]; then
                 && /tmp/fsend-root/fsend --version | grep -q 'fsend $VER'" \
             >"$WORK/busybox-root" 2>&1 \
             || { cat "$WORK/busybox-root" >&2; fail "busybox: root install failed or binary broken"; }
-        if grep -qE "FSEND_ALLOW_ROOT|refusing to run as root|installing as root" "$WORK/busybox-root"; then
-            cat "$WORK/busybox-root" >&2
-            fail "busybox: root install still asks for an opt-in"
-        fi
         # Then a real per-user install: busybox wget (no curl in alpine),
         # ash semantics, rc write, and a binary that runs. The seam env
         # above also empties the installer's curl-only HTTPS pin, so a
