@@ -1578,12 +1578,16 @@ def s26_install_hint():
 
 
 def s27_update_notice():
-    """D2: the notice after a transfer names the action that works for the
-    way this fsend was installed. `fsend --update` refuses (E039) on a
-    binary that Homebrew or a deb/rpm/apk package owns, so those are told
-    what to do instead. A versioned build is installed four ways under the
-    harness's temp dir; the "newer release" comes from a seeded check
-    cache (fresh, so nothing is looked up; a dead proxy makes sure)."""
+    """D2: the update offer at the start of a transfer names the action that
+    works for the way this fsend was installed. `fsend --update` refuses
+    (E039) on a binary that Homebrew or a deb/rpm/apk package owns, so those
+    are told what to do instead. A versioned build is installed five ways
+    under the harness's temp dir; the "newer release" comes from a seeded
+    check cache (fresh, so nothing is looked up; a dead proxy makes sure).
+
+    Declining continues the transfer and prints how to update later;
+    accepting always ends the run (E033 for a self-managed build whose
+    lookup fails, the package manager's command for the rest)."""
     s = 'S27 update notice per install'
     root = os.path.join(H.tmp, 'installs')
     os.makedirs(root)
@@ -1595,16 +1599,23 @@ def s27_update_notice():
     env = {'FSEND_NO_UPDATE_CHECK': '0', 'HTTPS_PROXY': 'http://127.0.0.1:9',
            'HTTP_PROXY': 'http://127.0.0.1:9', 'NO_PROXY': ''}
     link = 'https://github.com/polius/fsend/releases/tag/v9.9.9'
-    # (label, where the binary lives, what it is run as, package marker, action line, the command in it)
+    header = 'A newer version of fsend is available: v9.9.9 (you have v1.0.0).'
+    # (label, where the binary lives, what it is run as, package marker,
+    #  the decline reminder's action line, the command in it, has a link row)
     installs = [
-        ('install script', 'own/bin/fsend', None, None, f'fsend --update · {link}', 'fsend --update'),
+        ('install script', 'own/bin/fsend', None, None,
+         'Update anytime with: fsend --update', 'fsend --update', False),
         ('Homebrew', 'brew/Cellar/fsend/1.0.0/bin/fsend', 'brew/bin/fsend', None,
-         f'brew update && brew upgrade polius/tap/fsend\nwhat\'s new: {link}', 'brew update && brew upgrade polius/tap/fsend'),
-        ('deb', 'deb/usr/bin/fsend', None, 'deb', f'Install the new .deb: {link}', None),
-        ('rpm', 'rpm/usr/bin/fsend', None, 'rpm', f'Install the new .rpm: {link}', None),
-        ('apk', 'apk/usr/bin/fsend', None, 'apk', f'Install the new .apk: {link}', None),
+         'Update anytime with: brew update && brew upgrade polius/tap/fsend',
+         'brew update && brew upgrade polius/tap/fsend', False),
+        ('deb', 'deb/usr/bin/fsend', None, 'deb',
+         'Update anytime with the new .deb:', None, True),
+        ('rpm', 'rpm/usr/bin/fsend', None, 'rpm',
+         'Update anytime with the new .rpm:', None, True),
+        ('apk', 'apk/usr/bin/fsend', None, 'apk',
+         'Update anytime with the new .apk:', None, True),
     ]
-    for label, rel, via, marker, action, command in installs:
+    for label, rel, via, marker, reminder, command, has_link in installs:
         binary = os.path.join(root, rel)
         os.makedirs(os.path.dirname(binary))
         shutil.copy2(built, binary)
@@ -1619,34 +1630,64 @@ def s27_update_notice():
             os.makedirs(share)
             with open(os.path.join(share, 'package-manager'), 'w') as f:
                 f.write(marker + '\n')
+
+        # Declining names the right update route and continues to a code.
         d = fresh('s27-' + label.replace(' ', '-').lower())
         snd = PtyRun([run_as, 'small.txt'], d, runtime=30, env=env, cols=100)
         snd.start()
-        m = snd.wait_for(r'([a-z]{3}-[a-z]{4}-[a-z]{3})\b')
+        if not snd.wait_for(r'\[y/N\]', timeout=12):
+            snd.stop()
+            RESULTS.append((s, f'{label}: no update prompt', 'TIMEOUT', False))
+            continue
+        snd.type(b'n\n')
+        m = snd.wait_for(r'([a-z]{3}-[a-z]{4}-[a-z]{3})\b', timeout=20)
         if not m:
             snd.stop()
-            RESULTS.append((s, f'{label}: sender produced no code', 'TIMEOUT', False))
+            RESULTS.append((s, f'{label}: decline did not continue to a code', 'TIMEOUT', False))
             continue
-        time.sleep(0.5)
-        rcv = PtyRun([H.bin, m.group(1), '--yes', '--out', 'recv_out'], d, runtime=20)
-        rcv.start(); rcv.join(); snd.join(timeout=8); snd.stop()
         t = snd.text
+        snd.stop()
+        has_text(s, f'{label}: the prompt names both versions', t, header)
+        prompt_ok(s, f'{label}: the update question starts with ?', t, 'Update before sending?')
         lines = [pl for pl, _ in screen_lines(t)]
-        has_text(s, f'{label}: the notice follows the summary', t, '\n  fsend 9.9.9 is available (you have 1.0.0)')
-        missing = [r for r in action.split('\n') if '  ' + r not in lines]
-        glob_ok(s, f'{label}: the action for this install, alone in column 2', not missing,
-                repr(missing or [l for l in lines if 'releases/tag' in l][:1]))
+        glob_ok(s, f'{label}: the reminder names the right action',
+                '  ' + reminder in lines, repr([l for l in lines if 'Update anytime' in l][:1]))
         if command:
-            check(s, f'{label}: the command to type is accent + bold', t, command, command, ORANGE, True)
+            check(s, f'{label}: the command to type is accent + bold', t, reminder, command, ORANGE, True)
         if command != 'fsend --update':
             lacks_text(s, f'{label}: never sent to fsend --update, which refuses here', t, 'fsend --update')
-        check(s, f'{label}: the release link is the link colour', t, 'releases/tag', link, CYAN)
+        if has_link:
+            check(s, f'{label}: the release link is the link colour', t, None, link, CYAN)
         wide = [l for l in lines if cols_of(l) > 79 and l[:1] not in SPINNER]
-        glob_ok(s, f'{label}: the notice fits 80 columns', not [l for l in wide if 'releases/tag' in l or 'is available' in l],
+        glob_ok(s, f'{label}: the prompt fits 80 columns', not [l for l in wide if 'Update anytime' in l or 'is available' in l],
                 repr(wide[:1]) if wide else None)
         grid_ok(s, t, label)
         ansi_only(s, t)
-    # The refusal the notice must agree with: --update on the packaged
+
+        # Accepting always ends the run, before a transfer starts.
+        d2 = fresh('s27y-' + label.replace(' ', '-').lower())
+        snd2 = PtyRun([run_as, 'small.txt'], d2, runtime=20, env=env, cols=100)
+        snd2.start()
+        snd2.wait_for(r'\[y/N\]', timeout=12)
+        snd2.type(b'y\n')
+        snd2.join(timeout=15)
+        t2 = snd2.text
+        snd2.stop()
+        if command is None:
+            has_text(s, f'{label}: accepting names the new package', t2,
+                     f'This fsend was installed from a .{marker} package.')
+            has_text(s, f'{label}: accepting gives the release link', t2, link)
+            glob_ok(s, f'{label}: accepting exits 0', snd2.status == 0, f'exit {snd2.status}')
+        elif label == 'Homebrew':
+            has_text(s, f'{label}: accepting names the brew command', t2,
+                     'This fsend is managed by Homebrew; update it with:')
+            check(s, f'{label}: accepting prints the brew command', t2, None,
+                  'brew update && brew upgrade polius/tap/fsend', ORANGE, True)
+            glob_ok(s, f'{label}: accepting exits 0', snd2.status == 0, f'exit {snd2.status}')
+        else:
+            has_text(s, f'{label}: a failed update is E033', t2, '[E033]')
+            glob_ok(s, f'{label}: a failed update exits 33', snd2.status == 33, f'exit {snd2.status}')
+    # The refusal the offer must agree with: --update on the packaged
     # binary is E039 and names the same way out (the release's package).
     refused = PtyRun([os.path.join(root, 'deb/usr/bin/fsend'), '--update'], H.tmp, runtime=6, env=env)
     refused.start(); refused.join()

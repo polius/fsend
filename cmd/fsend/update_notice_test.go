@@ -92,13 +92,14 @@ func TestOfferUpdate_DeclineContinues(t *testing.T) {
 // Declining names the update route this installation can actually use.
 func TestOfferUpdate_DeclineReminderPerInstaller(t *testing.T) {
 	for _, c := range []struct {
-		name string
-		by   installer
-		want string
+		name     string
+		by       installer
+		want     string
+		wantLink bool
 	}{
-		{"self-managed", installer{}, "Update anytime with: fsend --update"},
-		{"homebrew", installer{brew: true}, "Update anytime with: " + brewUpgrade},
-		{"deb", installer{pkg: "deb"}, "Update anytime with the new .deb: " + update.ReleaseURL("1.43.0")},
+		{"self-managed", installer{}, "Update anytime with: fsend --update", false},
+		{"homebrew", installer{brew: true}, "Update anytime with: " + brewUpgrade, false},
+		{"deb", installer{pkg: "deb"}, "Update anytime with the new .deb:", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			withVersion(t, "1.41.0")
@@ -112,6 +113,12 @@ func TestOfferUpdate_DeclineReminderPerInstaller(t *testing.T) {
 			}
 			if !strings.Contains(got, c.want) {
 				t.Errorf("missing %q in:\n%s", c.want, got)
+			}
+			if c.wantLink {
+				// The link rides its own row so the reminder fits 80 columns.
+				if !strings.Contains(got, "  "+update.ReleaseURL("1.43.0")+"\n") {
+					t.Errorf("missing the link row in:\n%s", got)
+				}
 			}
 		})
 	}

@@ -97,7 +97,9 @@ func printUpdateReminder(latest string) {
 	case by.brew:
 		uxlog.Line("Update anytime with: " + uxlog.Code(brewUpgrade))
 	case by.pkg != "":
-		uxlog.Line("Update anytime with the new ." + by.pkg + ": " + uxlog.Link(update.ReleaseURL(latest)))
+		// Two rows: the link alone keeps the reminder under 80 columns.
+		uxlog.Line("Update anytime with the new ." + by.pkg + ":")
+		uxlog.Line(uxlog.Link(update.ReleaseURL(latest)))
 	default:
 		uxlog.Line("Update anytime with: " + uxlog.Code("fsend --update"))
 	}
