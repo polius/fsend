@@ -465,7 +465,6 @@ declining a transfer. A prompt that gets no input at all (cron, CI,
 | `37` | `E037` The relay used its daily budget. |
 | `38` | `E038` The `--manifest` file couldn't be written. |
 | `39` | `E039` Installed by a package manager; use it to update or remove. |
-| `40` | `E040` `--update` as root. Set `FSEND_ALLOW_ROOT=1` to allow it. |
 | `41` | `E041` `--update` from a development build. |
 | `42` | `E042` UDP is blocked and the TCP fallback failed. |
 | `43` | `E043` `fsend doctor` found a problem. |

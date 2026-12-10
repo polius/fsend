@@ -3,10 +3,9 @@
 #
 # Downloads a release, verifies its SHA-256 checksum (and the release's
 # Sigstore signature when cosign is installed), and installs the binary.
-# Per-user by design: refuses to run as root (opt in with
-# FSEND_ALLOW_ROOT=1 on single-user machines), never elevates,
-# never asks for a password. Everything it does is readable
-# top-to-bottom below.
+# It never elevates or asks for a password, and it works whichever user
+# runs it: a root install (containers, appliances, CI) is just an install.
+# Everything it does is readable top-to-bottom below.
 #
 #   curl -fsSL https://getfsend.alzina.dev | sh
 #   curl -fsSL https://getfsend.alzina.dev | sh -s -- <code>   # then receive
@@ -99,11 +98,8 @@ Options:
 Environment:
   FSEND_PREFIX, PREFIX    Same as -p/--prefix (the flag wins)
   FSEND_VERSION           Same as -v/--version (the flag wins)
-  FSEND_ALLOW_ROOT        Set to 1 to install as root (single-user
-                          machines like containers)
 
-Per-user install: the script refuses to run as root and never uses sudo
-(override with FSEND_ALLOW_ROOT=1 on single-user machines like containers).
+The script never uses sudo: it installs as the user that runs it.
 More: https://github.com/polius/fsend#readme
 EOF
 }
@@ -424,26 +420,7 @@ configure_path() {
 }
 
 main() {
-    need id uname mkdir rm awk sed grep basename head tr
-
-    # Per-user by design. Running a network script as root is exactly how a
-    # compromised mirror becomes a compromised machine, and a root install
-    # has no single-user PATH story. Single-user machines (containers,
-    # appliances, CI) have no other user though: FSEND_ALLOW_ROOT is the
-    # explicit opt-in, with a warning so the deviation lands in logs.
-    if [ "$(id -u)" = "0" ]; then
-        case "${FSEND_ALLOW_ROOT:-}" in
-            ""|0|false)
-                err "refusing to run as root — fsend installs per-user, without sudo.
-  to install anyway, run:
-
-      ${C_ORG}curl -fsSL https://getfsend.alzina.dev | FSEND_ALLOW_ROOT=1 sh${C_RST}
-
-  or download a release by hand: https://github.com/polius/fsend/releases"
-                ;;
-        esac
-        warn "installing as root (FSEND_ALLOW_ROOT) — meant for single-user machines like containers"
-    fi
+    need uname mkdir rm awk sed grep basename head tr
 
     os="$(detect_os)"
     arch="$(detect_arch)"

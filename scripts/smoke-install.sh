@@ -2,7 +2,7 @@
 # End-to-end smoke test for scripts/install.sh: builds a fake release
 # tree, serves it over local HTTP, and asserts the installer's behavior
 # (latest/pinned resolution, checksum verification, install location,
-# PATH handling, flags, root refusal).
+# PATH handling, flags, root installs).
 #
 # Runs locally and in CI. The installer is pointed at the local server
 # via FSEND_RELEASE_BASE_URL, so no network and no real release is used.
@@ -262,7 +262,8 @@ grep -qF "To use it in this shell: export PATH=\"$H13/bin:\$PATH\"" "$WORK/out13
 grep -q "fsend <path>" "$WORK/out13" && fail "scenario13: newcomer pointers instead of receiving"
 pass "share code: installs, then receives (or says how), PATH line for this shell"
 
-# 8. root refusal (needs passwordless sudo).
+# 8. root install and update (needs passwordless sudo). Both run with no
+# opt-in and no warning: root is just another user to the installer.
 if [ "$WITH_ROOT" = "1" ]; then
     if sudo -n true 2>/dev/null; then
         # The redirect is performed by our shell (not sudo) on purpose: we
@@ -270,45 +271,45 @@ if [ "$WITH_ROOT" = "1" ]; then
         # shellcheck disable=SC2024
         sudo -n env PATH=/usr/bin:/bin HOME=/root FSEND_RELEASE_BASE_URL="$BASE" \
             sh "$INSTALLER" -p "$WORK/rootbin" -v "$VER" >"$WORK/root" 2>&1 \
-            && fail "scenario8: root install allowed"
-        grep -q "refusing to run as root" "$WORK/root" \
-            || { cat "$WORK/root" >&2; fail "scenario8: root refusal message missing"; }
-        # The opt-in flips the refusal: same root context installs, warns,
-        # and the binary runs.
+            || { cat "$WORK/root" >&2; fail "scenario8: root install failed"; }
+        [ -x "$WORK/rootbin/fsend" ] || fail "scenario8: root install missing"
+        grep -q "fsend v$VER installed" "$WORK/root" \
+            || { cat "$WORK/root" >&2; fail "scenario8: root install did not finish"; }
+        # The second run is the path `fsend --update` takes: same prefix,
+        # FSEND_UPDATE=1, must update in place just as quietly.
         # shellcheck disable=SC2024
         sudo -n env PATH=/usr/bin:/bin HOME=/root FSEND_RELEASE_BASE_URL="$BASE" \
-            FSEND_ALLOW_ROOT=1 sh "$INSTALLER" -p "$WORK/rootbin-ok" -v "$VER" >"$WORK/root-ok" 2>&1 \
-            || { cat "$WORK/root-ok" >&2; fail "scenario8: FSEND_ALLOW_ROOT=1 install failed"; }
-        grep -q "installing as root (FSEND_ALLOW_ROOT)" "$WORK/root-ok" \
-            || { cat "$WORK/root-ok" >&2; fail "scenario8: no opt-in warning"; }
-        [ -x "$WORK/rootbin-ok/fsend" ] || fail "scenario8: opt-in install missing"
-        # The opt-in install ran as root: it left root-owned files the
+            FSEND_UPDATE=1 sh "$INSTALLER" -p "$WORK/rootbin" -v "$VER" >"$WORK/root-update" 2>&1 \
+            || { cat "$WORK/root-update" >&2; fail "scenario8: root update failed"; }
+        [ -x "$WORK/rootbin/fsend" ] || fail "scenario8: root update removed the binary"
+        grep -q "fsend v$VER installed" "$WORK/root-update" \
+            || { cat "$WORK/root-update" >&2; fail "scenario8: root update did not finish"; }
+        # The installs ran as root: they left root-owned files the
         # user-level EXIT trap cannot remove. Reap them with sudo now.
-        sudo -n rm -rf "$WORK/rootbin-ok"
-        pass "root refused; FSEND_ALLOW_ROOT=1 opts in (warn + install)"
+        sudo -n rm -rf "$WORK/rootbin"
+        pass "root install and update work without an opt-in or warning"
     else
         printf 'smoke: no passwordless sudo — skipping root test\n' >&2
     fi
 fi
 
 # 9. busybox (alpine) via docker: the wget fallback path, ash semantics,
-# and the root refusal again in a true root context. Skips when docker is
-# unavailable. On Linux the container shares the host network; on macOS
-# Docker Desktop reaches the host via host.docker.internal.
+# and a real install as root. Skips when docker is unavailable. On Linux
+# the container shares the host network; on macOS Docker Desktop reaches
+# the host via host.docker.internal.
 if [ "$WITH_BUSYBOX" = "1" ]; then
     if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
         case "$(uname -s)" in
             Darwin) net=""; dbase="http://host.docker.internal:$PORT" ;;
             *) net="--network host"; dbase="$BASE" ;;
         esac
-        # The container's default user is root: the installer must refuse.
+        # The container's default user is root: the install must just work.
         # shellcheck disable=SC2086  # $net is empty on macOS Docker Desktop
         docker run --rm $net -v "$HERE:/src:ro" -e FSEND_RELEASE_BASE_URL="$dbase" \
-            alpine:latest sh /src/install.sh -p /tmp/fsend-root -v "$VER" \
+            alpine:latest sh -c "sh /src/install.sh -p /tmp/fsend-root -v '$VER' \
+                && /tmp/fsend-root/fsend --version | grep -q 'fsend $VER'" \
             >"$WORK/busybox-root" 2>&1 \
-            && fail "busybox: root install allowed"
-        grep -q "refusing to run as root" "$WORK/busybox-root" \
-            || { cat "$WORK/busybox-root" >&2; fail "busybox: root refusal message missing"; }
+            || { cat "$WORK/busybox-root" >&2; fail "busybox: root install failed or binary broken"; }
         # Then a real per-user install: busybox wget (no curl in alpine),
         # ash semantics, rc write, and a binary that runs. The seam env
         # above also empties the installer's curl-only HTTPS pin, so a
@@ -327,7 +328,7 @@ EOF
         docker run --rm $net -v "$HERE:/src:ro" -v "$WORK:/work:ro" \
             alpine:latest sh /work/busybox-user.sh >"$WORK/busybox-out" 2>&1 \
             || { cat "$WORK/busybox-out" >&2; fail "busybox: install failed"; }
-        pass "busybox (alpine): root refused, wget-path install + rc line + real-flags guard"
+        pass "busybox (alpine): root install + wget-path install + rc line + real-flags guard"
     else
         printf 'smoke: docker unavailable — skipping busybox test\n' >&2
     fi

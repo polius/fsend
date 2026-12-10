@@ -72,17 +72,6 @@ func runUpdate(check bool) error {
 		if format := packagedAs(binPath); format != "" {
 			return fmt.Errorf("%w: %s", fserrors.ErrHomebrewManaged, packageAdvice(format, false))
 		}
-
-		// The installers are per-user and refuse root (see scripts/install.*).
-		// Mirror that here so the failure happens before any network work, with
-		// an actionable message instead of an installer abort mid-update. The
-		// same FSEND_ALLOW_ROOT opt-in applies: a root install (container,
-		// appliance) must not become a dead end for --update. The env var
-		// carries through to the installer re-run below, so it refuses only
-		// once. Geteuid returns -1 on Windows, where the check does not apply.
-		if os.Geteuid() == 0 && !rootOptIn() {
-			return fserrors.ErrUpdateRootRefused
-		}
 	}
 
 	// Narration is a neutral line: no glyph of its own (the gutter marks
@@ -150,18 +139,6 @@ func installerEnv(binPath, version string) []string {
 		"FSEND_VERSION=v"+strings.TrimPrefix(version, "v"),
 		"FSEND_UPDATE=1",
 		"FSEND_PREFIX="+filepath.Dir(binPath))
-}
-
-// rootOptIn reports whether the user explicitly accepted a root install
-// or update via FSEND_ALLOW_ROOT — the escape hatch for single-user
-// machines (containers, appliances) that have no other user. Same value
-// semantics as FORCE_COLOR: empty, "0", or "false" means off.
-func rootOptIn() bool {
-	switch os.Getenv("FSEND_ALLOW_ROOT") {
-	case "", "0", "false":
-		return false
-	}
-	return true
 }
 
 // resolveBinaryPath resolves the executable's path through file
