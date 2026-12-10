@@ -979,7 +979,6 @@ func printRecvSummary(f *flags, headline string, total, moved int64, verified in
 	if total == 0 && moved == 0 && kept == 0 && skippedSame > 0 {
 		// The header above already counted the files and named the route.
 		uxlog.Status(uxlog.Check(), "Already up to date")
-		printUpdateNotice(f)
 		return
 	}
 	// Files kept without being asked (--yes): one warning names them and
@@ -1027,5 +1026,4 @@ func printRecvSummary(f *flags, headline string, total, moved int64, verified in
 	if kept == 0 && moved > 0 {
 		uxlog.Notify("Received "+uxlog.HumanBytes(total), time.Since(runStart))
 	}
-	printUpdateNotice(f)
 }

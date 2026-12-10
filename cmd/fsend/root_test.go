@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/polius/fsend/internal/fserrors"
+	"github.com/polius/fsend/internal/version"
 )
 
 // dispatch returns ErrUsage with a specific message for each invalid
@@ -479,11 +480,25 @@ func TestHelp_ShowsLocalMode(t *testing.T) {
 	}
 }
 
-func TestUpdateCheckDisabledInLocalMode(t *testing.T) {
-	for _, f := range []*flags{{mode: modeLocal}, {local: true}, {quiet: true}} {
-		if updateCheckEnabled(f) {
-			t.Errorf("%+v enabled the update check", f)
+func TestUpdatePromptDisabledInNonInteractiveModes(t *testing.T) {
+	savedVersion := version.Version
+	version.Version = "1.0.0"
+	origIn, origErr := stdinIsTTY, stderrIsTTY
+	stdinIsTTY, stderrIsTTY = func() bool { return true }, func() bool { return true }
+	t.Cleanup(func() {
+		version.Version = savedVersion
+		stdinIsTTY, stderrIsTTY = origIn, origErr
+	})
+	for _, f := range []*flags{
+		{mode: modeLocal}, {local: true}, {quiet: true}, {json: true}, {yes: true},
+	} {
+		if updatePromptEnabled(f) {
+			t.Errorf("%+v enabled the update prompt", f)
 		}
+	}
+	// The control: a plain interactive run is eligible.
+	if !updatePromptEnabled(&flags{}) {
+		t.Error("a plain interactive run must allow the update prompt")
 	}
 }
 
