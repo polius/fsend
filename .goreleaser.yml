@@ -110,11 +110,18 @@ homebrew_casks:
     # block the first run of a quarantined download. The hook strips the
     # quarantine attr; the caveat below says so at install time instead of
     # doing it silently, and points at the CI provenance to check instead.
+    #
+    # install_steps, not install: Homebrew 7 deprecates the legacy Ruby
+    # flight blocks (`postflight`), warns on every cask load, rejects them
+    # in official taps and turns the warning into an error under
+    # HOMEBREW_DEVELOPER. The steps DSL is the supported replacement; the
+    # on_macos guard replaces the old `xattr -h` probe because the cask
+    # also covers Linux.
     hooks:
       post:
-        install: |
-          if system_command("/usr/bin/xattr", args: ["-h"]).exit_status == 0
-            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/fsend"]
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/fsend"]
           end
     caveats: |
       fsend is not notarized by Apple, so this cask removed the

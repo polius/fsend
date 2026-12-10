@@ -453,7 +453,7 @@ main() {
         PREFIX="$(default_prefix "$os")"
     fi
     if brew_managed "$PREFIX/$BINARY"; then
-        err "$PREFIX/$BINARY is managed by Homebrew — update it with: brew upgrade fsend
+        err "$PREFIX/$BINARY is managed by Homebrew — update it with: brew update && brew upgrade polius/tap/fsend
   (or install elsewhere with -p/--prefix)"
     fi
 

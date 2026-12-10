@@ -433,7 +433,7 @@ func capitalize(s string) string {
 }
 
 // withCommandAccent colors a detail line's command tail — the text after
-// " with: " ("update it with: brew upgrade fsend") — with the accent
+// " with: " ("update it with: brew update && brew upgrade polius/tap/fsend") — with the accent
 // treatment share codes get. The lead-in stays plain. Plain-text
 // degradation is handled by the color layer (uxlog.Code).
 func withCommandAccent(s string) string {

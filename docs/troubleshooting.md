@@ -38,7 +38,7 @@ Run the send again for a new code.
 
 ### Too old for the server (`E060`)
 
-Run `fsend --update` (or `brew upgrade fsend`). The other side needs a
+Run `fsend --update` (or `brew update && brew upgrade polius/tap/fsend`). The other side needs a
 [compatible version](compatibility.md) too.
 
 ### Can't reach the other side (`E014`)

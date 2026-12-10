@@ -13,7 +13,7 @@ the release notes unless they'd rather not be. There's no bug bounty.
 ## Supported versions
 
 Only the latest release. Update with `fsend --update` (or
-`brew upgrade fsend`). To verify a release, see
+`brew update && brew upgrade polius/tap/fsend`). To verify a release, see
 [Release integrity](docs/security.md#release-integrity).
 
 ## Scope

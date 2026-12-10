@@ -82,16 +82,20 @@ func printUpdateNotice(f *flags) {
 func printAvailable(latest, current string) {
 	head, action := availableNotice(latest, current, installedBy())
 	uxlog.Status(uxlog.Info(), head)
-	uxlog.Line(action)
+	for _, row := range strings.Split(action, "\n") {
+		uxlog.Line(row)
+	}
 }
 
 // availableNotice words the notice for an installation of the given kind.
-// The second line must name something that works: `fsend --update` refuses
+// The second part must name something that works: `fsend --update` refuses
 // (E039) on a binary a package manager owns, so brew gets brew's command
 // and a deb, rpm or apk install is pointed at the release page, where the
 // new package is — the packages come from the release, not a repository,
 // so there is no one command to run. The command is accented (the thing to
-// type); the link shows what changed before updating.
+// type); the link shows what changed before updating. A newline in the
+// action is a second row: Homebrew's command is long enough that the link
+// on the same row would run past 80 columns.
 func availableNotice(latest, current string, by installer) (head, action string) {
 	head = fmt.Sprintf("fsend %s is available (you have %s)", latest, strings.TrimPrefix(current, "v"))
 	link := uxlog.Link(update.ReleaseURL(latest))
@@ -99,10 +103,26 @@ func availableNotice(latest, current string, by installer) (head, action string)
 	case by.pkg != "":
 		return head, "Install the new ." + by.pkg + ": " + link
 	case by.brew:
-		return head, uxlog.Join(uxlog.Code("brew upgrade fsend"), link)
+		return head, uxlog.Code(brewUpgrade) + "\n" + whatsNew(latest)
 	}
 	return head, uxlog.Join(uxlog.Code("fsend --update"), link)
 }
+
+// whatsNew is the release link row shared by the notice and the update's
+// own narration.
+func whatsNew(latest string) string {
+	return "what's new: " + uxlog.Link(update.ReleaseURL(latest))
+}
+
+// brewUpgrade updates a Homebrew install. `brew update` comes first on
+// purpose: `brew upgrade` refreshes a third-party tap only if the last
+// refresh is older than 24 hours (5 minutes when the argument is fully
+// qualified), so right after a release it reads a stale cask and answers
+// "already installed". The explicit update is the only form that always
+// fetches — including when HOMEBREW_NO_AUTO_UPDATE is set. Keeping the
+// fully qualified name also leaves the shorter window in place for anyone
+// who runs the upgrade half alone.
+const brewUpgrade = "brew update && brew upgrade polius/tap/fsend"
 
 // installer says what owns the running binary, which decides how it is
 // updated: Homebrew, a Linux package (pkg is "deb", "rpm" or "apk"), or —

@@ -1599,7 +1599,7 @@ def s27_update_notice():
     installs = [
         ('install script', 'own/bin/fsend', None, None, f'fsend --update · {link}', 'fsend --update'),
         ('Homebrew', 'brew/Cellar/fsend/1.0.0/bin/fsend', 'brew/bin/fsend', None,
-         f'brew upgrade fsend · {link}', 'brew upgrade fsend'),
+         f'brew update && brew upgrade polius/tap/fsend\nwhat\'s new: {link}', 'brew update && brew upgrade polius/tap/fsend'),
         ('deb', 'deb/usr/bin/fsend', None, 'deb', f'Install the new .deb: {link}', None),
         ('rpm', 'rpm/usr/bin/fsend', None, 'rpm', f'Install the new .rpm: {link}', None),
         ('apk', 'apk/usr/bin/fsend', None, 'apk', f'Install the new .apk: {link}', None),
@@ -1633,10 +1633,11 @@ def s27_update_notice():
         t = snd.text
         lines = [pl for pl, _ in screen_lines(t)]
         has_text(s, f'{label}: the notice follows the summary', t, '\n  fsend 9.9.9 is available (you have 1.0.0)')
-        glob_ok(s, f'{label}: the action for this install, alone in column 2', '  ' + action in lines,
-                repr([l for l in lines if 'releases/tag' in l][:1]))
+        missing = [r for r in action.split('\n') if '  ' + r not in lines]
+        glob_ok(s, f'{label}: the action for this install, alone in column 2', not missing,
+                repr(missing or [l for l in lines if 'releases/tag' in l][:1]))
         if command:
-            check(s, f'{label}: the command to type is accent + bold', t, 'releases/tag', command, ORANGE, True)
+            check(s, f'{label}: the command to type is accent + bold', t, command, command, ORANGE, True)
         if command != 'fsend --update':
             lacks_text(s, f'{label}: never sent to fsend --update, which refuses here', t, 'fsend --update')
         check(s, f'{label}: the release link is the link colour', t, 'releases/tag', link, CYAN)

@@ -17,7 +17,7 @@ func TestBrewBuildDisablesSelfUpdate(t *testing.T) {
 		if !errors.Is(err, fserrors.ErrHomebrewManaged) {
 			t.Fatalf("runUpdate(check=%v) = %v, want ErrHomebrewManaged", check, err)
 		}
-		if !strings.Contains(err.Error(), "brew upgrade fsend") {
+		if !strings.Contains(err.Error(), brewUpgrade) {
 			t.Errorf("runUpdate(check=%v) = %q, want it to name brew", check, err)
 		}
 	}

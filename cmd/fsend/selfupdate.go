@@ -39,7 +39,7 @@ func runUpdate(check bool) error {
 	// A brew build has self-update compiled out (see brew.go); --check is
 	// refused too.
 	if brewBuild {
-		return fmt.Errorf("%w: update it with: brew upgrade fsend", fserrors.ErrHomebrewManaged)
+		return fmt.Errorf("%w: update it with: brew update && brew upgrade polius/tap/fsend", fserrors.ErrHomebrewManaged)
 	}
 
 	current := strings.TrimPrefix(version.Version, "v")
@@ -67,7 +67,7 @@ func runUpdate(check bool) error {
 		// the Cellar file would diverge from the formula's metadata and the
 		// next `brew upgrade` would fight it. Checked before any network work.
 		if managedByHomebrew(binPath) {
-			return fmt.Errorf("%w: update it with: brew upgrade fsend", fserrors.ErrHomebrewManaged)
+			return fmt.Errorf("%w: update it with: brew update && brew upgrade polius/tap/fsend", fserrors.ErrHomebrewManaged)
 		}
 		if format := packagedAs(binPath); format != "" {
 			return fmt.Errorf("%w: %s", fserrors.ErrHomebrewManaged, packageAdvice(format, false))
@@ -102,7 +102,7 @@ func runUpdate(check bool) error {
 	}
 
 	uxlog.Status(uxlog.Info(), fmt.Sprintf("Updating fsend %s → %s in %s", current, latest, filepath.Dir(binPath)))
-	uxlog.Line("what's new: " + uxlog.Link(update.ReleaseURL(latest)))
+	uxlog.Line(whatsNew(latest))
 	tmp, err := os.MkdirTemp("", "fsend-update-")
 	if err != nil {
 		return fmt.Errorf("%w: %v", fserrors.ErrUpdateFailed, err)
