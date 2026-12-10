@@ -208,7 +208,7 @@ jobs:
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7 # zizmor: ignore[cache-poisoning]
         with:
           distribution: goreleaser
-          version: v2.18.3
+          version: v2.20.5
           install-only: true
       - run: goreleaser release --snapshot --clean --skip=sign,sbom
       # Reproducible builds: rebuilding the same commit must give the same

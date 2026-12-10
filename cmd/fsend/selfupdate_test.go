@@ -163,7 +163,7 @@ func TestAvailableNotice_NamesTheRightAction(t *testing.T) {
 		want string
 	}{
 		{"install script", installer{}, "fsend --update · " + link},
-		{"homebrew", installer{brew: true}, "brew upgrade fsend · " + link},
+		{"homebrew", installer{brew: true}, brewUpgrade + "\nwhat's new: " + link},
 		{"deb", installer{pkg: "deb"}, "Install the new .deb: " + link},
 		{"rpm", installer{pkg: "rpm"}, "Install the new .rpm: " + link},
 		{"apk", installer{pkg: "apk"}, "Install the new .apk: " + link},
@@ -179,9 +179,12 @@ func TestAvailableNotice_NamesTheRightAction(t *testing.T) {
 		if selfManaged := c.by == (installer{}); !selfManaged && strings.Contains(action, "fsend --update") {
 			t.Errorf("%s: the notice points at fsend --update, which refuses here: %q", c.name, action)
 		}
-		// The line fits 80 columns under its two-column indent.
-		if n := len("  " + action); n > 79 {
-			t.Errorf("%s: action line is %d columns: %q", c.name, n, action)
+		// Every row fits 80 columns under its two-column indent, so the
+		// notice never wraps in the common terminal.
+		for _, row := range strings.Split(action, "\n") {
+			if n := len("  " + row); n > 79 {
+				t.Errorf("%s: action line is %d columns: %q", c.name, n, row)
+			}
 		}
 	}
 }
