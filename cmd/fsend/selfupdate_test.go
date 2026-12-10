@@ -47,8 +47,6 @@ func stubUpdate(t *testing.T, current, latest string, signed bool) (dir string, 
 	if managedByHomebrew(exe) || packagedAs(exe) != "" {
 		t.Skip("the test binary sits in a package manager's tree: runUpdate refuses before printing")
 	}
-	// A test run as root (a container) must not stop at the root refusal.
-	t.Setenv("FSEND_ALLOW_ROOT", "1")
 	origVersion, origLatest, origFetch, origExec := version.Version, latestRelease, fetchInstaller, execInstaller
 	t.Cleanup(func() {
 		version.Version, latestRelease, fetchInstaller, execInstaller = origVersion, origLatest, origFetch, origExec
@@ -262,21 +260,6 @@ func TestResolveBinaryPath(t *testing.T) {
 	// Plain path: unchanged.
 	if got := resolveBinaryPath(realBin); got != realBin {
 		t.Errorf("plain path: got %q, want %q", got, realBin)
-	}
-}
-
-func TestRootOptIn(t *testing.T) {
-	for _, off := range []string{"", "0", "false"} {
-		t.Setenv("FSEND_ALLOW_ROOT", off)
-		if rootOptIn() {
-			t.Errorf("rootOptIn with FSEND_ALLOW_ROOT=%q = true, want false", off)
-		}
-	}
-	for _, on := range []string{"1", "true", "yes"} {
-		t.Setenv("FSEND_ALLOW_ROOT", on)
-		if !rootOptIn() {
-			t.Errorf("rootOptIn with FSEND_ALLOW_ROOT=%q = false, want true", on)
-		}
 	}
 }
 

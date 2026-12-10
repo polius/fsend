@@ -290,13 +290,6 @@ func renderError(err error, debug bool) int {
 		if entry.Action != "" {
 			add(uxlog.Row(entry.Action))
 		}
-	case errors.Is(err, fserrors.ErrUpdateRootRefused):
-		// The opt-in command is the whole point of this refusal — give it
-		// a block of its own, mirroring the installer's root refusal.
-		add(entry.Message)
-		add(uxlog.Row("to update anyway, run:"))
-		add("")
-		add(uxlog.CommandRow(uxlog.Code("FSEND_ALLOW_ROOT=1 fsend --update")))
 	case detail != "":
 		add(entry.Message)
 		add(uxlog.Row(withCommandAccent(detail)))

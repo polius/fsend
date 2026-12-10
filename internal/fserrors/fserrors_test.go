@@ -120,7 +120,6 @@ func TestNewSentinels_LookupAndExit(t *testing.T) {
 		{ErrRelayBudgetExhausted, "E037", 37},
 		{ErrManifestWriteFailed, "E038", 38},
 		{ErrHomebrewManaged, "E039", 39},
-		{ErrUpdateRootRefused, "E040", 40},
 		{ErrUpdateDevBuild, "E041", 41},
 		{ErrClientTooOld, "E060", 60},
 		{ErrRelayFailed, "E061", 61},
