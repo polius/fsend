@@ -7,7 +7,7 @@ toolchain go1.27.5
 require (
 	filippo.io/edwards25519 v1.2.0
 	github.com/adrg/xdg v0.5.3
-	github.com/coder/websocket v1.8.15
+	github.com/coder/websocket v1.8.16
 	github.com/klauspost/compress v1.20.5
 	github.com/mattn/go-runewidth v0.0.31
 	github.com/oklog/ulid/v2 v2.1.2
@@ -18,7 +18,7 @@ require (
 	github.com/quic-go/quic-go v0.66.0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
-	github.com/vbauerster/mpb/v8 v8.16.3
+	github.com/vbauerster/mpb/v8 v8.17.0
 	github.com/zeebo/blake3 v0.3.0
 	golang.org/x/crypto v0.59.0
 	golang.org/x/net v0.63.0
