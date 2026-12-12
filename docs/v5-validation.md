@@ -1,0 +1,223 @@
+# v5 validation report (Gates 1–6)
+
+**Status: implementation complete through Gate 5; Gate 6 evidence collected,
+with one timing item left inconclusive for the audit. The public audit has
+not been performed. No v5 merge or release.**
+
+The normal build is the Release 1 v3 flow. v5 lives behind the `v5` build
+tag (`go build -tags v5`). Enabling it in release builds is a deliberate
+step after the audit, not a fallback.
+
+## What is implemented
+
+| Gate | Package | What it does |
+|---|---|---|
+| 1 | `internal/kemeleon` | constant-time Kemeleon-1024 (`t = 132`) |
+| 2 | `internal/mlbuaskem` | ML-BUA-sKEM-1024: KeyGen, Split/Combine, Encaps, Decaps |
+| 3 | `internal/oquake` | OQUAKE over ML-BUA-sKEM and HKDF-SHA-256 |
+| 4 | `internal/cpaceoquake` | CPace + OQUAKE sequential composition |
+| 5 | `internal/quicconn`, `internal/wire` | v5 wire flow, suite `'Q'`, protocol 0x04, e2e |
+| — | `internal/pqkdf` | shared HKDF/lv_encode/TH primitives |
+
+No third-party PAKE library is imported or vendored. `draft-vos-cfrg-pqpake`
+is the specification; the C, Python, and Zig implementations are oracles.
+
+## What passed
+
+### Gate 1 — Kemeleon
+
+- Appendix E.1.2 byte-for-byte in both directions.
+- 32 checked-in and 512 transient differential vectors against the Python,
+  C, and Zig implementations.
+- dudect with a leaky control and identical-data placebos: no evidence in
+  `EncodeEk` or `DecodeEk`.
+- ctgrind-style Memcheck: positive controls detected, innocuous secret use
+  not flagged, zero client-request-origin errors for Kemeleon.
+- Assembly inspection: only public loop/bounds branches; no secret-indexed
+  loads.
+
+Details: [`internal/kemeleon/GATE1.md`](../internal/kemeleon/GATE1.md).
+
+### Gate 2 — ML-BUA-sKEM
+
+- The published ML-BUA-sKEM-1024 vector: `upk`, `ct`, and `k`.
+- 64 random cases matched the Python PoC and the Zig implementation.
+- Fuzz and race clean.
+
+Details: [`internal/mlbuaskem/README.md`](../internal/mlbuaskem/README.md).
+
+### Gate 3 — OQUAKE
+
+- Appendix E.2 byte-for-byte: messages, encapsulated key, key, and `th`.
+- 32 random cases matched the Python PoC.
+- Wrong-password and tampered-confirmation inputs rejected with a random
+  key and an internal `ok=false`.
+- Fuzz and race clean.
+
+Details: [`internal/oquake/README.md`](../internal/oquake/README.md).
+
+### Gate 4 — CPaceOQUAKE
+
+- Appendix E.4 byte-for-byte: msg1/2/3, CPace ISK and `th`, OQUAKE key, final
+  key and `th`.
+- 16 random cases matched the Python PoC.
+- Wrong-password, tampered-msg3, and neutral-element inputs rejected.
+- Fuzz and race clean.
+
+Details: [`internal/cpaceoquake/README.md`](../internal/cpaceoquake/README.md).
+
+### Gate 5 — fsend integration
+
+- Suite `'Q'`, protocol 0x04, exporter label v4, Appendix C.1 public context.
+- Sequential receiver-first flow; msg4 is the sender's transcript HMAC.
+- v3 peers are rejected with `ErrIncompatibleVersion` without consuming a
+  guess. A wrong `h` or msg4 consumes one attempt; a missing msg4 is
+  `ErrUnconfirmed`.
+- v5 QUIC/TLS handshake, raw-QUIC ordering, and guess-accounting tests.
+- The e2e harness now propagates the test build tag; `-tags v5 ./test/e2e`
+  exercises the v5 binary end to end. The untagged e2e suite still exercises
+  v3.
+- `go test ./...`, `go test -tags v5 ./...`, both race suites, and both e2e
+  suites pass.
+
+Details: [`internal/quicconn/V5.md`](../internal/quicconn/V5.md).
+
+## Gate 6 evidence
+
+### Timing
+
+| Target | Control / real | Measurements | max t | Verdict |
+|---|---|---:|---:|---|
+| `EncodeEk` | leaky control | 0.02 M | 1943.04 | detected |
+| `EncodeEk` | placebo | 1.88 M | 1.35 | no evidence |
+| `EncodeEk` | two secret coin sets | 2.68 M | 1.10 | no evidence |
+| `DecodeEk` | placebo | 0.40 M | 2.53 | no evidence |
+| `DecodeEk` | two encodings | 0.81 M | 1.88 | no evidence |
+| OQUAKE `Finish` | leaky control | 0.02 M | 809.35 | detected |
+| OQUAKE `Finish` | placebo | 1.22 M | 3.24 | no evidence |
+| OQUAKE `Finish` | two successful states (run A) | 1.14 M | 2.00 | no evidence |
+| OQUAKE `Finish` | two successful states (run B) | 0.49 M | 10.08 | **borderline / LEAKAGE_FOUND** |
+
+dudect reports leakage at `|t| > 10`. The OQUAKE `Finish` run uses two
+independent successful states so the work is the same; the success/failure
+branch is intentional (msg4 vs no msg4) and the `h` comparison itself is
+`crypto/subtle.ConstantTimeCompare`. ctgrind on `Finish` would flag that
+intentional branch, so it is not used as a leak criterion there.
+
+**The Finish result is not reproducible at the verdict boundary.** Run A was
+clean at 1.14 M samples; run B, with the same final harness, crossed the
+threshold at 0.49 M (t = 10.08) while its identical-state placebo stayed
+clean. The likely cause is Go GC/allocator and object-layout noise between
+the two states, not a secret-dependent branch or address: the code path is
+identical, the comparison is constant-time, and the KDF/ML-KEM layers are
+the standard library. This is not dismissed as "pass": it is an explicit
+audit item. A dedicated timing lab should reproduce Finish on a quiet host
+with a fixed heap/GC setup before release.
+
+### Vectors and negative cases
+
+- E.1.2, E.2, and E.4 are checked in and pass.
+- Wrong-password, tampered-confirmation, tampered-msg3, neutral-element,
+  short, and oversized inputs are rejected.
+- v3 peers are rejected with `ErrIncompatibleVersion`; a v3 message is never
+  charged to the guess budget.
+
+### Fuzz
+
+20 seconds per target, no panic:
+
+| Target | Executions |
+|---|---:|
+| `FuzzEncodeEk` | 20.2 M |
+| `FuzzDecodeEk` | 7.5 M |
+| `FuzzEncaps` | 74,862 |
+| `FuzzDecaps` | 52,694 |
+| `FuzzRespond` (OQUAKE) | 56,533 |
+| `FuzzFinish` (OQUAKE) | 85,458 |
+| `FuzzRespond` (CPaceOQUAKE) | 7.1 M |
+| `FuzzInitiatorFinish` | 94,996 |
+| `FuzzResponderFinish` | 762,564 |
+| `FuzzCheckV5Header` | 3.6 M |
+| `FuzzParsePakeMsg` (v3) | 2.9 M |
+
+### Race
+
+`go test -race ./...` and `go test -tags v5 -race ./...` both pass.
+
+## Outstanding
+
+- **Public audit.** This is the blocking gate. No v5 merge or release before
+  an independent audit of the composition and implementation.
+- **Finish timing reproducibility.** The dudect Finish result is inconsistent
+  across two 120 s runs (clean 1.14 M/t=2.00; borderline 0.49 M/t=10.08).
+  Treat it as an audit item, not a confirmed leak and not a pass.
+- **Release build.** The release workflow does not yet enable `-tags v5`.
+  That change happens after the audit, together with the user-facing docs.
+- **Draft status.** `draft-vos-cfrg-pqpake-04` is an individual draft and
+  expires 2027-05-21. Pin it; track the CFRG.
+- **Proof caveats.** The draft's UC proof is classical-ROM. Do not claim
+  "audited", "128-bit", "standardized", or "provable in the strongest
+  model". The ML-KEM-1024 margins are the draft's; the conservative
+  attacker-chosen-seed bound is lower.
+- **Zig symmetric path.** It hard-codes the CPaceOQUAKE+ DST and is not a
+  conformance target for the symmetric flow. The Python E.4 vector is the
+  anchor.
+
+## Commands
+
+```sh
+go build ./...
+go vet ./...
+go test ./...
+go test -race ./...
+
+go build -tags v5 ./...
+go vet -tags v5 ./...
+go test -tags v5 ./...
+go test -tags v5 -race ./...
+go test -tags v5 ./test/e2e
+
+go test -tags v5 -run '^$' -fuzz='^FuzzEncodeEk$' -fuzztime=20s ./internal/kemeleon
+go test -tags v5 -run '^$' -fuzz='^FuzzDecodeEk$' -fuzztime=20s ./internal/kemeleon
+go test -tags v5 -run '^$' -fuzz='^FuzzEncaps$' -fuzztime=20s ./internal/mlbuaskem
+go test -tags v5 -run '^$' -fuzz='^FuzzDecaps$' -fuzztime=20s ./internal/mlbuaskem
+go test -tags v5 -run '^$' -fuzz='^FuzzRespond$' -fuzztime=20s ./internal/oquake
+go test -tags v5 -run '^$' -fuzz='^FuzzFinish$' -fuzztime=20s ./internal/oquake
+go test -tags v5 -run '^$' -fuzz='^FuzzRespond$' -fuzztime=20s ./internal/cpaceoquake
+go test -tags v5 -run '^$' -fuzz='^FuzzInitiatorFinish$' -fuzztime=20s ./internal/cpaceoquake
+go test -tags v5 -run '^$' -fuzz='^FuzzResponderFinish$' -fuzztime=20s ./internal/cpaceoquake
+go test -tags v5 -run '^$' -fuzz='^FuzzCheckV5Header$' -fuzztime=20s ./internal/quicconn
+go test -run '^$' -fuzz='^FuzzParsePakeMsg$' -fuzztime=20s ./internal/quicconn
+
+./internal/kemeleon/testdata/dudect/run.sh 180
+./internal/oquake/testdata/dudect/run.sh 120
+./internal/kemeleon/testdata/ctgrind/run.sh
+```
+
+## Versions and hashes
+
+| Artifact | Revision / hash |
+|---|---|
+| Go | `go1.27.5 darwin/arm64` |
+| Zig | `0.17.1` (differential), `0.17.0` (upstream tests) |
+| Valgrind | `3.19.0` (Linux arm64) |
+| Go container | `golang:1.27.5-bookworm` |
+| `afonsoarriaga/kemeleon` | `274dc2825fb930e364edaf8b0783f1f6fd05308f` |
+| `chris-wood/draft-pqpake` | `1d8cc01e56dfe3d92a6d768aaa720a4615bb305f` |
+| `neudinger/CpaceOQUAKEplus` | `709981f2aada97df10af90defc420d0ac15e33af` |
+| `oreparaz/dudect` | `dc269651fb2567e46755cfb2a13d3875592968b5` |
+| Gate 1 commit | `8aff39e` |
+| Gate 1 ctgrind commit | `3b38ec4` |
+| Gate 2 commit | `7a6f816` |
+| Gate 3 commit | `0461bc6` |
+| Gate 4 commit | `45afeef` |
+| Gate 5 commit | `a137b6c` |
+| E.1.2 fixture (`vectors_test.go`) | `6a816ba03c8402b29009780fb0a026b4ef01c8fb0a7731f41c10fefaff8d2350` |
+| Kemeleon 32-vector corpus | `0eac9e0950e8044c5c4b8f3822c871c375f42a710645382374807dd55ee184ca` |
+| ML-BUA-sKEM vector | `7109803aa865c9beb978dcc96680e961994a8cb683d8e6812f0e7721becf0871` |
+| OQUAKE E.2 vector | `d78de2b605da05134b03f6ce2c70d0e5f33586265100536d4af94f002a1a4c8d` |
+| CPaceOQUAKE E.4 vector | `c4879e2afed9b372c09fb176eaa2948b59893eeac51d6358afc91010fa85819a` |
+| 512-vector Kemeleon corpus (transient) | `cf1f09c9bcc76b74e5b9dc2da0cf8aa077c8123cde645e022f010932e1839839` |
+| 64-vector ML-BUA corpus (transient) | `c14e8dfa1ffbb1588c0d9f51d63f3ee59c86202197481d89be519ea23cff8149` |
+| 32-vector OQUAKE corpus (transient) | `c0a24af180142b1c746af727b8688fceeef822e13113b8e9d15764b43d0f7585` |
+| 16-vector CPaceOQUAKE corpus (transient) | `70c2b8606cba12361d62ed7fc4abcca4ce7d38682412c636071c0c8f619f6121` |

@@ -265,4 +265,4 @@ KEMELEON_DIFFERENTIAL=/path/to/large_corpus.txt \
 | `oreparaz/dudect` | `dc269651fb2567e46755cfb2a13d3875592968b5` |
 | `testdata/differential.txt` | `0eac9e0950e8044c5c4b8f3822c871c375f42a710645382374807dd55ee184ca` |
 | 512-vector corpus (not checked in) | `cf1f09c9bcc76b74e5b9dc2da0cf8aa077c8123cde645e022f010932e1839839` |
-| `vectors_test.go` | `f46ca9123c93f623e1cd2ee1de664950aa388825272da06521988edc49cbd150` |
+| `vectors_test.go` | `6a816ba03c8402b29009780fb0a026b4ef01c8fb0a7731f41c10fefaff8d2350` |

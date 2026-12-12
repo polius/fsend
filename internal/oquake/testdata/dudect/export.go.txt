@@ -1,0 +1,53 @@
+package main
+
+/*
+#include <stdint.h>
+*/
+import "C"
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+
+	"github.com/polius/fsend/internal/oquake"
+)
+
+var (
+	states [2]*oquake.State
+	resps  [2][]byte
+	sink   byte
+)
+
+//export oquake_setup
+func oquake_setup() C.int {
+	b, err := hex.DecodeString("601ed384c5775ddd3021f51a4660fff24bf4eaa7845a958b2cade75289d184cd")
+	if err != nil {
+		return 1
+	}
+	for i := range states {
+		prs := []byte{'p', 'a', 's', 's', byte('0' + i)}
+		st, init, err := oquake.Init(b, prs, nil, nil, rand.Reader)
+		if err != nil {
+			return 1
+		}
+		resp, _, _, err := oquake.Respond(b, prs, nil, nil, init)
+		if err != nil {
+			return 1
+		}
+		states[i], resps[i] = st, resp
+	}
+	return 0
+}
+
+//export oquake_finish_go
+func oquake_finish_go(class C.int) C.int {
+	i := int(class)
+	key, _, ok, err := oquake.Finish(states[i], resps[i])
+	if err != nil || !ok {
+		return 1
+	}
+	sink ^= key[0]
+	return 0
+}
+
+func main() {}
