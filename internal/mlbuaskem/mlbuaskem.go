@@ -71,9 +71,10 @@ func NewKey(seed, coins []byte) (*KeyPair, error) {
 }
 
 // DecapsulationKey returns the expanded decapsulation key. Expanding a
-// seed is relatively expensive and, in Go 1.27.5, its timing varies with
-// the seed, so callers that decapsulate repeatedly should reuse this key
-// instead of calling Decaps with the seed each time.
+// seed is relatively expensive and, in Go 1.27.5, its timing follows the
+// public matrix seed rho (sampleNTT's rejection loop), so callers that
+// decapsulate repeatedly should reuse this key instead of calling Decaps
+// with the seed each time.
 func (kp *KeyPair) DecapsulationKey() *mlkem.DecapsulationKey1024 {
 	if kp.dk == nil && len(kp.SK) == SeedSize {
 		dk, err := mlkem.NewDecapsulationKey1024(kp.SK)
@@ -151,7 +152,8 @@ func Encaps(upk []byte) (k, ct []byte, err error) {
 // Decaps runs ML-KEM decapsulation. sk is the 64-byte seed from KeyPair.
 // It expands the seed on every call; callers that reuse a KeyPair should
 // use DecapsulationKey or Decapsulate instead. In Go 1.27.5, expansion
-// timing varies with the seed, so the cached form also avoids that signal.
+// timing follows the public matrix seed rho, so the cached form avoids
+// repeating that work inside a measured Finish.
 func Decaps(ct, sk []byte) ([]byte, error) {
 	if len(ct) != CiphertextSize || len(sk) != SeedSize {
 		return nil, ErrSize

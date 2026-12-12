@@ -17,8 +17,9 @@ over `oquake.Finish`, `mlbuaskem.Decaps`, and
 | `ct` | same keypair, different ciphertexts | attacker-controlled input |
 | `decaps` | two keypairs, ML-KEM decaps only | isolate the stdlib |
 | `decapsct` | one keypair, two ciphertexts, decaps only | isolate the ciphertext |
-| `expand` | two seeds, key expansion only | isolate key expansion |
+| `expand` | two different `d` seeds, key expansion only | isolate key expansion |
 | `expandct` | one seed, expanded twice | expansion control |
+| `expandz` | same `d`, different `z` | isolate the secret implicit-rejection key |
 
 Usage:
 
@@ -44,11 +45,20 @@ samples (t=2.00), then t=10.08 at 0.49 M. The controls isolated it:
 | different ciphertext (decaps) | 3.00 | clean |
 | different keypairs (`Finish`) | 7.65 | elevated |
 | key expansion, same seed | 1.57 | clean |
-| key expansion, different seeds | 10.83 | flagged |
+| key expansion, different `d` | 10.83 | flagged |
+| key expansion, same `d` / different `z` | 1.53 | clean |
 
 The signal follows the keypair, not the password or the ciphertext. The
 cause is `mlkem.NewDecapsulationKey1024(seed)`: in Go 1.27.5 its timing
 varies with the seed. `mlbuaskem.Decaps` called it on every `Finish`.
+
+The seed is `d || z`. Different `d` flags; same `d` / different `z` is
+clean. `d` determines rho and sigma. Source inspection shows the only
+variable-time operation is `sampleNTT`'s FIPS 203 rejection loop on rho;
+`samplePolyCBD` (the secret s/e sampling from sigma) is fixed-work, and the
+NTT/multiplication path has no data-dependent branches. rho is published in
+the encapsulation key, so this is **public-data-dependent**, not a leak of
+the secret s/e/z path.
 
 The fix caches the expanded key in `mlbuaskem.KeyPair` and the OQUAKE
 state; `Finish` calls `Decapsulate` on the cached key. After the fix:
@@ -58,11 +68,11 @@ same (two keypairs)       7.14 M   max t 1.82   clean
 ct (same key, two cts)    7.96 M   max t 0.72   clean
 ```
 
-`expand` and `decaps` still flag because they deliberately expand a seed
-on every call. That is a Go 1.27.5 standard-library timing observation for
-the audit and upstream, not a `Finish` leak and not something this
-repository can fix without reimplementing ML-KEM. The stateless
-`mlbuaskem.Decaps` API has the same caveat; reuse a `KeyPair`.
+`expand` and `decaps` still flag because they deliberately expand a seed on
+every call and hit the public-rho rejection loop. That is a Go 1.27.5
+standard-library timing observation for the audit and upstream, not a
+secret-dependent leak in fsend. The stateless `mlbuaskem.Decaps` API has
+the same caveat; reuse a `KeyPair`.
 
 dudect is the arm64-patched copy described in
 [`../../../kemeleon/testdata/dudect/README.md`](../../../kemeleon/testdata/dudect/README.md).

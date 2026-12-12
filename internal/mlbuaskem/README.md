@@ -87,9 +87,13 @@ MLBUASKEM_DIFFERENTIAL=/path/to/corpus.txt \
 - The timing evidence for the Kemeleon part is in
   `../kemeleon/GATE1.md`; this package adds no secret-dependent branching of
   its own.
-- Gate 6 found that `mlkem.NewDecapsulationKey1024(seed)` in Go 1.27.5 has a
-  small seed-dependent timing signal. `KeyPair` caches the expanded key so
-  OQUAKE's `Finish` does not expand per call; key generation and the
-  stateless `Decaps` still do. This is a standard-library observation for
-  the audit and upstream.
+- Gate 6 found that `mlkem.NewDecapsulationKey1024(seed)` in Go 1.27.5 has
+  a seed-dependent timing signal. It follows the public matrix seed rho:
+  `sampleNTT`'s FIPS 203 rejection loop branches on rho, while the secret
+  s/e sampling (`samplePolyCBD`) and the NTT path are fixed-work. Same `d`
+  / different `z` is clean; different `d` flags. `KeyPair` caches the
+  expanded key so OQUAKE's `Finish` does not expand per call; key generation
+  and the stateless `Decaps` still do. This is a public-data-dependent
+  standard-library observation for the audit and upstream, not a secret-key
+  leak.
 - A public audit is still required before any v5 release.

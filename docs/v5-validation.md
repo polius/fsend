@@ -2,8 +2,9 @@
 
 **Status: implementation complete through Gate 5; Gate 6 evidence collected.
 The `Finish` timing anomaly was traced to per-call ML-KEM key expansion and
-fixed by caching the expanded key. One Go 1.27.5 key-expansion timing
-observation remains an audit/upstream item. The public audit has not been
+fixed by caching the expanded key. The remaining key-expansion signal was
+traced to FIPS 203 SampleNTT rejection sampling on the public matrix seed
+rho; it is not a secret-dependent leak. The public audit has not been
 performed. No v5 merge or release.**
 
 The normal build is the Release 1 v3 flow. v5 lives behind the `v5` build
@@ -98,8 +99,9 @@ Details: [`internal/quicconn/V5.md`](../internal/quicconn/V5.md).
 | OQUAKE `Finish` | leaky control | 0.02 M | 809.35 | detected |
 | OQUAKE `Finish` | placebo | 1.22 M | 3.24 | no evidence |
 | OQUAKE `Finish` | two keypairs, before fix | 0.49 M | 10.08 | **flagged** |
-| key expansion | different seeds | 0.13 M | 10.83 | **flagged** |
+| key expansion | different d (different rho/sigma) | 0.13 M | 10.83 | **flagged** |
 | key expansion | same seed | 1.95 M | 1.57 | clean |
+| key expansion | same d, different z | 1.36 M | 1.53 | clean |
 | OQUAKE `Finish` | two keypairs, after caching | 7.14 M | 1.82 | clean |
 | OQUAKE `Finish` | same key, different ciphertexts, after caching | 7.96 M | 0.72 | clean |
 
@@ -153,12 +155,13 @@ with a fixed heap/GC setup before release.
 
 - **Public audit.** This is the blocking gate. No v5 merge or release before
   an independent audit of the composition and implementation.
-- **Go 1.27.5 ML-KEM key-expansion timing.** `mlkem.NewDecapsulationKey1024`
-  shows a small seed-dependent timing signal (flagged at t≈10 in dudect).
-  `Finish` no longer performs key expansion, but key generation in
-  `mlbuaskem.KeyPair`/OQUAKE `Respond`, and the stateless `mlbuaskem.Decaps`
-  API, still expand a seed. This is a standard-library observation for the
-  audit and upstream; it is not introduced by this repository.
+- **Go 1.27.5 key-generation timing (upstream note, not a secret leak).**
+  Key generation's `sampleNTT` rejection loop branches on the public matrix
+  seed rho. Same-`d`/different-`z` dudect is clean; different `d` flags. The
+  secret s/e/z path is fixed-work on the tested architecture. `Finish` no
+  longer expands a key; OQUAKE `Respond` and the stateless
+  `mlbuaskem.Decaps` still do. This is a standard-library observation for
+  the audit and upstream, not a secret-dependent leak in fsend.
 - **Release build.** The release workflow does not yet enable `-tags v5`.
   That change happens after the audit, together with the user-facing docs.
 - **Draft status.** `draft-vos-cfrg-pqpake-04` is an individual draft and

@@ -71,3 +71,4 @@ if want decaps; then run decaps clean "-DPAIR=1 -DDECAPS"; fi
 if want decapsct; then run decapsct clean "-DPAIR=3 -DDECAPS"; fi
 if want expand; then run expand clean "-DPAIR=1 -DEXPAND"; fi
 if want expandct; then run expandct clean "-DPAIR=3 -DEXPAND"; fi
+if want expandz; then run expandz clean "-DPAIR=4 -DEXPAND"; fi
