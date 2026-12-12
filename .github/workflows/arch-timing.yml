@@ -40,6 +40,11 @@ jobs:
       - run: DOCKER_DEFAULT_PLATFORM=linux/386 ./internal/oquake/testdata/dudect/run.sh 120 same
       - run: DOCKER_DEFAULT_PLATFORM=linux/386 ./internal/oquake/testdata/dudect/run.sh 120 ct
       - run: DOCKER_DEFAULT_PLATFORM=linux/386 ./internal/oquake/testdata/dudect/run.sh 60 leaky
+      # Diagnostic: 32-bit Valgrind + the Go runtime can exhaust the 32-bit
+      # address space even natively. The dudect runs above are the gate;
+      # this step records whether ctgrind is usable on this runner.
+      - continue-on-error: true
+        run: DOCKER_DEFAULT_PLATFORM=linux/386 ./internal/kemeleon/testdata/ctgrind/run.sh
 
   armv6:
     if: github.event_name == 'workflow_dispatch' && inputs.arch == 'armv6'
