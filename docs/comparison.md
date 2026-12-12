@@ -5,7 +5,7 @@ they work, what a server learns, and how fast they are
 ([Speed](#speed)).
 
 > Checked against source code on 24 October 2026; fsend's v5 comparison
-> updated on 12 December 2026: fsend (wire protocol v5), croc v11.5.5
+> updated on 12 December 2026: fsend (v5 auth, wire protocol 4), croc v11.5.5
 > (PQ behaviour re-checked against v11.7.2),
 > magic-wormhole 0.24.0, sendme v0.37.1, LocalSend v1.18.2. Out of date?
 > [Open an issue](https://github.com/polius/fsend/issues).

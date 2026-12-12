@@ -45,8 +45,9 @@ the relay and the update check; only local discovery remains.
 
 ## Do both sides need fsend?
 
-Yes, 1.18 or later on both ([compatibility](compatibility.md)). A
-receiver without fsend can install it and receive in one line:
+Yes, and both sides need the same release: v5 is a hard cut and does not
+pair with a 1.x peer ([compatibility](compatibility.md)). A receiver
+without fsend can install it and receive in one line:
 
 ```bash
 curl -fsSL https://getfsend.alzina.dev | sh -s -- abc-defg-jkm
