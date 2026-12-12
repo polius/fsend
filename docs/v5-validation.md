@@ -162,6 +162,14 @@ with a fixed heap/GC setup before release.
   longer expands a key; OQUAKE `Respond` and the stateless
   `mlbuaskem.Decaps` still do. This is a standard-library observation for
   the audit and upstream, not a secret-dependent leak in fsend.
+
+  **Release impact:** this is not a blocker for fsend's secret properties
+  on its own: rho is published in the encapsulation key and msg2, and the
+  secret s/e/z path is fixed-work in the source and in the same-d/
+  different-z control. The public audit must explicitly accept the
+  public-rho reasoning and test the other release architectures; if it
+  finds a secret-dependent effect there, this becomes a blocker. The public
+  audit remains the release gate regardless.
 - **Release build.** The release workflow does not yet enable `-tags v5`.
   That change happens after the audit, together with the user-facing docs.
 - **Draft status.** `draft-vos-cfrg-pqpake-04` is an individual draft and
