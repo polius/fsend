@@ -156,9 +156,11 @@ was verified with the non-race unit suite and the full v5 e2e suite.
 
 ### Self-verification beyond the vectors
 
-- **Cross-build matrix:** every release target compiles: linux amd64/arm64/
-  386/armv6/armv7/riscv64, darwin amd64/arm64, windows amd64/386, freebsd
-  amd64, openbsd amd64.
+- **Cross-build matrix:** Release 1 compiles for every release target
+  (linux amd64/arm64/386/armv6/armv7/riscv64, darwin amd64/arm64, windows
+  amd64/386, freebsd amd64, openbsd amd64). v5 compiles for amd64/arm64;
+  the build guard deliberately rejects 386/armv6/armv7/riscv64 with `-tags
+  v5`, so an unsupported v5 binary cannot be produced by accident.
 - **amd64:** v5 packages and v5 e2e pass (linux/amd64 container); race is
   unavailable as above.
 - **Static analysis:** `staticcheck -tags v5` is clean for the v5 packages;
@@ -184,24 +186,27 @@ scope is therefore:
 
 | Target | v5 | Fallback |
 |---|---|---|
-| linux/darwin amd64 | yes | — |
-| linux/darwin arm64 | yes | — |
+| amd64, arm64 (all release OSes) | yes | — |
 | 386, armv6/v7, riscv64 | no | Release 1 (v3 auth) |
 
-This is a product/release decision: a 64-bit v5 peer rejects a 32-bit v3
-peer by design, so a mixed matrix means those groups cannot pair across the
-auth version. If the project wants v5 on 32-bit/arm/riscv64, it needs hardware
-timing evidence or the audit; until then those targets should build Release 1.
-The build tag currently still compiles v5 on all targets; a build guard can
-enforce this matrix before any release.
+The dynamic evidence is Linux amd64 (functional/e2e) and arm64 (dudect,
+ctgrind, race, e2e); the other amd64/arm64 OSes are source/assembly and
+cross-build verified. This is a product/release decision: a 64-bit v5 peer
+rejects a 32-bit v3 peer by design, so a mixed matrix means those groups
+cannot pair across the auth version. If the project wants v5 on
+32-bit/arm/riscv64, it needs hardware timing evidence or the audit; until
+then those targets build Release 1. The v5 build guard enforces this matrix:
+`//go:build v5 && (amd64 || arm64)` on the integration and wire-version
+files.
 
 ## Outstanding
 
 - **Public audit.** This is the blocking gate. No v5 merge or release before
   an independent audit of the composition and implementation.
 - **v5 architecture scope.** amd64/arm64 are the supported v5 targets;
-  386/armv6/armv7/riscv64 stay Release 1. This is a release-matrix decision,
-  not a code unknown; the build guard is not yet applied.
+  386/armv6/armv7/riscv64 stay Release 1 and deliberately fail `-tags v5`.
+  This is a release-matrix decision, not a code unknown; the build guard is
+  applied. Mixed v5/v3 peers cannot pair across the auth version.
 - **Go 1.27.5 key-generation timing (upstream note, not a secret leak).**
   Key generation's `sampleNTT` rejection loop branches on the public matrix
   seed rho. Same-`d`/different-`z` dudect is clean; different `d` flags. The
