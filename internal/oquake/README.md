@@ -85,6 +85,9 @@ OQUAKE_DIFFERENTIAL=/path/to/corpus.txt \
   failure.
 - The Kemeleon and ML-BUA-sKEM layers are the ones measured in Gate 1 and
   Gate 2. HKDF-SHA-256 and ML-KEM are the standard library implementations.
+- `Finish` uses the decapsulation key expanded once in `Init`/`Respond`; it
+  does not call `mlkem.NewDecapsulationKey1024` per finish. Two-keypair
+  dudect is clean at 7.14 M samples, max t 1.82.
 
 ## Limitations
 
@@ -93,5 +96,9 @@ OQUAKE_DIFFERENTIAL=/path/to/corpus.txt \
 - The random differential is against the Python PoC. The Zig implementation
   is validated by its own suite and the shared E.2 vector, not by a direct
   random OQUAKE differential.
+- Gate 6 found a small seed-dependent timing signal in Go 1.27.5's
+  `mlkem.NewDecapsulationKey1024`. Caching removes it from `Finish`, but key
+  generation in `Respond` and the stateless `mlbuaskem.Decaps` API still
+  expand a seed. This is an audit/upstream item.
 - The proof caveats in the plan apply: the draft's UC proof is classical-ROM.
 - A public audit is still required before any v5 release.

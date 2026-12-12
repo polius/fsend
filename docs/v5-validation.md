@@ -1,8 +1,10 @@
 # v5 validation report (Gates 1–6)
 
-**Status: implementation complete through Gate 5; Gate 6 evidence collected,
-with one timing item left inconclusive for the audit. The public audit has
-not been performed. No v5 merge or release.**
+**Status: implementation complete through Gate 5; Gate 6 evidence collected.
+The `Finish` timing anomaly was traced to per-call ML-KEM key expansion and
+fixed by caching the expanded key. One Go 1.27.5 key-expansion timing
+observation remains an audit/upstream item. The public audit has not been
+performed. No v5 merge or release.**
 
 The normal build is the Release 1 v3 flow. v5 lives behind the `v5` build
 tag (`go build -tags v5`). Enabling it in release builds is a deliberate
@@ -95,8 +97,11 @@ Details: [`internal/quicconn/V5.md`](../internal/quicconn/V5.md).
 | `DecodeEk` | two encodings | 0.81 M | 1.88 | no evidence |
 | OQUAKE `Finish` | leaky control | 0.02 M | 809.35 | detected |
 | OQUAKE `Finish` | placebo | 1.22 M | 3.24 | no evidence |
-| OQUAKE `Finish` | two successful states (run A) | 1.14 M | 2.00 | no evidence |
-| OQUAKE `Finish` | two successful states (run B) | 0.49 M | 10.08 | **borderline / LEAKAGE_FOUND** |
+| OQUAKE `Finish` | two keypairs, before fix | 0.49 M | 10.08 | **flagged** |
+| key expansion | different seeds | 0.13 M | 10.83 | **flagged** |
+| key expansion | same seed | 1.95 M | 1.57 | clean |
+| OQUAKE `Finish` | two keypairs, after caching | 7.14 M | 1.82 | clean |
+| OQUAKE `Finish` | same key, different ciphertexts, after caching | 7.96 M | 0.72 | clean |
 
 dudect reports leakage at `|t| > 10`. The OQUAKE `Finish` run uses two
 independent successful states so the work is the same; the success/failure
@@ -148,9 +153,12 @@ with a fixed heap/GC setup before release.
 
 - **Public audit.** This is the blocking gate. No v5 merge or release before
   an independent audit of the composition and implementation.
-- **Finish timing reproducibility.** The dudect Finish result is inconsistent
-  across two 120 s runs (clean 1.14 M/t=2.00; borderline 0.49 M/t=10.08).
-  Treat it as an audit item, not a confirmed leak and not a pass.
+- **Go 1.27.5 ML-KEM key-expansion timing.** `mlkem.NewDecapsulationKey1024`
+  shows a small seed-dependent timing signal (flagged at t≈10 in dudect).
+  `Finish` no longer performs key expansion, but key generation in
+  `mlbuaskem.KeyPair`/OQUAKE `Respond`, and the stateless `mlbuaskem.Decaps`
+  API, still expand a seed. This is a standard-library observation for the
+  audit and upstream; it is not introduced by this repository.
 - **Release build.** The release workflow does not yet enable `-tags v5`.
   That change happens after the audit, together with the user-facing docs.
 - **Draft status.** `draft-vos-cfrg-pqpake-04` is an individual draft and

@@ -290,6 +290,37 @@ func TestRoundTrip(t *testing.T) {
 	}
 }
 
+func TestCachedDecapsulationKey(t *testing.T) {
+	kp, err := GenerateKey(crand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	if kp.DecapsulationKey() == nil {
+		t.Fatal("generated KeyPair has no expanded key")
+	}
+	k, ct, err := Encaps(kp.Upk)
+	if err != nil {
+		t.Fatalf("Encaps: %v", err)
+	}
+	got, err := kp.Decapsulate(ct)
+	if err != nil {
+		t.Fatalf("Decapsulate: %v", err)
+	}
+	if !bytes.Equal(got, k) {
+		t.Fatal("cached-key Decapsulate disagrees with Encaps")
+	}
+
+	// A literal KeyPair with only SK/Upk must expand lazily.
+	lit := &KeyPair{SK: kp.SK, Upk: kp.Upk}
+	if lit.DecapsulationKey() == nil {
+		t.Fatal("literal KeyPair did not expand its seed")
+	}
+	got, err = lit.Decapsulate(ct)
+	if err != nil || !bytes.Equal(got, k) {
+		t.Fatalf("lazy Decapsulate: %v", err)
+	}
+}
+
 func TestSizeErrors(t *testing.T) {
 	if _, err := NewKey(make([]byte, SeedSize-1), make([]byte, CoinsSize)); err != ErrSize {
 		t.Fatalf("short seed: %v", err)

@@ -12,6 +12,10 @@
 #define NUM_MEASUREMENTS 20000
 #endif
 
+#ifndef PAIR
+#define PAIR 0
+#endif
+
 #ifdef LEAKY_CONTROL
 uint8_t do_one_computation(uint8_t *data) {
   volatile uint8_t sink = 0;
@@ -19,14 +23,22 @@ uint8_t do_one_computation(uint8_t *data) {
   for (int i = 0; i < n; i++) sink ^= (uint8_t)i;
   return sink;
 }
+#elif defined(EXPAND)
+uint8_t do_one_computation(uint8_t *data) {
+  return (uint8_t)oquake_expand_go(PAIR, *data & 1);
+}
+#elif defined(DECAPS)
+uint8_t do_one_computation(uint8_t *data) {
+  return (uint8_t)oquake_decaps_go(PAIR, *data & 1);
+}
 #elif defined(PLACEBO)
 uint8_t do_one_computation(uint8_t *data) {
   (void)data;
-  return (uint8_t)oquake_finish_go(0);
+  return (uint8_t)oquake_finish_go(PAIR, 0);
 }
 #else
 uint8_t do_one_computation(uint8_t *data) {
-  return (uint8_t)oquake_finish_go(*data & 1);
+  return (uint8_t)oquake_finish_go(PAIR, *data & 1);
 }
 #endif
 
@@ -43,9 +55,15 @@ int main(void) {
     fprintf(stderr, "oquake_setup failed\n");
     return 2;
   }
-  /* Warm both Finish paths and the Go heap/GC outside the measurements. */
+  /* Warm both paths and the Go heap/GC outside the measurements. */
   for (int i = 0; i < 2000; i++) {
-    (void)oquake_finish_go(i & 1);
+#if defined(DECAPS)
+    (void)oquake_decaps_go(PAIR, i & 1);
+#elif defined(EXPAND)
+    (void)oquake_expand_go(PAIR, i & 1);
+#else
+    (void)oquake_finish_go(PAIR, i & 1);
+#endif
   }
   dudect_config_t config = {.chunk_size = 1,
                             .number_measurements = NUM_MEASUREMENTS};
@@ -68,6 +86,7 @@ int main(void) {
     }
 #endif
   }
+  report(&ctx);
   dudect_free(&ctx);
   printf("final state: %s after %d batches%s\n",
          state == DUDECT_LEAKAGE_FOUND ? "LEAKAGE_FOUND"

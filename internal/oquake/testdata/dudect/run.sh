@@ -7,6 +7,7 @@
 set -eu
 cd "$(dirname "$0")"
 secs=${1:-180}
+only=${2:-}
 tag=oquake-dudect
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/oquake-dudect-src.XXXXXX")
 had_base=no
@@ -59,6 +60,14 @@ run() {
   fi
 }
 
-run leaky leak "-DLEAKY_CONTROL"
-run placebo clean "-DPLACEBO"
-run finish clean ""
+want() { [ -z "$only" ] || [ "$only" = "$1" ]; }
+if want leaky;  then run leaky  leak  "-DLEAKY_CONTROL"; fi
+if want placebo; then run placebo clean "-DPLACEBO -DPAIR=0"; fi
+if want layout; then run layout clean "-DPAIR=0"; fi
+if want same;   then run same   clean "-DPAIR=1"; fi
+if want diff;   then run diff   clean "-DPAIR=2"; fi
+if want ct;     then run ct     clean "-DPAIR=3"; fi
+if want decaps; then run decaps clean "-DPAIR=1 -DDECAPS"; fi
+if want decapsct; then run decapsct clean "-DPAIR=3 -DDECAPS"; fi
+if want expand; then run expand clean "-DPAIR=1 -DEXPAND"; fi
+if want expandct; then run expandct clean "-DPAIR=3 -DEXPAND"; fi

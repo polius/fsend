@@ -50,6 +50,7 @@ var ErrSize = errors.New("mlbuaskem: wrong input size")
 type KeyPair struct {
 	SK  []byte
 	Upk []byte
+	dk  *mlkem.DecapsulationKey1024
 }
 
 // NewKey derives a key pair from an ML-KEM seed and Kemeleon coins.
@@ -66,7 +67,34 @@ func NewKey(seed, coins []byte) (*KeyPair, error) {
 	if err := kemeleon.EncodeEk(upk, dk.EncapsulationKey().Bytes(), coins); err != nil {
 		return nil, err
 	}
-	return &KeyPair{SK: dk.Bytes(), Upk: upk}, nil
+	return &KeyPair{SK: dk.Bytes(), Upk: upk, dk: dk}, nil
+}
+
+// DecapsulationKey returns the expanded decapsulation key. Expanding a
+// seed is relatively expensive and, in Go 1.27.5, its timing varies with
+// the seed, so callers that decapsulate repeatedly should reuse this key
+// instead of calling Decaps with the seed each time.
+func (kp *KeyPair) DecapsulationKey() *mlkem.DecapsulationKey1024 {
+	if kp.dk == nil && len(kp.SK) == SeedSize {
+		dk, err := mlkem.NewDecapsulationKey1024(kp.SK)
+		if err == nil {
+			kp.dk = dk
+		}
+	}
+	return kp.dk
+}
+
+// Decapsulate uses the cached expanded key. It is equivalent to Decaps
+// with kp.SK but avoids re-expanding the seed.
+func (kp *KeyPair) Decapsulate(ct []byte) ([]byte, error) {
+	dk := kp.DecapsulationKey()
+	if dk == nil {
+		return nil, ErrSize
+	}
+	if len(ct) != CiphertextSize {
+		return nil, ErrSize
+	}
+	return dk.Decapsulate(ct)
 }
 
 // GenerateKey draws a seed and Kemeleon coins from r and derives a key
@@ -121,6 +149,9 @@ func Encaps(upk []byte) (k, ct []byte, err error) {
 }
 
 // Decaps runs ML-KEM decapsulation. sk is the 64-byte seed from KeyPair.
+// It expands the seed on every call; callers that reuse a KeyPair should
+// use DecapsulationKey or Decapsulate instead. In Go 1.27.5, expansion
+// timing varies with the seed, so the cached form also avoids that signal.
 func Decaps(ct, sk []byte) ([]byte, error) {
 	if len(ct) != CiphertextSize || len(sk) != SeedSize {
 		return nil, ErrSize

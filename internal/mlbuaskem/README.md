@@ -29,11 +29,15 @@ func Split(upk []byte) (ut, rho []byte, err error)   // aliases upk
 func Combine(ut, rho []byte) ([]byte, error)
 func Encaps(upk []byte) (k, ct []byte, err error)
 func Decaps(ct, sk []byte) ([]byte, error)
+func (kp *KeyPair) DecapsulationKey() *mlkem.DecapsulationKey1024
+func (kp *KeyPair) Decapsulate(ct []byte) ([]byte, error)
 ```
 
 - `SeedSize` = 64, `CoinsSize` = 144, `PublicKeySize` = 1596,
   `SplitSize` = 1564, `RhoSize` = 32, `CiphertextSize` = 1568.
-- `Decaps` takes the 64-byte seed from `KeyPair.SK`.
+- `Decaps` takes the 64-byte seed from `KeyPair.SK`. It expands the seed on
+  every call; reuse `DecapsulationKey`/`Decapsulate` when decapsulating more
+  than once.
 - Production callers use `GenerateKey`; `NewKey` exists for deterministic
   vectors and tests.
 - `Encaps` is total for every 1596-byte input: `DecodeEk` reduces coefficients
@@ -83,4 +87,9 @@ MLBUASKEM_DIFFERENTIAL=/path/to/corpus.txt \
 - The timing evidence for the Kemeleon part is in
   `../kemeleon/GATE1.md`; this package adds no secret-dependent branching of
   its own.
+- Gate 6 found that `mlkem.NewDecapsulationKey1024(seed)` in Go 1.27.5 has a
+  small seed-dependent timing signal. `KeyPair` caches the expanded key so
+  OQUAKE's `Finish` does not expand per call; key generation and the
+  stateless `Decaps` still do. This is a standard-library observation for
+  the audit and upstream.
 - A public audit is still required before any v5 release.

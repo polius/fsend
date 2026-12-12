@@ -14,6 +14,7 @@
 package oquake
 
 import (
+	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/subtle"
 	"errors"
@@ -45,6 +46,7 @@ var ErrSize = errors.New("oquake: wrong message size")
 type State struct {
 	eprs          []byte
 	sk            []byte
+	dk            *mlkem.DecapsulationKey1024
 	pk            []byte
 	rho           []byte
 	s             []byte
@@ -58,6 +60,7 @@ func (s *State) Destroy() {
 	clear(s.eprs)
 	clear(s.sk)
 	clear(s.s)
+	s.dk = nil
 }
 
 // Init generates a key pair and the initiator message. dst is the
@@ -83,6 +86,10 @@ func initWith(dst, prs, publicContext, secretContext, r []byte, kp *mlbuaskem.Ke
 		return nil, nil, ErrSize
 	}
 	eprs := effectivePRS(dst, prs, publicContext, secretContext)
+	dk := kp.DecapsulationKey()
+	if dk == nil {
+		return nil, nil, ErrSize
+	}
 	ut, rho, err := mlbuaskem.Split(kp.Upk)
 	if err != nil {
 		return nil, nil, err
@@ -96,6 +103,7 @@ func initWith(dst, prs, publicContext, secretContext, r []byte, kp *mlbuaskem.Ke
 	st := &State{
 		eprs:          clone(eprs),
 		sk:            clone(kp.SK),
+		dk:            dk,
 		pk:            clone(kp.Upk),
 		rho:           clone(rho),
 		s:             clone(s),
@@ -160,7 +168,7 @@ func Finish(st *State, respMsg []byte) (key, th []byte, ok bool, err error) {
 	ct := respMsg[:mlbuaskem.CiphertextSize]
 	h := respMsg[mlbuaskem.CiphertextSize:]
 	th = pqkdf.TH(st.dst, "OQUAKE", st.publicContext, st.s, st.t, st.rho, ct, h)
-	k, derr := mlbuaskem.Decaps(ct, st.sk)
+	k, derr := st.dk.Decapsulate(ct)
 	if derr != nil {
 		key, err = randomKey()
 		return key, th, false, err
