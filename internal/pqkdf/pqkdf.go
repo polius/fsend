@@ -32,11 +32,6 @@ func Expand(prk, info []byte, n int) []byte {
 	return out
 }
 
-// ExtractExpand is Extract followed by Expand.
-func ExtractExpand(salt, ikm, info []byte, n int) []byte {
-	return Expand(Extract(salt, ikm), info, n)
-}
-
 // LV encodes b with a two-byte big-endian length prefix.
 func LV(b []byte) []byte {
 	if len(b) > 0xffff {
