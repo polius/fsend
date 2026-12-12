@@ -1,17 +1,11 @@
 name: arch timing
 
-# Native timing evidence for architectures outside the host's arm64
-# environment. QEMU timing is not valid: these jobs run the actual
-# instruction set natively (x86-32 on an x86_64 runner; boards on
-# self-hosted ARMv6/ARMv7/RISC-V runners).
+# Native 32-bit x86 timing on an x86_64 runner. QEMU timing is not valid.
+# Native armv6/armv7/riscv64 timing needs real boards: run the
+# testdata/dudect/run-host.sh harnesses there. Those are manual/release
+# evidence, not hosted CI jobs, so they are not listed here.
 on:
   workflow_dispatch:
-    inputs:
-      arch:
-        description: self-hosted architecture to run
-        type: choice
-        options: [none, armv6, armv7, riscv64]
-        default: none
   pull_request:
     paths:
       - 'internal/kemeleon/**'
@@ -40,41 +34,3 @@ jobs:
       - run: DOCKER_DEFAULT_PLATFORM=linux/386 ./internal/oquake/testdata/dudect/run.sh 120 same
       - run: DOCKER_DEFAULT_PLATFORM=linux/386 ./internal/oquake/testdata/dudect/run.sh 120 ct
       - run: DOCKER_DEFAULT_PLATFORM=linux/386 ./internal/oquake/testdata/dudect/run.sh 60 leaky
-      # Diagnostic: 32-bit Valgrind + the Go runtime can exhaust the 32-bit
-      # address space even natively. The dudect runs above are the gate;
-      # this step records whether ctgrind is usable on this runner.
-      - continue-on-error: true
-        run: DOCKER_DEFAULT_PLATFORM=linux/386 ./internal/kemeleon/testdata/ctgrind/run.sh
-
-  armv6:
-    if: github.event_name == 'workflow_dispatch' && inputs.arch == 'armv6'
-    runs-on: [self-hosted, linux, armv6]
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - run: GOARM=6 ./internal/kemeleon/testdata/dudect/run-host.sh 120
-      - run: GOARM=6 ./internal/oquake/testdata/dudect/run-host.sh 120
-
-  armv7:
-    if: github.event_name == 'workflow_dispatch' && inputs.arch == 'armv7'
-    runs-on: [self-hosted, linux, armv7]
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - run: ./internal/kemeleon/testdata/dudect/run-host.sh 120
-      - run: ./internal/oquake/testdata/dudect/run-host.sh 120
-
-  riscv64:
-    if: github.event_name == 'workflow_dispatch' && inputs.arch == 'riscv64'
-    runs-on: [self-hosted, linux, riscv64]
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - run: ./internal/kemeleon/testdata/dudect/run-host.sh 120
-      - run: ./internal/oquake/testdata/dudect/run-host.sh 120
