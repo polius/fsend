@@ -24,10 +24,9 @@ Yes, end to end. Only the two devices can read the files.
   middle, even the server, fails before any data moves.
 - The server and relay only ever carry encrypted data.
 
-Whoever has the code can receive, once. Add `--password` for a second
-factor: the generated default is 256 bits and makes authentication
-post-quantum; the code alone uses classical CPace. Details:
-[Security](security.md).
+Whoever has the code can receive, once. The code alone is post-quantum
+authenticated by CPaceOQUAKE; add `--password` for a second factor (the
+generated default is 256 bits). Details: [Security](security.md).
 
 ## What does the server see?
 
@@ -64,8 +63,8 @@ The sender prints both lines, with the real code.
 - While the sender runs, for up to an hour per wait (then `E007`).
 - For one receiver. After that, others get `E003`.
 - Guessing is impractical: about 45 bits, and each guess costs a slow,
-  memory-hard computation. The code alone is classical authentication;
-  add the generated `--password` for a post-quantum factor. Details:
+  memory-hard computation. The code alone is post-quantum authenticated by
+  CPaceOQUAKE; add the generated `--password` for a second factor. Details:
   [Security → Share codes](security.md#share-codes).
 
 ## What if the transfer is interrupted?

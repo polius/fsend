@@ -4,14 +4,15 @@
 
 - Files are encrypted end to end, with TLS 1.3 and a post-quantum key
   exchange.
-- The share code authenticates both sides through CPace bound to the
-  TLS session. A man in the middle, even the server, can't get in.
-- The optional `--password` is a high-entropy PSK and makes the
-  authentication post-quantum too. Without it, CPace is classical.
+- The share code authenticates both sides through CPaceOQUAKE, a hybrid
+  post-quantum PAKE, bound to the TLS session. A man in the middle, even
+  the server, can't get in.
+- The optional `--password` is a high-entropy PSK and an independent
+  second factor.
 - The server never sees the code, password, file names, sizes or
   contents.
 - The code is the first secret: whoever uses it first receives the
-  transfer. Add `--password` for a second, post-quantum factor.
+  transfer. Add `--password` for a second, independent factor.
 - Use `--local` for a transfer that never contacts the server, relay,
   or update checker.
 
@@ -22,12 +23,13 @@ the server. On the local network that's TLS over TCP (QUIC as a
 fallback). Across the internet it's QUIC.
 
 TLS alone authenticates nothing: the sender's certificate is
-self-signed and not checked. Authentication comes from **CPace**
-(draft-irtf-cfrg-cpace-21, CPACE-X25519-SHA512), a balanced PAKE. Both
-sides prove they know the code without sending it; the optional password
-adds a separate PSK check on top.
+self-signed and not checked. Authentication comes from **CPaceOQUAKE**
+(draft-vos-cfrg-pqpake-04): CPace (CPACE-X25519-SHA512) composed with
+OQUAKE over ML-BUA-sKEM-1024. Both sides prove they know the code without
+sending it; the optional password adds a separate PSK check on top. The
+composition is post-quantum if either CPace or OQUAKE holds.
 
-**Binding.** CPace uses the TLS exporter (RFC 5705) as its session id.
+**Binding.** CPaceOQUAKE uses the TLS exporter (RFC 5705) as its session id.
 Both sides then exchange confirmation tags over the exporter, the PAKE
 transcript and the direction. A man in the middle has a different TLS
 session with each side, so the tags can't match, and the handshake fails
@@ -42,8 +44,8 @@ nonce; both sides derive a key with Argon2id over the password and the
 session binding, then exchange role-separated HMAC tags. The password
 never crosses the wire. An attacker who knows the code can attack the
 password offline, so its entropy is the limit; the generated 256-bit
-default makes that infeasible. A quantum attacker who breaks the code
-PAKE is in the same position. The sender's bare `-p`/`--password`
+default makes that infeasible, and a quantum attacker gains nothing extra
+against it. The sender's bare `-p`/`--password`
 suggests a 32-byte password (43 base64url characters, 256 bits); press
 Enter to use it. Pass the same value on the receiver. The sender allows
 3 attempts per pairing and 3 pairings per send: at most 9 guesses. A
@@ -66,20 +68,23 @@ ML-KEM-1024 is chosen over 768 because the draft's conservative
 attacker-chosen-seed term leaves roughly 104-bit quantum security for
 1024 versus about 75 for 768.
 
-**Authentication without a password.** The 45-bit code runs CPace over
-X25519. It is safe against online guessing, but it is not post-quantum:
-an active quantum attacker who breaks X25519 could test code guesses
-offline. The transfer is still encrypted post-quantum, but the peer
-authentication is classical.
+**Authentication without a password.** The 45-bit code runs CPaceOQUAKE:
+CPace over X25519 composed with OQUAKE over ML-BUA-sKEM-1024. OQUAKE keeps
+the PAKE post-quantum even if X25519 falls, so an active quantum attacker
+cannot test code guesses offline against the OQUAKE component. The 45 bits
+still bound online guessing, as before.
 
 **Authentication with a password.** The generated password is 32 random
 bytes (256 bits). It is used as a symmetric PSK — Argon2id over the
-password and session binding, then HMAC tags — not as a PAKE. A quantum
-attacker can break the code CPace, but then has to guess the password;
-256 bits is infeasible (~128-bit quantum margin). The receiver refuses a
-sender that claims no password when it expects one. With a generated
-password supplied on both sides, the peer-to-peer transfer is
-post-quantum end to end.
+password and session binding, then HMAC tags — not as a PAKE. It is a
+second, independent factor: even an attacker who breaks the code PAKE has
+to guess the password, and 256 bits is infeasible (~128-bit quantum
+margin). The receiver refuses a sender that claims no password when it
+expects one.
+
+**Status.** v5 CPaceOQUAKE is new and has not been independently audited.
+The implementation, vectors, functional matrix, and residual-risk
+acceptance are in [v5-validation.md](v5-validation.md).
 
 **Not covered.** The HTTPS connection to the pairing server uses Go's
 defaults, and the server sees metadata. The TLS certificate is Ed25519,

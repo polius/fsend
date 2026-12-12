@@ -4,8 +4,9 @@ All five encrypt by default and need no account. They differ in where
 they work, what a server learns, and how fast they are
 ([Speed](#speed)).
 
-> Checked against source code on 24 October 2026: fsend (wire protocol
-> v3), croc v11.5.5 (PQ behaviour re-checked against v11.7.2),
+> Checked against source code on 24 October 2026; fsend's v5 comparison
+> updated on 12 December 2026: fsend (wire protocol v5), croc v11.5.5
+> (PQ behaviour re-checked against v11.7.2),
 > magic-wormhole 0.24.0, sendme v0.37.1, LocalSend v1.18.2. Out of date?
 > [Open an issue](https://github.com/polius/fsend/issues).
 
@@ -18,7 +19,7 @@ they work, what a server learns, and how fast they are
 | No part of the code reaches a server | ✓ | ✗ | ✗ | n/a¹ | n/a |
 | Default code strength | **~45 bits** | ~38 bits² | 16 bits | n/a¹ | n/a |
 | Post-quantum encryption | ✓ | ~⁸ | ✗ | ✗ | ✗ |
-| Post-quantum authentication | ✓ with generated `--password` | ~⁸ | ✗ | ✗ | ✗ |
+| Post-quantum authentication | ✓ | ~⁸ | ✗ | ✗ | ✗ |
 | Optional end-to-end password | ✓ | ✗ | ✗ | ✗ | PIN only⁶ |
 | Online-guess protection | ✓ | ✓ | ✗ | n/a¹ | n/a |
 | Resume only by the original receiver | ✓ | ✗ | n/a | ✗ | n/a |
@@ -53,8 +54,8 @@ Gatekeeper or SmartScreen.
 ⁸ croc's experimental `--pake pq` (or `auto` with a PQ-capable peer)
 uses a post-quantum PAKE with P-384/ML-KEM-1024; `auto` falls back to
 classical SPAKE2 for older peers. The data keys follow the PAKE. That
-path is experimental and unaudited. fsend has not shipped a post-quantum
-PAKE yet; its v5 work will require a public audit.
+path is experimental and unaudited. fsend's v5 CPaceOQUAKE is also
+unaudited, but it is the default for every release target.
 
 ## What sets fsend apart
 
@@ -69,8 +70,8 @@ PAKE yet; its v5 work will require a public audit.
   on the control and data connections and no classical fallback.
   croc's transport follows its PAKE, so its experimental `--pake pq` is
   post-quantum too, but `auto` falls back to SPAKE2 for older peers
-  (see ⁸). fsend's first-contact authentication is still classical
-  CPace (or post-quantum with a generated `--password`) until v5.
+  (see ⁸). fsend's first-contact authentication is CPaceOQUAKE, a hybrid
+  post-quantum PAKE; `--password` is a second, independent factor.
 - **Direct whatever the size, on port 443.** croc relays everything
   under 128 MiB, uses TCP 9009–9017, and needs Tailscale for larger
   files. LocalSend works only on the local network.

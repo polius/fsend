@@ -1,17 +1,19 @@
 # v5 validation report (Gates 1–6)
 
-**Status: implementation complete through Gate 5; Gate 6 evidence, the
+**Status: implementation complete through Gate 5. Gate 6 evidence, the
 independent adversarial review, and the functional architecture matrix are
 complete. The `Finish` timing anomaly was traced to per-call ML-KEM key
 expansion and fixed by caching the expanded key. The remaining key-expansion
 signal is FIPS 203 SampleNTT rejection sampling on the public matrix seed
-rho; it is not a secret-dependent leak. Native microarchitectural timing for
-386/armv6/armv7/riscv64 is the remaining evidence item; QEMU cannot measure
-it. The public audit has not been performed. No v5 merge or release.**
+rho; it is not a secret-dependent leak. v5 is enabled in release builds for
+every release target. Native microarchitectural timing evidence exists on
+amd64/arm64; 386/armv6/armv7/riscv64 are functionally tested and
+source/assembly reviewed, but not natively timed. The public audit has not
+been performed; shipping is a documented maintainer risk acceptance.**
 
-The normal build is the Release 1 v3 flow. v5 lives behind the `v5` build
-tag (`go build -tags v5`). Enabling it in release builds is a deliberate
-step after the audit, not a fallback.
+The normal `go build` is the Release 1 v3 flow. v5 is behind the `v5` build
+tag (`go build -tags v5`), and the release build, Docker image, and packages
+enable that tag. There is no runtime downgrade: a v5 peer rejects a v3 peer.
 
 ## What is implemented
 
@@ -158,11 +160,10 @@ was verified with the non-race unit suite and the full v5 e2e suite.
 
 ### Self-verification beyond the vectors
 
-- **Cross-build matrix:** Release 1 compiles for every release target
-  (linux amd64/arm64/386/armv6/armv7/riscv64, darwin amd64/arm64, windows
-  amd64/386, freebsd amd64, openbsd amd64). v5 compiles for amd64/arm64;
-  the build guard deliberately rejects 386/armv6/armv7/riscv64 with `-tags
-  v5`, so an unsupported v5 binary cannot be produced by accident.
+- **Cross-build matrix:** both Release 1 and v5 compile for every release
+  target (linux amd64/arm64/386/armv6/armv7/riscv64; darwin amd64/arm64;
+  windows amd64/arm64/386; freebsd amd64/arm64; openbsd amd64/arm64). The
+  build guard is removed; `-tags v5` is the release build.
 - **amd64:** v5 packages and v5 e2e pass (linux/amd64 container); race is
   unavailable as above.
 - **Static analysis:** `staticcheck -tags v5` is clean for the v5 packages;
@@ -180,8 +181,8 @@ was verified with the non-race unit suite and the full v5 e2e suite.
 
 ## Functional architecture matrix
 
-The v5 integration was built with the test-only `v5all` tag and exercised
-under QEMU; all of these pass the v5 unit packages and the full v5 e2e:
+The v5 integration was built with `-tags v5` directly and exercised under
+QEMU; all of these pass the v5 unit packages and the full v5 e2e:
 
 | Target | v5 unit | v5 e2e | How |
 |---|---|---|---|
@@ -190,8 +191,8 @@ under QEMU; all of these pass the v5 unit packages and the full v5 e2e:
 | armv6 | pass | pass | linux/arm/v7 with `GOARM=6` |
 | riscv64 | pass | pass | riscv64/ubuntu + Go 1.27.5 riscv64 |
 
-`v5all` is test-only; it allows the integration to compile outside the release
-guard. The release guard is unchanged.
+The guard is removed; these are ordinary `-tags v5` builds, and this is the
+matrix the release enables.
 
 ## Native timing matrix
 
@@ -226,40 +227,61 @@ fallback for branches/addresses; the native dudect covers latency.
 - a RISC-V board (VisionFive 2, SiFive Unmatched, etc.) or RISC-V cloud
   instance for **riscv64**.
 
-Until those runs are clean, the build guard keeps v5 on amd64/arm64; Release 1
-remains available on every target.
+The guard is removed: v5 is released on every target now. These native runs
+remain the recommended post-release validation. If one flags a
+secret-dependent effect, treat it as a security regression and restrict v5
+for that target in the next release.
 
 ## v5 architecture scope
 
 The dynamic constant-time evidence is strongest on **arm64** (native dudect,
 ctgrind, race, e2e) and **amd64** (functional/e2e; source/assembly; race
-unavailable). The 386/armv6/armv7/riscv64 builds compile, but we have no
-hardware or audit for their multiplication-latency behavior. The conservative
-scope is therefore:
+unavailable). 386, armv6/armv7, and riscv64 now build and run v5, with
+functional unit+e2e coverage under QEMU and a source/assembly audit. They do
+not have native dudect or ctgrind evidence.
 
-| Target | v5 | Fallback |
-|---|---|---|
-| amd64, arm64 (all release OSes) | yes | — |
-| 386, armv6/v7, riscv64 | no | Release 1 (v3 auth) |
+| Target | v5 | Native timing | Functional |
+|---|---|---|---|
+| amd64, arm64 (all release OSes) | yes | dudect/ctgrind (arm64); amd64 functional/assembly | native |
+| 386 | yes | not measured; no secret div in code/ML-KEM | QEMU unit+e2e |
+| armv6/v7 | yes | not measured; no secret div in code/ML-KEM | QEMU unit+e2e |
+| riscv64 | yes | not measured; no secret div in code/ML-KEM | QEMU unit+e2e |
 
-The dynamic evidence is Linux amd64 (functional/e2e) and arm64 (dudect,
-ctgrind, race, e2e); the other amd64/arm64 OSes are source/assembly and
-cross-build verified. This is a product/release decision: a 64-bit v5 peer
-rejects a 32-bit v3 peer by design, so a mixed matrix means those groups
-cannot pair across the auth version. If the project wants v5 on
-32-bit/arm/riscv64, it needs hardware timing evidence or the audit; until
-then those targets build Release 1. The v5 build guard enforces this matrix:
-`//go:build v5 && (amd64 || arm64)` on the integration and wire-version
-files.
+The cross-build matrix and the release artifacts use the same `-tags v5`
+build; there is no per-architecture guard left. This is a product/release
+decision: v5 rejects v3 peers by design, so all peers in a v5 release use
+the same auth version. The residual risk is a microarchitectural timing
+effect on an unmeasured core; the functional path is covered.
+
+## Residual risk acceptance (2026-12-12)
+
+The release ships v5 on every target without a public audit and without
+native dudect on 386/armv6/armv7/riscv64. The acceptance is based on:
+
+- full v5 unit and e2e on all four targets under QEMU;
+- v5 cross-builds for every release target;
+- no hardware division or remainder instruction in the fsend PQ code or
+  Go's ML-KEM on 386, armv6, armv7, riscv64, amd64, or arm64 (objdump).
+  The only division found in the scanned crypto packages is a
+  public-parameter `IDIVL` in SHAKE `bytepadWrite` on 386, whose inputs are
+  the fixed rate and public domain-separation strings;
+- the known `Finish` leak fixed by caching; the remaining key-expansion
+  signal is public-rho rejection sampling;
+- native amd64/arm64 functional/e2e and arm64 dudect/ctgrind/race.
+
+The residual risk is a microarchitectural timing effect that functional
+tests and static disassembly cannot see. If a native run later flags,
+restrict v5 for that target and ship the next release on v3 there.
 
 ## Outstanding
 
-- **Public audit.** This is the blocking gate. No v5 merge or release before
-  an independent audit of the composition and implementation.
-- **v5 architecture scope.** amd64/arm64 are the supported v5 targets;
-  386/armv6/armv7/riscv64 stay Release 1 and deliberately fail `-tags v5`.
-  This is a release-matrix decision, not a code unknown; the build guard is
-  applied. Mixed v5/v3 peers cannot pair across the auth version.
+- **Public audit.** Not performed. The maintainer accepted this residual
+  risk for the release; an independent audit of the composition and
+  implementation remains strongly recommended.
+- **Native timing.** amd64/arm64 have native dudect/ctgrind. 386, armv6,
+  armv7, and riscv64 do not; they have functional QEMU runs plus the
+  source/assembly review. The native jobs are prepared in
+  `.github/workflows/arch-timing.yml` and `docs/arch-timing.md`.
 - **Go 1.27.5 key-generation timing (upstream note, not a secret leak).**
   Key generation's `sampleNTT` rejection loop branches on the public matrix
   seed rho. Same-`d`/different-`z` dudect is clean; different `d` flags. The
@@ -273,10 +295,10 @@ files.
   secret s/e/z path is fixed-work in the source and in the same-d/
   different-z control. The public audit must explicitly accept the
   public-rho reasoning and test the other release architectures; if it
-  finds a secret-dependent effect there, this becomes a blocker. The public
-  audit remains the release gate regardless.
-- **Release build.** The release workflow does not yet enable `-tags v5`.
-  That change happens after the audit, together with the user-facing docs.
+  finds a secret-dependent effect there, restrict v5 for that target in the
+  next release.
+- **Release build.** `-tags v5` is enabled in `.goreleaser.yml` and the
+  Dockerfile. The user-facing docs describe v5 as the release auth flow.
 - **Draft status.** `draft-vos-cfrg-pqpake-04` is an individual draft and
   expires 2027-05-21. Pin it; track the CFRG.
 - **Proof caveats.** The draft's UC proof is classical-ROM. Do not claim

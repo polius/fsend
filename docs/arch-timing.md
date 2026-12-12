@@ -1,8 +1,9 @@
 # Native timing runbook (386 / armv6 / armv7 / riscv64)
 
 QEMU timing is not valid: it measures the emulator, not the target CPU. These
-are the native paths for the timing harnesses. The release guard stays in
-place until the relevant architecture has a clean run.
+are the native paths for the timing harnesses. The architecture guard has
+been removed and v5 ships on every target; these runs are the post-release
+validation that closes the remaining evidence gap.
 
 ## Provider summary (checked December 2026)
 
@@ -149,5 +150,5 @@ need Go 1.27.5, `cc`, and the repo; no Docker.
   reported as public-rho, not as a secret-dependent leak;
 - `expandz`/`decapsct`: clean.
 
-Only then remove the architecture from the release guard and enable `-tags v5`
-for that target.
+A flagged run is a security regression: restrict v5 for that target in the
+next release and record the result here.

@@ -127,11 +127,11 @@ enough).
 
 **Passwords.** Typed at the prompt, you get 3 tries. Given with
 `-p=`/`--password=` or `FSEND_PASSWORD`, a wrong one fails at once. The
-sender keeps waiting, so you can retry on the same device. The generated
-default is 256 bits and makes authentication post-quantum; a custom
-password is only as strong as its entropy. If you were told to use a
-password, pass it on the receiver: fsend refuses a sender that claims no
-password.
+sender keeps waiting, so you can retry on the same device. The code's
+CPaceOQUAKE authentication is post-quantum; a password is an independent
+second factor. The generated default is 256 bits; a custom password is
+only as strong as its entropy. If you were told to use a password, pass it
+on the receiver: fsend refuses a sender that claims no password.
 
 ### When a file already exists
 

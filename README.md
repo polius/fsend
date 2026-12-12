@@ -98,9 +98,9 @@ scripts in `completions/` and the pages in `manpages/`.
 
 - **Direct.** The bytes go straight from sender to receiver, on one network
   or across the internet. An encrypted relay is only the fallback.
-- **Private.** End-to-end encrypted, with a post-quantum key exchange. Add
-  `--password` for a post-quantum authentication factor. The server never
-  learns the code, password, file names or contents.
+- **Private.** End-to-end encrypted and post-quantum authenticated: the
+  share code runs CPaceOQUAKE, a hybrid PAKE. Add `--password` for a second
+  factor. The server never learns the code, password, file names or contents.
 - **Fast.** Parallel connections and compression fill your link: 10,939 small
   files cross a lossy 100 Mbit/s path in 4.8 s ([benchmarks](#how-it-compares)).
 - **Resumable.** A dropped transfer continues where it stopped. Re-sending a
@@ -108,7 +108,7 @@ scripts in `completions/` and the pages in `manpages/`.
 - **Send anything.** A file, a folder, several at once, a pipe, or a line of
   text.
 - **Runs anywhere.** One static binary for Linux, macOS, FreeBSD and Windows,
-  on x86 and ARM.
+  on x86, ARM (including ARMv6) and RISC-V.
 - **Scriptable.** `--json` output, documented exit codes, and `fsend doctor`
   to diagnose a connection.
 
