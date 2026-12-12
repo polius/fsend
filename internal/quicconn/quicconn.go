@@ -63,6 +63,14 @@ const ALPN = "fsend/1"
 // TestNegotiatesPostQuantum guards the wire result.
 var pqCurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
 
+// requiredGroup is the one group pqCurvePreferences may offer. It is
+// named separately so the post-handshake check (checkGroup) and the
+// preference list cannot drift: TestCurvePreferenceMatchesRequiredGroup
+// pins them together. The preference list alone is not the enforcement
+// point — group negotiation happens before authentication, and a
+// misconfigured or future list could silently accept a weaker group.
+const requiredGroup = tls.X25519MLKEM768
+
 // HandshakeTimeout caps the time we'll spend on the TLS+QUIC handshake,
 // and separately on the PAKE handshake that follows it.
 const HandshakeTimeout = 10 * time.Second

@@ -58,6 +58,22 @@ var (
 	adReceiver = []byte("fsend receiver")
 )
 
+// checkGroup rejects any TLS session that did not negotiate the one
+// group fsend requires. Group negotiation completes before the PAKE, so
+// this is the point that makes the preference list binding: a session
+// that somehow settled on a classical or weaker group never reaches the
+// exporter, the PAKE, or the confirmation tags.
+//
+// A mismatch returns ErrIncompatibleVersion, not ErrPeerAuthFailed: the
+// peer did not test a guess, and the sender's per-code budget must not
+// be burned by a version or configuration mismatch.
+func checkGroup(st tls.ConnectionState) error {
+	if st.CurveID != requiredGroup {
+		return fmt.Errorf("%w: negotiated group %v", fserrors.ErrIncompatibleVersion, st.CurveID)
+	}
+	return nil
+}
+
 // authenticatePeer runs CPace over the control stream with the short code
 // as the secret and the TLS exporter as the session id, then exchanges
 // direction-separated key-confirmation tags.
@@ -87,6 +103,14 @@ func authenticatePeer(tlsState tls.ConnectionState, control io.ReadWriter, code 
 			binding, err = nil, fmt.Errorf("%w: internal error: %v", fserrors.ErrPeerAuthFailed, p)
 		}
 	}()
+
+	// Group negotiation precedes authentication, so the preference list
+	// is not the enforcement point: check the group the handshake actually
+	// settled on before deriving anything from it. A mismatch is a version
+	// problem, not a code guess, and must not consume an attempt.
+	if err := checkGroup(tlsState); err != nil {
+		return nil, err
+	}
 
 	exporter, err := tlsState.ExportKeyingMaterial(exporterLabel, nil, exporterLen)
 	if err != nil {
