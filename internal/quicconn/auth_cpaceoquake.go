@@ -43,11 +43,11 @@ var cpaceOQUAKEDST = func() []byte {
 	return b
 }()
 
-// authenticatePeerV5 runs CPaceOQUAKE sequentially over the control
+// authenticatePeer runs CPaceOQUAKE sequentially over the control
 // stream. The receiver is the CPace initiator; the sender is the CPace
 // responder. OQUAKE's h in msg3 is the first wire-visible confirmation;
 // the sender answers with msg4 only after verifying it.
-func authenticatePeerV5(tlsState tls.ConnectionState, control io.ReadWriter, code string, r role) (binding []byte, err error) {
+func authenticatePeer(tlsState tls.ConnectionState, control io.ReadWriter, code string, r role) (binding []byte, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			binding, err = nil, fmt.Errorf("%w: internal error: %v", fserrors.ErrPeerAuthFailed, p)

@@ -38,7 +38,7 @@ func LV(b []byte) []byte {
 		panic("pqkdf: field too long")
 	}
 	out := make([]byte, 2+len(b))
-	binary.BigEndian.PutUint16(out, uint16(len(b)))
+	binary.BigEndian.PutUint16(out, uint16(len(b))) //nolint:gosec // len(b) <= 0xffff, checked above
 	copy(out[2:], b)
 	return out
 }

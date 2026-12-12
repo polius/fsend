@@ -14,7 +14,10 @@ import (
 )
 
 const (
-	exporterLen   = 32
+	exporterLen = 32
+	// exporterLabel is the TLS 1.3 RFC 5705 keying-material exporter label
+	// used to bind the PAKE run and the data/lane paths to their TLS sessions.
+	exporterLabel = "EXPORTER-fsend-channel-binding-v4"
 	tagLen        = 32 // HMAC-SHA256
 	maxPakeMsgLen = 2048
 	// suiteCPace tags the PAKE message so an older peer (protocol v2 sent

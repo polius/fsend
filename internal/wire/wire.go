@@ -11,6 +11,11 @@
 // incompatible version can be detected immediately.
 package wire
 
+const (
+	protocolVersion    = 0x04
+	minProtocolVersion = 0x04
+)
+
 // ProtocolVersion is the newest wire protocol version this build speaks.
 //
 // v2: listing/classify negotiation replaces the per-file lockstep; the

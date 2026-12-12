@@ -156,9 +156,9 @@ func DecodeEk(out, eek []byte) error {
 		base := 384 * i
 		for j := 0; j < Degree/2; j++ {
 			b := out[base+3*j:]
-			b[0] = byte(a[2*j])
-			b[1] = byte(a[2*j]>>8 | a[2*j+1]<<4)
-			b[2] = byte(a[2*j+1] >> 4)
+			b[0] = byte(a[2*j])                  //nolint:gosec // 12-bit coefficient packed into bytes; truncation is the encoding
+			b[1] = byte(a[2*j]>>8 | a[2*j+1]<<4) //nolint:gosec // 12-bit coefficient packed into bytes; truncation is the encoding
+			b[2] = byte(a[2*j+1] >> 4)           //nolint:gosec // 12-bit coefficient packed into bytes; the high bits fit in a byte
 		}
 	}
 	copy(out[384*ParamK:], eek[PolynomialBytes*ParamK:])
@@ -170,7 +170,7 @@ func mulAdd(x *[encodedLimbs]uint32, nl int, c, a uint32) {
 	t := uint64(a)
 	for i := 0; i < nl; i++ {
 		t += uint64(x[i]) * uint64(c)
-		x[i] = uint32(t)
+		x[i] = uint32(t) //nolint:gosec // low 32 bits of the accumulator; the carry is shifted out next
 		t >>= 32
 	}
 }
@@ -186,7 +186,7 @@ func addMQN(x *[encodedLimbs]uint32, m []uint32) {
 				limb = uint64(qn[j])
 			}
 			carry += uint64(m[i])*limb + uint64(x[i+j])
-			x[i+j] = uint32(carry)
+			x[i+j] = uint32(carry) //nolint:gosec // low 32 bits of the accumulator; the carry is shifted out next
 			carry >>= 32
 		}
 	}
@@ -197,7 +197,7 @@ func addMQN(x *[encodedLimbs]uint32, m []uint32) {
 // all ones when the estimate was one too high.
 func divd(y uint64, d uint32, mu uint64) (quo, rem uint32) {
 	est := (y * mu) >> 47
-	s := uint32(y - est*uint64(d)) // s < 2d
+	s := uint32(y - est*uint64(d)) //nolint:gosec // s < 2d and d <= q^2 < 2^32
 	mask := uint32(0) - (1 ^ ((s - d) >> 31))
 	rem = s - (mask & d)
 	quo = uint32(est) - mask
@@ -250,7 +250,7 @@ func vectorEncode(out []byte, a *[Degree]uint16, coins []byte) {
 	carry := uint64(1 ^ ((y[encodedBits/32] >> (encodedBits % 32)) & 1))
 	for j := 0; j < multiplierLimbs; j++ {
 		carry += uint64(m[j])
-		m[j] = uint32(carry)
+		m[j] = uint32(carry) //nolint:gosec // low 32 bits of the accumulator; the carry is shifted out next
 		carry >>= 32
 	}
 
@@ -262,7 +262,7 @@ func vectorEncode(out []byte, a *[Degree]uint16, coins []byte) {
 		var carry uint64
 		for j := 0; j < coinLimbs; j++ {
 			carry += uint64(rnd[j])*uint64(m[i]) + uint64(p[i+j])
-			p[i+j] = uint32(carry)
+			p[i+j] = uint32(carry) //nolint:gosec // low 32 bits of the accumulator; the carry is shifted out next
 			carry >>= 32
 		}
 		p[i+coinLimbs] = uint32(carry)
@@ -270,7 +270,7 @@ func vectorEncode(out []byte, a *[Degree]uint16, coins []byte) {
 
 	addMQN(&r, p[coinLimbs:])
 	for i := 0; i < PolynomialBytes; i++ {
-		out[i] = byte(r[i/4] >> (8 * (i % 4)))
+		out[i] = byte(r[i/4] >> (8 * (i % 4))) //nolint:gosec // low byte of the packed limb
 	}
 }
 
@@ -285,8 +285,8 @@ func vectorDecode(a *[Degree]uint16, in []byte) {
 		nl := (encodedBits - 117*i/10 + 31) / 32
 		rem := divQQ(&r, nl)
 		hi, lo := divd(uint64(rem), modulus, mulQ)
-		a[i+1] = uint16(hi)
-		a[i] = uint16(lo)
+		a[i+1] = uint16(hi) //nolint:gosec // Barrett hi is < q < 2^16
+		a[i] = uint16(lo)   //nolint:gosec // Barrett lo is < q < 2^16
 	}
 }
 

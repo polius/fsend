@@ -28,6 +28,10 @@ import (
 	"time"
 )
 
+// buildTags is passed to the child `go build` so the binary under test
+// matches the test process. The old v3/v5 auth tags are gone.
+const buildTags = ""
+
 // codeRegex matches the canonical 3-4-3 fsend pairing code (Crockford
 // alphabet minus i/l/o).
 var codeRegex = regexp.MustCompile(`[a-hjkmnp-z]{3}-[a-hjkmnp-z]{4}-[a-hjkmnp-z]{3}`)
