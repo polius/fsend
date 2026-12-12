@@ -159,12 +159,31 @@ from a 23-letter alphabet (no `i`, `l`, `o`).
   per minute per IPv4 address or IPv6 /64 (4× that per /48). It trusts
   `X-Forwarded-For` only from proxies in `FSEND_SERVER_TRUSTED_PROXIES`.
   On your own server these limits are off until you set them.
-- **Failed handshakes slow the sender.** After 10 on the local network,
-  it stops listening there and waits through the server.
+- **Three failed guesses end the code.** The sender counts every failed
+  PAKE it sees for the code — on the local listener or on a live relay
+  slot — and the third one stops
+  the pairing round (`E046`): the listener closes, the code is dead, and
+  you start a new transfer. A reconnect, a listener restart, or a
+  re-announcement does not reset the count; it lives on the send session,
+  keyed by the code, not on the connection or the client IP. Version and
+  group mismatches are not guesses and are not counted. This is a hard
+  availability trade: someone on the LAN can burn the three tries and
+  force a new code, but cannot buy more guesses.
 - **Not the encryption key.** The code drives the PAKE; the optional
   password drives the PSK. Neither crosses the network, and neither feeds
   the TLS encryption keys.
 - **Chosen by fsend.** You can't pick your own code.
+
+**What this does not fix.** A wrong code against the relay produces an
+unknown slot, so the probe gets a 404 and never reaches the sender: those
+joins are bounded by the server's per-network rate limit, not by the
+three-try cap. And anyone who holds an argon2id-derived verifier can
+attack the code offline — the relay holds `Slot(code, epoch)`, and the
+mDNS name is an independent argon2id stretch of the same code. The bound
+there is 45 bits of entropy, the ~6.7 ms cost of one argon2id guess, and
+the one-hour window. It is out of reach for one machine, but it is a
+residual, not zero, and v5 does not remove it. The LAN name is the price
+of serverless discovery.
 
 ## Local-only transfers
 

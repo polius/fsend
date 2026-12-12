@@ -553,6 +553,10 @@ func ListenAddr(addr, secret string, opts ...ListenOption) (*Listener, error) {
 	return NewListener(ln, secret, opts...), nil
 }
 
+// Addr returns the address the listener is bound to. It is stable for
+// the listener's lifetime and useful when the kernel chose the port.
+func (l *Listener) Addr() net.Addr { return l.ln.Addr() }
+
 // Dial connects to a sender-side QUIC listener and returns the
 // negotiated streams from the receiver's perspective. secret is the
 // PAKE secret used to authenticate the sender.

@@ -86,10 +86,12 @@ The route shows `direct` or `relay` instead of `local network`. Run
   as Wi-Fi client isolation (guest networks) or a VPN. Try another
   network or a cable.
 
-### "Stopped taking local-network connections after 10 failed attempts"
+### "Stopped: too many failed attempts to connect with this code" (E046)
 
-Something on your network tried to connect without the code. The sender
-keeps waiting through the server, so your receiver can still connect.
+Something tried to connect without the code. Three failed PAKEs end the
+code, whether the attacker came over the local network or the relay. The
+sender stops; run `fsend` again for a fresh code and share it only with
+the receiver. Reconnecting does not reset the count.
 
 ## Passwords
 

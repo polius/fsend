@@ -123,34 +123,54 @@ func (f *fakeAccepter) Accept(context.Context) (*quicconn.AcceptResult, error) {
 	return nil, err
 }
 
-// Failed PAKEs on the LAN listener close it only when the server path can
-// take over; anything short of that keeps accepting. Peers that gave up
-// without failing the PAKE don't count.
-func TestAcceptCounting_LANCap(t *testing.T) {
+// Failed PAKEs are charged to the code's budget; the third ends the
+// code. Version/group mismatches and transport failures are not guesses.
+// A full-strength resume secret is not charged either.
+func TestAcceptCounting_CodeBudget(t *testing.T) {
+	const code = "abc-defg-jkm"
 	authErr := fmt.Errorf("%w: %w", quicconn.ErrHandshakeFailed, fserrors.ErrPeerAuthFailed)
 	gaveUp := fmt.Errorf("%w: timeout", quicconn.ErrHandshakeFailed)
-	script := func(auth int) *fakeAccepter {
-		f := &fakeAccepter{}
-		for range auth {
-			f.errs = append(f.errs, authErr, gaveUp)
-		}
-		return f
-	}
-	yes := func() bool { return true }
-	no := func() bool { return false }
+	notAGuess := fmt.Errorf("%w: %w", quicconn.ErrHandshakeFailed, fserrors.ErrIncompatibleVersion)
 
-	if _, err := acceptCounting(context.Background(), script(maxLANAuthFailures-1), yes); err != nil {
-		t.Fatalf("closed before the cap: %v", err)
+	// Two guesses, with noise between them. The noise must not spend a
+	// guess, and two failures must leave one.
+	b := newPairBudget(code)
+	mixed := &fakeAccepter{errs: []error{authErr, gaveUp, notAGuess, authErr}}
+	if _, err := acceptCounting(context.Background(), mixed, code, b); err != nil {
+		t.Fatalf("two guesses ended the code early: %v", err)
 	}
-	if _, err := acceptCounting(context.Background(), script(maxLANAuthFailures), yes); !errors.Is(err, fserrors.ErrTooManyPairingFailures) {
-		t.Fatalf("at the cap with the server up: got %v, want ErrTooManyPairingFailures", err)
+	if got := b.failures(); got != 2 {
+		t.Fatalf("charged %d failures, want 2", got)
 	}
-	for name, closeAtCap := range map[string]func() bool{"server down": no, "re-accept": nil} {
-		if _, err := acceptCounting(context.Background(), script(3*maxLANAuthFailures), closeAtCap); err != nil {
-			t.Fatalf("%s: the cap ended accepting: %v", name, err)
-		}
+
+	// The third failure ends the code; it does not fall through to a
+	// successful Accept.
+	if _, err := acceptCounting(context.Background(), &fakeAccepter{errs: []error{authErr}}, code, b); !errors.Is(err, fserrors.ErrTooManyPairingFailures) {
+		t.Fatalf("third guess = %v, want ErrTooManyPairingFailures", err)
 	}
-	if _, err := acceptCounting(context.Background(), &fakeAccepter{errs: []error{errors.New("listener closed")}}, yes); err == nil {
+
+	// The budget survives a listener re-creation: the second call sees
+	// the two failures the first one charged. This is the reconnect hole
+	// the old per-call counter left open.
+	b2 := newPairBudget(code)
+	if _, err := acceptCounting(context.Background(), &fakeAccepter{errs: []error{authErr, authErr}}, code, b2); err != nil {
+		t.Fatalf("two guesses: %v", err)
+	}
+	if _, err := acceptCounting(context.Background(), &fakeAccepter{errs: []error{authErr}}, code, b2); !errors.Is(err, fserrors.ErrTooManyPairingFailures) {
+		t.Fatalf("after a listener restart = %v, want ErrTooManyPairingFailures", err)
+	}
+
+	// A resume secret is full-strength and is not charged to the code.
+	b3 := newPairBudget(code)
+	if _, err := acceptCounting(context.Background(), &fakeAccepter{errs: []error{authErr, authErr, authErr}}, "resume-secret", b3); err != nil {
+		t.Fatalf("resume-key failures ended the code: %v", err)
+	}
+	if got := b3.failures(); got != 0 {
+		t.Fatalf("charged %d resume-key failures to the code, want 0", got)
+	}
+
+	// A failed listener is still surfaced, not retried.
+	if _, err := acceptCounting(context.Background(), &fakeAccepter{errs: []error{errors.New("listener closed")}}, code, b3); err == nil {
 		t.Fatal("a failed listener was retried")
 	}
 }

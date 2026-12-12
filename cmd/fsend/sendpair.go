@@ -55,15 +55,11 @@ type sendSession struct {
 	mu      sync.Mutex
 	key     pairKey
 	resumed bool
+	// budget is the code's failed-PAKE budget. It lives here, not in a
+	// round or listener, so a reconnect, a listener re-creation, or a
+	// re-announcement cannot hand an attacker a fresh set of guesses.
+	budget *pairBudget
 }
-
-// maxLANAuthFailures is how many failed handshakes the LAN listener takes
-// in one round before it closes, leaving the server path to pair. Guessing
-// a 45-bit code online is hopeless anyway, and the listener already slows
-// down after each failure (see quicconn); the cap only stops a host on the
-// network from keeping the sender busy. It never ends the send: with no
-// working server path the listener stays open, still slowed down.
-const maxLANAuthFailures = 10
 
 func (s *sendSession) current() (pairKey, bool) {
 	s.mu.Lock()
@@ -88,11 +84,18 @@ type accepter interface {
 }
 
 // acceptCounting accepts the next authenticated connection, absorbing
-// failed handshakes (impostors, a wrong code). From the maxLANAuthFailures-th
-// failure on, it asks closeAtCap whether to give up; a nil closeAtCap, or
-// one that says no, keeps accepting.
-func acceptCounting(ctx context.Context, ln accepter, closeAtCap func() bool) (*quicconn.AcceptResult, error) {
-	fails := 0
+// failed handshakes. A failed PAKE is charged to the code's budget; the
+// maxPairAuthFailures-th one ends the code with
+// ErrTooManyPairingFailures. Nothing else is charged: a version or
+// group mismatch, a malformed frame that never reached the PAKE, and a
+// transport error before the peer committed to a guess are not code
+// guesses, and charging them would let an attacker burn the budget
+// without guessing.
+//
+// A nil budget keeps the old re-Accept behaviour: absorb failures and
+// keep accepting until the context ends. Mid-transfer re-Accepts use
+// that (the code is already spent; the resume key is full-strength).
+func acceptCounting(ctx context.Context, ln accepter, key string, budget *pairBudget) (*quicconn.AcceptResult, error) {
 	for {
 		res, err := ln.Accept(ctx)
 		if err == nil {
@@ -104,11 +107,8 @@ func acceptCounting(ctx context.Context, ln accepter, closeAtCap func() bool) (*
 		if !errors.Is(err, quicconn.ErrHandshakeFailed) {
 			return nil, err // the listener itself failed
 		}
-		if errors.Is(err, fserrors.ErrPeerAuthFailed) {
-			fails++
-			if fails >= maxLANAuthFailures && closeAtCap != nil && closeAtCap() {
-				return nil, fmt.Errorf("%w: %v", fserrors.ErrTooManyPairingFailures, err)
-			}
+		if errors.Is(err, fserrors.ErrPeerAuthFailed) && budget.fail(key) {
+			return nil, fmt.Errorf("%w: %v", fserrors.ErrTooManyPairingFailures, err)
 		}
 	}
 }
@@ -178,15 +178,16 @@ func (o sendPairOutcome) firstRes() *quicconn.AcceptResult {
 
 // pairOverLAN binds the deterministic LAN port for the round's key,
 // announces it via mDNS, and blocks until the first receiver
-// authenticates. closeAtCap says whether the listener may close after
-// maxLANAuthFailures failed handshakes (see acceptCounting). On success it stops the mDNS announcement (late
+// authenticates. A failed PAKE is charged to the session's code budget;
+// the third one ends the code (see acceptCounting) rather than falling
+// back to the server. On success it stops the mDNS announcement (late
 // receivers should fall through to the server) and returns the paired
 // connection plus the listener for retry re-Accepts.
 //
 // Errors: setup failure (port conflict, no interface) is returned
 // immediately. Context cancellation while waiting surfaces as ctx.Err()
 // — the coordinator treats that as "loser, no-op".
-func pairOverLAN(ctx context.Context, key pairKey, closeAtCap func() bool) (*lanSenderPairing, error) {
+func pairOverLAN(ctx context.Context, key pairKey, budget *pairBudget) (*lanSenderPairing, error) {
 	epoch := codepkg.Epoch(time.Now())
 	port := landisc.PortForCode(key.rendezvous, epoch)
 	ln, err := listenLANWithRetry(ctx, port, key.secret)
@@ -207,11 +208,11 @@ func pairOverLAN(ctx context.Context, key pairKey, closeAtCap func() bool) (*lan
 
 	// Keep accepting until the real receiver completes the handshake or the
 	// pairing window closes. A malicious LAN host can reach the deterministic
-	// port and complete TLS but fail the PAKE (it lacks the code);
-	// surrendering the LAN fast path to the first such impostor would be a
-	// trivial, repeatable denial of the same-LAN shortcut. Failures slow the
-	// listener down and, past the cap, hand pairing to the server path.
-	res, err := acceptCounting(ctx, ln, closeAtCap)
+	// port and complete TLS but fail the PAKE (it lacks the code); each such
+	// failure is charged to the code's budget, and the third ends the code.
+	// That is a deliberate availability trade: an attacker on the LAN can
+	// force a new transfer, but cannot buy more than three guesses.
+	res, err := acceptCounting(ctx, ln, key.secret, budget)
 	stopMDNS()
 	if err != nil {
 		_ = ln.Close()
@@ -394,15 +395,16 @@ var errPairedGone = fmt.Errorf("%w: the receiver paired but the connection could
 // session the server lost (restart, TTL) is re-created. With nil, the
 // first such failure is returned (the internet path is the only one).
 //
-// A receiver that joins and then fails to connect or authenticate (it
-// quit, lost its network, or never had a working path) has not proved it
-// holds the code, so it does not spend it: the session is re-created and
-// the sender waits again, up to maxVanishedReceivers times per round.
-// It has not tested a guess either: the sender shows its confirmation tag
-// only to a peer whose own tag was right (quicconn), so going back to
-// waiting gives nothing away. onVanished, when non-nil, hears about each
-// such return to waiting.
-func pairOverInternet(ctx context.Context, f *flags, round *sendRound, cfg *config.Config, onDown func(error), onVanished func()) (*internetSenderPairing, error) {
+// A receiver that joins and then vanishes before the PAKE (it quit, lost
+// its network, or never had a working path) has not tested a guess: the
+// session is re-created and the sender waits again, up to
+// maxVanishedReceivers times per round. The sender shows its confirmation
+// tag only to a peer whose own tag was right, so going back to waiting
+// gives nothing away. A receiver that reaches the PAKE and fails it is
+// different: that is a guess, charged to the code's three-failure budget
+// (see acceptCounting), and the third one ends the round for good.
+// onVanished, when non-nil, hears about each return to waiting.
+func pairOverInternet(ctx context.Context, f *flags, round *sendRound, budget *pairBudget, cfg *config.Config, onDown func(error), onVanished func()) (*internetSenderPairing, error) {
 	client, _, err := signalingClient(cfg)
 	if err != nil {
 		return nil, err
@@ -477,16 +479,26 @@ func pairOverInternet(ctx context.Context, f *flags, round *sendRound, cfg *conf
 			defer close(watched)
 			watchSessionGone(acceptCtx, client, created, cancelAccept)
 		}()
-		ln, res, teardown, err := senderQUICAccept(acceptCtx, pc, round.key.secret)
+		ln, res, teardown, err := senderQUICAccept(acceptCtx, pc, round.key.secret, budget)
 		cancelAccept()
 		<-watched // nothing of the watch runs once the accept has returned
 		if err != nil {
 			endSession()
-			// A failed PAKE (a wrong confirmation tag) is not a vanished
-			// receiver: the slot comes from the whole code, so whoever
-			// joined holds the slot but not the code, and has just spent a
-			// guess. Going back to waiting would hand them another.
-			if !errors.Is(err, fserrors.ErrPeerAuthFailed) && waitAgain() {
+			// The code's failed-PAKE budget is spent: three peers reached a
+			// live slot and failed. That is terminal, not a vanished
+			// receiver; going back to waiting would reopen the code.
+			if errors.Is(err, fserrors.ErrTooManyPairingFailures) {
+				return nil, err
+			}
+			// A receiver that vanished before the PAKE is not a guess:
+			// going back to waiting is safe and gives nothing away.
+			// acceptCounting charges every failure that did reach the
+			// PAKE, so an ErrPeerAuthFailed here would mean it returned
+			// one unaccounted; fail closed rather than reopen the code.
+			if errors.Is(err, fserrors.ErrPeerAuthFailed) {
+				return nil, err
+			}
+			if waitAgain() {
 				continue
 			}
 			if ctx.Err() == nil {
@@ -704,10 +716,11 @@ func allocAndDialRelay(ctx context.Context, client *signaling.Client, sessionID,
 }
 
 // senderQUICAccept brings up a quic.Transport on the established
-// PacketConn, authenticates the first inbound QUIC connection, and
+// PacketConn, accepts and authenticates inbound QUIC connections, and
 // returns the listener (for retries), the first AcceptResult, and a
-// teardown closure.
-func senderQUICAccept(ctx context.Context, pc net.PacketConn, secret string) (*quicconn.Listener, *quicconn.AcceptResult, func(), error) {
+// teardown closure. Failed PAKEs are charged to the code's budget; the
+// third ends the round with ErrTooManyPairingFailures.
+func senderQUICAccept(ctx context.Context, pc net.PacketConn, secret string, budget *pairBudget) (*quicconn.Listener, *quicconn.AcceptResult, func(), error) {
 	tlsCfg, err := quicconn.SenderTLSConfig()
 	if err != nil {
 		_ = pc.Close()
@@ -726,10 +739,11 @@ func senderQUICAccept(ctx context.Context, pc net.PacketConn, secret string) (*q
 		_ = tr.Close()
 		_ = pc.Close()
 	}
-	// One round: the first failed PAKE ends it (the listener runs at most
-	// maxPendingHandshakes at once). A peer that joined this session and
-	// failed the PAKE is not going to start passing it.
-	res, err := ln.Accept(ctx)
+	// The first failed PAKEs are charged to the code's shared budget; the
+	// third ends the round. A peer that joined this session and failed the
+	// PAKE is not going to start passing it, and the budget survives the
+	// session's re-creation (it lives on sendSession).
+	res, err := acceptCounting(ctx, ln, secret, budget)
 	if err != nil {
 		teardown()
 		return nil, nil, nil, fmt.Errorf("QUIC accept: %w", err)
@@ -746,7 +760,7 @@ func senderQUICAccept(ctx context.Context, pc net.PacketConn, secret string) (*q
 // Stdin/--text transfers can't replay their reader, so they fail as
 // before instead of re-pairing.
 func runSendParallel(ctx context.Context, f *flags, plan *sendPlan, code string, cfg *config.Config, waitSpin *uxlog.Spinner) error {
-	sess := &sendSession{key: codeKey(code)}
+	sess := &sendSession{key: codeKey(code), budget: newPairBudget(code)}
 	transferDropped := false
 	pwMisses := 0
 	for {
@@ -822,8 +836,9 @@ func isReceiverClose(err error) bool {
 //     receivers can connect for now.
 //   - Both fail: return the most informative error (E001 if the server
 //     was unreachable, otherwise the LAN error).
-//   - Too many failed PAKEs on the LAN listener: close it and keep
-//     waiting via the server (only while the server path is up).
+//   - Too many failed PAKEs on the LAN listener: the code's budget is
+//     spent. Abort the round; the user must start a new transfer. Never
+//     reopen the listener or fall back to the server on the same code.
 //   - A receiver that paired and vanished: abort the round.
 func runSendOnce(ctx context.Context, f *flags, plan *sendPlan, sess *sendSession, cfg *config.Config, waitSpin *uxlog.Spinner) error {
 	pairCtx, cancelPair := context.WithCancel(ctx)
@@ -849,14 +864,9 @@ func runSendOnce(ctx context.Context, f *flags, plan *sendPlan, sess *sendSessio
 	lanDisabled := f.mode == modeDirect || f.mode == modeRelay
 	serverDisabled := f.mode == modeLocal
 
-	// serverUp tells the LAN path whether it may close after too many
-	// failed handshakes: only while the server can still pair.
-	var serverUp atomic.Bool
-	serverUp.Store(!serverDisabled)
-
 	if !lanDisabled {
 		go func() {
-			p, err := pairOverLAN(pairCtx, key, serverUp.Load)
+			p, err := pairOverLAN(pairCtx, key, sess.budget)
 			lanCh <- sendPairOutcome{lan: p, err: err}
 		}()
 	}
@@ -865,7 +875,6 @@ func runSendOnce(ctx context.Context, f *flags, plan *sendPlan, sess *sendSessio
 		var onDown func(error)
 		if !lanDisabled {
 			onDown = func(err error) {
-				serverUp.Store(false)
 				select {
 				case serverDownCh <- err:
 				default:
@@ -879,7 +888,7 @@ func runSendOnce(ctx context.Context, f *flags, plan *sendPlan, sess *sendSessio
 				default:
 				}
 			}
-			p, err := pairOverInternet(pairCtx, f, round, cfg, onDown, onVanished)
+			p, err := pairOverInternet(pairCtx, f, round, sess.budget, cfg, onDown, onVanished)
 			serverCh <- sendPairOutcome{server: p, err: err}
 		}()
 	}
@@ -976,17 +985,12 @@ func runSendOnce(ctx context.Context, f *flags, plan *sendPlan, sess *sendSessio
 			if errors.Is(lanErr, context.Canceled) {
 				continue
 			}
-			if errors.Is(lanErr, fserrors.ErrTooManyPairingFailures) && serverDownErr == nil {
-				// Someone on the network keeps failing the handshake. The
-				// server path is up, so pairing carries on there.
-				if !f.quiet {
-					waitSpin.Stop()
-					uxlog.Status(uxlog.Warn(), fmt.Sprintf("Stopped taking local-network connections after %d failed attempts", maxLANAuthFailures)+
-						"\n"+uxlog.Detail("Still waiting via the server."))
-					waitSpin = wait("Waiting for receiver via server")
-				}
-				lanDownNoticed = true
-				continue
+			if errors.Is(lanErr, fserrors.ErrTooManyPairingFailures) {
+				// Three peers reached the LAN listener and failed the PAKE.
+				// The code is spent: do not reopen it, and do not fall back
+				// to the server with the same code. The user must start a
+				// new transfer (E046 carries that instruction).
+				return abort(lanErr)
 			}
 			if serverDownErr != nil {
 				return abort(pickFinalSendError(lanErr, serverDownErr))
@@ -1012,9 +1016,14 @@ func runSendOnce(ctx context.Context, f *flags, plan *sendPlan, sess *sendSessio
 				continue
 			}
 			serverErr = res.err
-			serverUp.Store(false)
 			if errors.Is(serverErr, context.Canceled) {
 				continue
+			}
+			if errors.Is(serverErr, fserrors.ErrTooManyPairingFailures) {
+				// The code's budget was spent on a live slot. The code is
+				// dead on every path: do not fall back to the LAN listener
+				// with the same code.
+				return abort(serverErr)
 			}
 			// A receiver claimed the code and then the connection died.
 			// That receiver already failed LAN discovery, so waiting on
@@ -1099,12 +1108,17 @@ const reacceptTimeout = 15 * time.Second
 // connection. The first attempt uses the AcceptResult captured at pair
 // time; transient mid-transfer errors trigger a retry that re-Accepts
 // on the same listener (the receiver's own retry loop re-Dials).
+//
+// The re-Accept passes no budget: the listener now runs on the
+// full-strength resume key (SetSecret after pairing), so a failure here
+// is not a guess at the code and must not spend what is left of the
+// three. The budget itself lives on the send session and is untouched.
 func runSenderTransferOverLAN(ctx context.Context, f *flags, plan *sendPlan, pair *lanSenderPairing) error {
 	defer pair.cleanup()
 	return runSenderTransferLoop(ctx, f, plan, connpath.FromLAN(), pair.firstRes, func(ctx context.Context) (*quicconn.AcceptResult, error) {
 		acceptCtx, cancel := context.WithTimeout(ctx, reacceptTimeout)
 		defer cancel()
-		res, err := acceptCounting(acceptCtx, pair.listener, nil)
+		res, err := acceptCounting(acceptCtx, pair.listener, "", nil)
 		if err != nil {
 			return nil, fmt.Errorf("QUIC accept: %w", err)
 		}
@@ -1115,13 +1129,15 @@ func runSenderTransferOverLAN(ctx context.Context, f *flags, plan *sendPlan, pai
 // runSenderTransferOverInternet is the internet-path counterpart. Same
 // retry shape as LAN: first attempt uses the captured AcceptResult,
 // subsequent attempts re-Accept on the same QUIC listener (the
-// underlying PacketConn is preserved across attempts).
+// underlying PacketConn is preserved across attempts). As on LAN, the
+// listener runs on the resume key here, so the re-Accept spends no code
+// guesses.
 func runSenderTransferOverInternet(ctx context.Context, f *flags, plan *sendPlan, pair *internetSenderPairing) error {
 	defer pair.cleanup()
 	err := runSenderTransferLoop(ctx, f, plan, pair.pathInfo, pair.firstRes, func(ctx context.Context) (*quicconn.AcceptResult, error) {
 		acceptCtx, cancel := context.WithTimeout(ctx, reacceptTimeout)
 		defer cancel()
-		res, err := acceptCounting(acceptCtx, pair.listener, nil)
+		res, err := acceptCounting(acceptCtx, pair.listener, "", nil)
 		if err != nil {
 			return nil, fmt.Errorf("QUIC accept: %w", err)
 		}
