@@ -45,7 +45,6 @@ type State struct {
 	oq            *oquake.State
 	prs           []byte
 	publicContext []byte
-	secretContext []byte
 	dst           []byte
 	ya            []byte
 	key1          []byte
@@ -59,7 +58,6 @@ func (s *State) Destroy() {
 		s.oq = nil
 	}
 	clear(s.prs)
-	clear(s.secretContext)
 	clear(s.key1)
 	s.cp = nil
 }
@@ -83,7 +81,6 @@ func Init(dst, prs, publicContext, secretContext []byte, rnd io.Reader) (*State,
 		cp:            cp,
 		prs:           clone(prs),
 		publicContext: clone(publicContext),
-		secretContext: clone(secretContext),
 		dst:           clone(dst),
 		ya:            clone(ya),
 	}
@@ -123,12 +120,9 @@ func Respond(dst, prs, publicContext, secretContext, msg1 []byte, rnd io.Reader)
 		return nil, nil, err
 	}
 	st := &State{
-		oq:            oq,
-		prs:           clone(prs),
-		publicContext: clone(publicContext),
-		secretContext: clone(secretContext),
-		dst:           clone(dst),
-		key1:          clone(key1),
+		oq:   oq,
+		dst:  clone(dst),
+		key1: clone(key1),
 	}
 	return st, pqkdf.Concat(pqkdf.LV(yb), oqInit), nil
 }

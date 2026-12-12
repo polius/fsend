@@ -9,6 +9,7 @@ import (
 	crand "crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"os"
 	"strings"
@@ -132,7 +133,7 @@ func TestVectorE2(t *testing.T) {
 		gotK = k
 		return k, ct, err
 	}
-	gotResp, gotKey, gotTh, err := respond(dst, prs, publicContext, secretContext, gotInit, encaps)
+	gotResp, gotKey, gotTh, err := RespondWithEncaps(dst, prs, publicContext, secretContext, gotInit, encaps)
 	if err != nil {
 		t.Fatalf("respond: %v", err)
 	}
@@ -431,3 +432,31 @@ func coinsFromM(t *testing.T, ek []byte, ms []*big.Int) []byte {
 	}
 	return coins
 }
+
+func TestInitAndFinishErrors(t *testing.T) {
+	dst := mustHex(t, testDST)
+	if _, _, err := Init(dst, nil, nil, nil, nil); err == nil {
+		t.Fatal("Init accepted nil randomness")
+	}
+	kp := &mlbuaskem.KeyPair{SK: make([]byte, mlbuaskem.SeedSize-1)}
+	if _, _, err := initWith(dst, nil, nil, nil, make([]byte, Nr), kp); err != ErrSize {
+		t.Fatalf("initWith invalid key: %v", err)
+	}
+	if _, _, err := initWith(dst, nil, nil, nil, make([]byte, Nr-1), kp); err != ErrSize {
+		t.Fatalf("initWith short r: %v", err)
+	}
+	if _, _, ok, err := Finish(&State{}, make([]byte, RespMsgSize)); err != ErrSize || ok {
+		t.Fatalf("Finish on zero state: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestInitReaderError(t *testing.T) {
+	dst := mustHex(t, testDST)
+	if _, _, err := Init(dst, nil, nil, nil, errReader{}); err == nil {
+		t.Fatal("Init accepted a failing reader")
+	}
+}
+
+type errReader struct{}
+
+func (errReader) Read([]byte) (int, error) { return 0, errors.New("read failed") }

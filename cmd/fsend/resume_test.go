@@ -131,11 +131,12 @@ func TestAcceptCounting_CodeBudget(t *testing.T) {
 	authErr := fmt.Errorf("%w: %w", quicconn.ErrHandshakeFailed, fserrors.ErrPeerAuthFailed)
 	gaveUp := fmt.Errorf("%w: timeout", quicconn.ErrHandshakeFailed)
 	notAGuess := fmt.Errorf("%w: %w", quicconn.ErrHandshakeFailed, fserrors.ErrIncompatibleVersion)
+	malformed := fmt.Errorf("%w: %w: %w", quicconn.ErrHandshakeFailed, fserrors.ErrPeerAuthFailed, quicconn.ErrMalformedPake)
 
 	// Two guesses, with noise between them. The noise must not spend a
 	// guess, and two failures must leave one.
 	b := newPairBudget(code)
-	mixed := &fakeAccepter{errs: []error{authErr, gaveUp, notAGuess, authErr}}
+	mixed := &fakeAccepter{errs: []error{authErr, gaveUp, malformed, notAGuess, authErr}}
 	if _, err := acceptCounting(context.Background(), mixed, code, b); err != nil {
 		t.Fatalf("two guesses ended the code early: %v", err)
 	}

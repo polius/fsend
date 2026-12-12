@@ -107,6 +107,9 @@ func acceptCounting(ctx context.Context, ln accepter, key string, budget *pairBu
 		if !errors.Is(err, quicconn.ErrHandshakeFailed) {
 			return nil, err // the listener itself failed
 		}
+		if errors.Is(err, quicconn.ErrMalformedPake) {
+			continue // malformed framing never reached the PAKE: no guess
+		}
 		if errors.Is(err, fserrors.ErrPeerAuthFailed) && budget.fail(key) {
 			return nil, fmt.Errorf("%w: %v", fserrors.ErrTooManyPairingFailures, err)
 		}

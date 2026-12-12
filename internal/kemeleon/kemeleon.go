@@ -108,6 +108,11 @@ var kr = [42]byte{
 // CoinBytes. coins MUST be uniformly random and kept secret: with known
 // coins the encoding is a verifier for the key.
 //
+// EncodeEk returns ErrInvalidKey if a 12-bit input coefficient is not in
+// [0,q). ML-BUA-sKEM KeyGen always passes a canonical ML-KEM key, so its
+// encoding cannot fail; the check is a defensive assertion for other
+// callers, on the public ek and not on the secret coins.
+//
 // out is unspecified when EncodeEk returns an error.
 func EncodeEk(out, ek, coins []byte) error {
 	if len(out) != EncodedKeyBytes || len(ek) != EncapsulationKeyBytes || len(coins) != CoinBytes {

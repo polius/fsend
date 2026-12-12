@@ -99,6 +99,10 @@ CPACEOQUAKE_DIFFERENTIAL=/path/to/corpus.txt \
   failure returns a random key and `ok=false`.
 - `key1` is used only as OQUAKE's `secret_context` and in the final KDF;
   it is never sent or confirmed.
+- The client state keeps `prs` for OQUAKE.Respond; the server state does
+  not retain the password or the secret context. `Destroy` clears the
+  password and key1; the CPace private scalar and the expanded ML-KEM key
+  cannot be zeroized through the standard library.
 
 ## Limitations
 

@@ -85,6 +85,9 @@ OQUAKE_DIFFERENTIAL=/path/to/corpus.txt \
   failure.
 - The Kemeleon and ML-BUA-sKEM layers are the ones measured in Gate 1 and
   Gate 2. HKDF-SHA-256 and ML-KEM are the standard library implementations.
+- `State.Destroy` clears the effective password, seed, and `s`; the
+  expanded ML-KEM decapsulation key cannot be zeroized through the
+  standard library. `Init` destroys its temporary `KeyPair` seed copy.
 - `Finish` uses the decapsulation key expanded once in `Init`/`Respond`; it
   does not call `mlkem.NewDecapsulationKey1024` per finish. Two-keypair
   dudect is clean at 7.14 M samples, max t 1.82.

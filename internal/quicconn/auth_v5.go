@@ -18,15 +18,17 @@ import (
 	"github.com/polius/fsend/internal/pqkdf"
 )
 
-// exporterLabelV5 binds the v5 PAKE to the TLS session. The binding input
-// changed (public_context includes the role identifiers), so the label is
-// distinct from v3's.
-const exporterLabelV5 = "EXPORTER-fsend-channel-binding-v4"
-
 const (
 	v5Msg1Len = cpaceoquake.Msg1Size // 34
 	v5Msg2Len = cpaceoquake.Msg2Size // 1694
 	v5Msg3Len = cpaceoquake.Msg3Size // 1600
+
+	// v5Prelude announces the control stream before the first PAKE
+	// message. It is not a PAKE message. A non-zero value lets a v5
+	// receiver distinguish a v3/v2 framed message (whose first byte is
+	// the high length byte, 0x00) and return ErrIncompatibleVersion
+	// instead of desynchronising.
+	v5Prelude = 0xA5
 )
 
 // U is the receiver (CPace client); S is the sender (CPace server).
@@ -57,7 +59,7 @@ func authenticatePeerV5(tlsState tls.ConnectionState, control io.ReadWriter, cod
 	if err := checkGroup(tlsState); err != nil {
 		return nil, err
 	}
-	exporter, err := tlsState.ExportKeyingMaterial(exporterLabelV5, nil, exporterLen)
+	exporter, err := tlsState.ExportKeyingMaterial(exporterLabel, nil, exporterLen)
 	if err != nil {
 		return nil, fmt.Errorf("auth: tls exporter: %w", err)
 	}
@@ -69,14 +71,11 @@ func authenticatePeerV5(tlsState tls.ConnectionState, control io.ReadWriter, cod
 	// any PAKE message, so the sender writes one prelude byte and the
 	// receiver consumes it. It is not part of any PAKE message.
 	if r == roleSender {
-		if _, err := control.Write([]byte{0}); err != nil {
+		if _, err := control.Write([]byte{v5Prelude}); err != nil {
 			return nil, fmt.Errorf("auth: prime control: %w", err)
 		}
-	} else {
-		var prelude [1]byte
-		if _, err := io.ReadFull(control, prelude[:]); err != nil {
-			return nil, fmt.Errorf("auth: read control prelude: %w", err)
-		}
+	} else if err := readV5Prelude(control); err != nil {
+		return nil, err
 	}
 
 	if r == roleReceiver {
@@ -108,7 +107,7 @@ func authenticatePeerV5(tlsState tls.ConnectionState, control io.ReadWriter, cod
 			return nil, fmt.Errorf("%w: %v", fserrors.ErrPeerAuthFailed, err)
 		}
 		if err := writeFramed(control, msg3); err != nil {
-			return nil, fmt.Errorf("auth: send msg3: %w", err)
+			return nil, v5WriteError(err)
 		}
 
 		want := confirmTagV5(key, exporter, wire1, wire2, msg3)
@@ -165,6 +164,47 @@ func authenticatePeerV5(tlsState tls.ConnectionState, control io.ReadWriter, cod
 	return sessionBinding(key, exporter), nil
 }
 
+// v5WriteError classifies a failed msg3 write. A sender that read msg3
+// and rejected h closes with the handshake-failed code; that is a failed
+// PAKE. Anything else means we cannot know whether msg3 arrived.
+func v5WriteError(err error) error {
+	if peerRejected(err) {
+		return fmt.Errorf("%w: %v", fserrors.ErrPeerAuthFailed, err)
+	}
+	return fmt.Errorf("%w: %w", ErrUnconfirmed, err)
+}
+
+// readV5Prelude consumes the sender's stream prelude. If the peer is
+// instead a v2/v3 sender, it has written a framed PAKE message first;
+// classify that message and return ErrIncompatibleVersion before sending
+// msg1, so the receiver does not desynchronise or charge a guess.
+func readV5Prelude(r io.Reader) error {
+	var first [1]byte
+	if _, err := io.ReadFull(r, first[:]); err != nil {
+		return fmt.Errorf("auth: read control prelude: %w", err)
+	}
+	if first[0] == v5Prelude {
+		return nil
+	}
+	var second [1]byte
+	if _, err := io.ReadFull(r, second[:]); err != nil {
+		return fmt.Errorf("auth: read control prelude: %w", err)
+	}
+	n := int(first[0])<<8 | int(second[0])
+	if n == 0 || n > maxPakeMsgLen {
+		return fmt.Errorf("%w: %w: malformed legacy frame", fserrors.ErrPeerAuthFailed, ErrMalformedPake)
+	}
+	body := make([]byte, n)
+	if _, err := io.ReadFull(r, body); err != nil {
+		return fmt.Errorf("auth: read control prelude: %w", err)
+	}
+	if err := checkV5Header(body, n); err != nil {
+		return err
+	}
+	// A valid v5 message before the prelude is a protocol violation.
+	return fmt.Errorf("%w: %w: v5 message before prelude", fserrors.ErrPeerAuthFailed, ErrMalformedPake)
+}
+
 // checkV5Header rejects v2/v3 peers before they can consume a guess, and
 // validates the suite/version and total length.
 func checkV5Header(msg []byte, wantLen int) error {
@@ -174,13 +214,13 @@ func checkV5Header(msg []byte, wantLen int) error {
 	case len(msg) >= 2 && msg[0] == suiteCPace:
 		return fmt.Errorf("%w: peer speaks protocol v3", fserrors.ErrIncompatibleVersion)
 	case len(msg) < 2:
-		return fmt.Errorf("%w: malformed pake message (%d bytes)", fserrors.ErrPeerAuthFailed, len(msg))
+		return fmt.Errorf("%w: %w: malformed pake message (%d bytes)", fserrors.ErrPeerAuthFailed, ErrMalformedPake, len(msg))
 	case msg[0] != suiteOQUAKE:
-		return fmt.Errorf("%w: unknown pake suite %q", fserrors.ErrPeerAuthFailed, msg[0])
+		return fmt.Errorf("%w: %w: unknown pake suite %q", fserrors.ErrPeerAuthFailed, ErrMalformedPake, msg[0])
 	case msg[1] != suiteVersion:
 		return fmt.Errorf("%w: peer uses PAKE suite version %d", fserrors.ErrIncompatibleVersion, msg[1])
 	case len(msg) != wantLen:
-		return fmt.Errorf("%w: malformed pake message (%d bytes)", fserrors.ErrPeerAuthFailed, len(msg))
+		return fmt.Errorf("%w: %w: malformed pake message (%d bytes)", fserrors.ErrPeerAuthFailed, ErrMalformedPake, len(msg))
 	}
 	return nil
 }

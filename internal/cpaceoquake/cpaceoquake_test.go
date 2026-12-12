@@ -9,6 +9,7 @@ import (
 	crand "crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"os"
 	"strings"
@@ -528,4 +529,132 @@ func coinsFromM(t *testing.T, ek []byte, ms []*big.Int) []byte {
 		coins = append(coins, buf...)
 	}
 	return coins
+}
+
+func TestLvDecodeErrors(t *testing.T) {
+	cases := [][]byte{
+		nil,
+		{0},
+		{0, 32},
+		{0, 33, 1, 2, 3},
+		{0, 32, 1, 2, 3},
+	}
+	for _, b := range cases {
+		if _, _, ok := lvDecode(b); ok {
+			t.Fatalf("lvDecode accepted %x", b)
+		}
+	}
+	if v, rest, ok := lvDecode([]byte{0, 2, 7, 8, 9}); !ok || len(v) != 2 || len(rest) != 1 {
+		t.Fatalf("valid lvDecode: %x %x %v", v, rest, ok)
+	}
+}
+
+func TestInitRespondErrors(t *testing.T) {
+	dst := mustHex(t, testDST)
+	if _, _, err := Init(dst, nil, nil, nil, nil); err == nil {
+		t.Fatal("Init accepted nil randomness")
+	}
+	if _, _, err := Respond(dst, nil, nil, nil, make([]byte, Msg1Size), nil); err == nil {
+		t.Fatal("Respond accepted nil randomness")
+	}
+	zero := make([]byte, Msg1Size)
+	if _, _, err := Respond(dst, nil, nil, nil, zero, crand.Reader); err != ErrSize {
+		t.Fatalf("malformed msg1: %v", err)
+	}
+	shortLen := append([]byte{0, 31}, make([]byte, 32)...)
+	if _, _, err := Respond(dst, nil, nil, nil, shortLen, crand.Reader); err != ErrSize {
+		t.Fatalf("short Yb length: %v", err)
+	}
+
+	client, _, err := Init(dst, []byte("pw"), nil, nil, crand.Reader)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer client.Destroy()
+	if _, _, _, err := InitiatorFinish(client, make([]byte, Msg2Size)); err != ErrSize {
+		t.Fatalf("malformed msg2: %v", err)
+	}
+	server, _, err := Respond(dst, []byte("pw"), nil, nil, func() []byte {
+		m := make([]byte, Msg1Size)
+		m[1] = 32
+		return m
+	}(), crand.Reader)
+	if err == nil {
+		server.Destroy()
+		t.Fatal("Respond accepted an empty Ya")
+	}
+}
+
+func TestWrongRoleStateErrors(t *testing.T) {
+	dst := mustHex(t, testDST)
+	client, msg1, err := Init(dst, []byte("pw"), nil, nil, crand.Reader)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer client.Destroy()
+	server, _, err := Respond(dst, []byte("pw"), nil, nil, msg1, crand.Reader)
+	if err != nil {
+		t.Fatalf("Respond: %v", err)
+	}
+	defer server.Destroy()
+	if _, _, _, err := ResponderFinish(client, make([]byte, Msg3Size)); err != ErrSize {
+		t.Fatalf("client state in ResponderFinish: %v", err)
+	}
+	if _, _, _, err := InitiatorFinish(server, make([]byte, Msg2Size)); err != ErrSize {
+		t.Fatalf("server state in InitiatorFinish: %v", err)
+	}
+	client.Destroy()
+	client.Destroy()
+	server.Destroy()
+	server.Destroy()
+}
+
+type errReader struct{}
+
+func (errReader) Read([]byte) (int, error) { return 0, errors.New("read failed") }
+
+func TestReaderErrors(t *testing.T) {
+	dst := mustHex(t, testDST)
+	if _, _, err := Init(dst, nil, nil, nil, errReader{}); err == nil {
+		t.Fatal("Init accepted a failing reader")
+	}
+	if _, _, err := Respond(dst, nil, nil, nil, make([]byte, Msg1Size), errReader{}); err == nil {
+		t.Fatal("Respond accepted a failing reader")
+	}
+}
+
+func TestInitiatorFinishLowOrder(t *testing.T) {
+	dst := mustHex(t, testDST)
+	client, _, err := Init(dst, []byte("pw"), nil, nil, crand.Reader)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer client.Destroy()
+	msg2 := pqkdf.Concat(pqkdf.LV(make([]byte, 32)), make([]byte, oquake.InitMsgSize))
+	if _, _, _, err := InitiatorFinish(client, msg2); err == nil {
+		t.Fatal("InitiatorFinish accepted the neutral element")
+	}
+}
+
+func TestPublicContextBinding(t *testing.T) {
+	dst := mustHex(t, testDST)
+	client, msg1, err := Init(dst, []byte("pw"), []byte("ctxA"), nil, crand.Reader)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer client.Destroy()
+	server, msg2, err := Respond(dst, []byte("pw"), []byte("ctxB"), nil, msg1, crand.Reader)
+	if err != nil {
+		t.Fatalf("Respond: %v", err)
+	}
+	defer server.Destroy()
+	_, msg3, _, err := InitiatorFinish(client, msg2)
+	if err != nil {
+		t.Fatalf("InitiatorFinish: %v", err)
+	}
+	if _, _, ok, err := ResponderFinish(server, msg3); err != nil {
+		t.Fatalf("ResponderFinish: %v", err)
+	} else if ok {
+		t.Fatal("different public contexts authenticated")
+	}
 }

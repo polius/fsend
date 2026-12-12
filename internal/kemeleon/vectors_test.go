@@ -2,11 +2,12 @@
 
 package kemeleon
 
-// Appendix E.1.2 (ML-BUA-sKEM-1024) of draft-vos-cfrg-pqpake-03,
-// copied from the C reference's test_vectors.h (which generated them
-// from the draft with gen_vectors.py). Checked in so no test fetches
-// anything: upk is the Kemeleon encoding, ek the ML-KEM-1024 key it
-// decodes to, and coins the secret draw that reproduces upk.
+// Appendix E.1.2 (ML-BUA-sKEM-1024) of draft-vos-cfrg-pqpake-04 (the
+// value is unchanged from -03), copied from the C reference's
+// test_vectors.h (which generated it from the draft with gen_vectors.py).
+// Checked in so no test fetches anything: upk is the Kemeleon encoding,
+// ek the ML-KEM-1024 key it decodes to, and coins the secret draw that
+// reproduces upk.
 const (
 	e12Upk = "" +
 		"cae21f6d19d97c5a36e7477de94182eea3b4d3965d1c0a4d14ca0f7b9e580ef2" +

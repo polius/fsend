@@ -5,7 +5,10 @@ package quicconn
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"io"
 	"testing"
@@ -62,7 +65,7 @@ func dialRawV5(t *testing.T, addr, code string) *rawV5Peer {
 		t.Fatalf("read prelude: %v", err)
 	}
 	tlsState := c.ConnectionState().TLS
-	p.exporter, err = tlsState.ExportKeyingMaterial(exporterLabelV5, nil, exporterLen)
+	p.exporter, err = tlsState.ExportKeyingMaterial(exporterLabel, nil, exporterLen)
 	if err != nil {
 		t.Fatalf("exporter: %v", err)
 	}
@@ -160,9 +163,36 @@ func TestV5Sender_RightHSendsMsg4(t *testing.T) {
 	if _, err := io.ReadFull(p.ctrl, tag); err != nil {
 		t.Fatalf("read msg4: %v", err)
 	}
-	want := confirmTagV5(key, p.exporter, p.wire1, p.wire2, msg3)
+	want := independentConfirmTag(key, p.exporter, p.wire1, p.wire2, msg3)
 	if !bytes.Equal(tag, want) {
 		t.Fatalf("msg4 mismatch\n got %x\nwant %x", tag, want)
+	}
+	// The tag must bind each transcript field and the exporter.
+	for _, c := range []struct {
+		name string
+		mut  []byte
+	}{
+		{"msg1", p.wire1},
+		{"msg2", p.wire2},
+		{"msg3", msg3},
+		{"exporter", p.exporter},
+	} {
+		changed := append([]byte(nil), c.mut...)
+		changed[0] ^= 1
+		var got []byte
+		switch c.name {
+		case "msg1":
+			got = independentConfirmTag(key, p.exporter, changed, p.wire2, msg3)
+		case "msg2":
+			got = independentConfirmTag(key, p.exporter, p.wire1, changed, msg3)
+		case "msg3":
+			got = independentConfirmTag(key, p.exporter, p.wire1, p.wire2, changed)
+		case "exporter":
+			got = independentConfirmTag(key, changed, p.wire1, p.wire2, msg3)
+		}
+		if bytes.Equal(got, tag) {
+			t.Fatalf("msg4 did not bind %s", c.name)
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -224,4 +254,98 @@ func FuzzCheckV5Header(f *testing.F) {
 	f.Fuzz(func(t *testing.T, msg []byte) {
 		_ = checkV5Header(msg, v5Msg1Len)
 	})
+}
+
+// independentConfirmTag constructs msg4 without using confirmTagV5, so a
+// missing or reordered transcript field is caught.
+func independentConfirmTag(key, exporter, msg1, msg2, msg3 []byte) []byte {
+	mac := hmac.New(sha256.New, key)
+	mac.Write(exporter)
+	mac.Write([]byte(dirSenderToReceiver))
+	for _, m := range [][]byte{msg1, msg2, msg3} {
+		var hdr [4]byte
+		binary.BigEndian.PutUint32(hdr[:], uint32(len(m)))
+		mac.Write(hdr[:])
+		mac.Write(m)
+	}
+	return mac.Sum(nil)
+}
+
+func wireFrame(body []byte) []byte {
+	out := make([]byte, 2+len(body))
+	binary.BigEndian.PutUint16(out, uint16(len(body)))
+	copy(out[2:], body)
+	return out
+}
+
+func TestV5Sender_MalformedNoPenalty(t *testing.T) {
+	ln, err := ListenAddr("127.0.0.1:0", "abc-defg-hjk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := quic.DialAddr(ctx, ln.ln.Addr().String(), ReceiverTLSConfig(), QuicConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseWithError(0, "")
+	ctrl, err := c.AcceptStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prelude [1]byte
+	if _, err := io.ReadFull(ctrl, prelude[:]); err != nil {
+		t.Fatalf("read prelude: %v", err)
+	}
+	// A well-framed message with an unknown suite never reaches the PAKE.
+	bad := append([]byte{'X', suiteVersion}, make([]byte, 32)...)
+	if err := writeFramed(ctrl, bad); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ln.Accept(ctx); !errors.Is(err, fserrors.ErrPeerAuthFailed) || !errors.Is(err, ErrMalformedPake) {
+		t.Fatalf("got %v, want ErrPeerAuthFailed+ErrMalformedPake", err)
+	}
+	if n, pen := failsRunV5(ln); n != 0 || pen {
+		t.Fatalf("failsRun = %d, penalised = %v; malformed framing must not penalise", n, pen)
+	}
+}
+
+func TestReadFramedV5(t *testing.T) {
+	if _, err := readFramed(bytes.NewReader([]byte{0, 0}), maxPakeMsgLen); !errors.Is(err, ErrMalformedPake) {
+		t.Fatalf("empty: %v", err)
+	}
+	if _, err := readFramed(bytes.NewReader([]byte{0x08, 0x01}), maxPakeMsgLen); !errors.Is(err, ErrMalformedPake) {
+		t.Fatalf("oversized: %v", err)
+	}
+	if _, err := readFramed(bytes.NewReader([]byte{0, 4, 1, 2}), maxPakeMsgLen); err == nil {
+		t.Fatal("truncated frame accepted")
+	}
+	if b, err := readFramed(bytes.NewReader([]byte{0, 2, 9, 9}), maxPakeMsgLen); err != nil || !bytes.Equal(b, []byte{9, 9}) {
+		t.Fatalf("valid frame: %x %v", b, err)
+	}
+}
+
+func TestReadV5Prelude(t *testing.T) {
+	if err := readV5Prelude(bytes.NewReader([]byte{v5Prelude})); err != nil {
+		t.Fatalf("prelude: %v", err)
+	}
+	v3 := wireFrame(append([]byte{'C', suiteVersion}, make([]byte, 32)...))
+	if err := readV5Prelude(bytes.NewReader(v3)); !errors.Is(err, fserrors.ErrIncompatibleVersion) {
+		t.Fatalf("v3: %v", err)
+	}
+	v2 := wireFrame(append([]byte{'S'}, make([]byte, 32)...))
+	if err := readV5Prelude(bytes.NewReader(v2)); !errors.Is(err, fserrors.ErrIncompatibleVersion) {
+		t.Fatalf("v2: %v", err)
+	}
+	v5 := wireFrame(append([]byte{'Q', suiteVersion}, make([]byte, 32)...))
+	if err := readV5Prelude(bytes.NewReader(v5)); !errors.Is(err, ErrMalformedPake) {
+		t.Fatalf("v5 before prelude: %v", err)
+	}
+	if err := readV5Prelude(bytes.NewReader([]byte{0, 0})); !errors.Is(err, ErrMalformedPake) {
+		t.Fatalf("empty legacy frame: %v", err)
+	}
 }

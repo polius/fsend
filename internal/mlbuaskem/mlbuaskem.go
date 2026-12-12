@@ -70,6 +70,14 @@ func NewKey(seed, coins []byte) (*KeyPair, error) {
 	return &KeyPair{SK: dk.Bytes(), Upk: upk, dk: dk}, nil
 }
 
+// Destroy clears the seed and drops the expanded key reference. The
+// expanded key cannot be zeroized through the standard library.
+func (kp *KeyPair) Destroy() {
+	clear(kp.SK)
+	kp.SK = nil
+	kp.dk = nil
+}
+
 // DecapsulationKey returns the expanded decapsulation key. Expanding a
 // seed is relatively expensive and, in Go 1.27.5, its timing follows the
 // public matrix seed rho (sampleNTT's rejection loop), so callers that

@@ -74,6 +74,7 @@ func Init(dst, prs, publicContext, secretContext []byte, rnd io.Reader) (*State,
 	if err != nil {
 		return nil, nil, err
 	}
+	defer kp.Destroy()
 	r := make([]byte, Nr)
 	if _, err := io.ReadFull(rnd, r); err != nil {
 		return nil, nil, err
@@ -160,9 +161,11 @@ func respond(dst, prs, publicContext, secretContext, initMsg []byte, encaps Enca
 
 // Finish checks the responder message. On any failure it returns a
 // fresh random key and ok=false. th is computed over the received
-// message in either case.
+// message in either case. ok is the responder's internal msg4 decision
+// bit; callers must never expose it to the peer or treat it as a
+// password oracle.
 func Finish(st *State, respMsg []byte) (key, th []byte, ok bool, err error) {
-	if st == nil || len(respMsg) != RespMsgSize {
+	if st == nil || st.dk == nil || len(respMsg) != RespMsgSize {
 		return nil, nil, false, ErrSize
 	}
 	ct := respMsg[:mlbuaskem.CiphertextSize]

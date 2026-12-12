@@ -1,11 +1,11 @@
 # v5 validation report (Gates 1–6)
 
-**Status: implementation complete through Gate 5; Gate 6 evidence collected.
-The `Finish` timing anomaly was traced to per-call ML-KEM key expansion and
-fixed by caching the expanded key. The remaining key-expansion signal was
-traced to FIPS 203 SampleNTT rejection sampling on the public matrix seed
-rho; it is not a secret-dependent leak. The public audit has not been
-performed. No v5 merge or release.**
+**Status: implementation complete through Gate 5; Gate 6 evidence and an
+independent adversarial review are complete. The `Finish` timing anomaly was
+traced to per-call ML-KEM key expansion and fixed by caching the expanded key.
+The remaining key-expansion signal is FIPS 203 SampleNTT rejection sampling
+on the public matrix seed rho; it is not a secret-dependent leak. The public
+audit has not been performed. No v5 merge or release.**
 
 The normal build is the Release 1 v3 flow. v5 lives behind the `v5` build
 tag (`go build -tags v5`). Enabling it in release builds is a deliberate
@@ -149,12 +149,59 @@ with a fixed heap/GC setup before release.
 
 ### Race
 
-`go test -race ./...` and `go test -tags v5 -race ./...` both pass.
+`go test -race ./...` and `go test -tags v5 -race ./...` both pass on the
+native arm64 host. The amd64 race detector is unusable in this environment:
+the race runtime's sanitizer allocator aborts under Docker/Rosetta. amd64
+was verified with the non-race unit suite and the full v5 e2e suite.
+
+### Self-verification beyond the vectors
+
+- **Cross-build matrix:** every release target compiles: linux amd64/arm64/
+  386/armv6/armv7/riscv64, darwin amd64/arm64, windows amd64/386, freebsd
+  amd64, openbsd amd64.
+- **amd64:** v5 packages and v5 e2e pass (linux/amd64 container); race is
+  unavailable as above.
+- **Static analysis:** `staticcheck -tags v5` is clean for the v5 packages;
+  `go vet` clean on both builds; `govulncheck` reports no called
+  vulnerabilities; `go mod verify` passes.
+- **Hardening tests:** coverage is 100% Kemeleon, 90.4% ML-BUA-sKEM, 89.0%
+  OQUAKE, 93.9% CPaceOQUAKE; checkptr and 20 shuffled repetitions pass.
+- **Independent review:** an adversarial no-edit audit against the draft found
+  no critical or major cryptographic deviation. It found and we fixed:
+  receiver msg3 write-error classification, malformed-frame budget charging,
+  unused long-lived secret copies, the v3-sender receiver desynchronisation,
+  and the v3-only exporter label in v5 data/lane paths. It also identified
+  missing receiver-side msg4 tests, an independent msg4 construction, and
+  framing/pqkdf tests; those are now added.
+
+## v5 architecture scope
+
+The dynamic constant-time evidence is strongest on **arm64** (native dudect,
+ctgrind, race, e2e) and **amd64** (functional/e2e; source/assembly; race
+unavailable). The 386/armv6/armv7/riscv64 builds compile, but we have no
+hardware or audit for their multiplication-latency behavior. The conservative
+scope is therefore:
+
+| Target | v5 | Fallback |
+|---|---|---|
+| linux/darwin amd64 | yes | — |
+| linux/darwin arm64 | yes | — |
+| 386, armv6/v7, riscv64 | no | Release 1 (v3 auth) |
+
+This is a product/release decision: a 64-bit v5 peer rejects a 32-bit v3
+peer by design, so a mixed matrix means those groups cannot pair across the
+auth version. If the project wants v5 on 32-bit/arm/riscv64, it needs hardware
+timing evidence or the audit; until then those targets should build Release 1.
+The build tag currently still compiles v5 on all targets; a build guard can
+enforce this matrix before any release.
 
 ## Outstanding
 
 - **Public audit.** This is the blocking gate. No v5 merge or release before
   an independent audit of the composition and implementation.
+- **v5 architecture scope.** amd64/arm64 are the supported v5 targets;
+  386/armv6/armv7/riscv64 stay Release 1. This is a release-matrix decision,
+  not a code unknown; the build guard is not yet applied.
 - **Go 1.27.5 key-generation timing (upstream note, not a secret leak).**
   Key generation's `sampleNTT` rejection loop branches on the public matrix
   seed rho. Same-`d`/different-`z` dudect is clean; different `d` flags. The

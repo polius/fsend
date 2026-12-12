@@ -89,25 +89,34 @@ func TestHandshakeV5_WrongCodeRejected(t *testing.T) {
 func TestCheckV5Header(t *testing.T) {
 	share := make([]byte, 32)
 	cases := []struct {
-		name string
-		msg  []byte
-		want error
+		name      string
+		msg       []byte
+		want      error
+		malformed bool
 	}{
-		{"v2", append([]byte{'S'}, share...), fserrors.ErrIncompatibleVersion},
-		{"v3", append([]byte{'C', 1}, share...), fserrors.ErrIncompatibleVersion},
-		{"future suite version", append([]byte{'Q', 9}, make([]byte, v5Msg1Len-2)...), fserrors.ErrIncompatibleVersion},
-		{"short", []byte{'Q'}, fserrors.ErrPeerAuthFailed},
-		{"bad suite", append([]byte{'X', 1}, make([]byte, v5Msg1Len-2)...), fserrors.ErrPeerAuthFailed},
-		{"wrong length", append([]byte{'Q', 1}, make([]byte, v5Msg1Len-3)...), fserrors.ErrPeerAuthFailed},
+		{"v2", append([]byte{'S'}, share...), fserrors.ErrIncompatibleVersion, false},
+		{"v3", append([]byte{'C', 1}, share...), fserrors.ErrIncompatibleVersion, false},
+		{"future suite version", append([]byte{'Q', 9}, make([]byte, v5Msg1Len-2)...), fserrors.ErrIncompatibleVersion, false},
+		{"short", []byte{'Q'}, fserrors.ErrPeerAuthFailed, true},
+		{"bad suite", append([]byte{'X', 1}, make([]byte, v5Msg1Len-2)...), fserrors.ErrPeerAuthFailed, true},
+		{"wrong length", append([]byte{'Q', 1}, make([]byte, v5Msg1Len-3)...), fserrors.ErrPeerAuthFailed, true},
+		{"empty", nil, fserrors.ErrPeerAuthFailed, true},
 	}
 	for _, c := range cases {
-		if err := checkV5Header(c.msg, v5Msg1Len); !errors.Is(err, c.want) {
+		err := checkV5Header(c.msg, v5Msg1Len)
+		if !errors.Is(err, c.want) {
 			t.Errorf("%s: err = %v, want %v", c.name, err, c.want)
+		}
+		if malformed := errors.Is(err, ErrMalformedPake); malformed != c.malformed {
+			t.Errorf("%s: malformed = %v, want %v (%v)", c.name, malformed, c.malformed, err)
 		}
 	}
 	valid := append([]byte{'Q', 1}, make([]byte, v5Msg1Len-2)...)
 	if err := checkV5Header(valid, v5Msg1Len); err != nil {
 		t.Errorf("valid msg1 rejected: %v", err)
+	}
+	if err := checkV5Header(valid, v5Msg2Len); !errors.Is(err, fserrors.ErrPeerAuthFailed) {
+		t.Errorf("msg1 accepted as msg2: %v", err)
 	}
 }
 

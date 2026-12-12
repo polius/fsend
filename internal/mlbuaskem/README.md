@@ -87,6 +87,9 @@ MLBUASKEM_DIFFERENTIAL=/path/to/corpus.txt \
 - The timing evidence for the Kemeleon part is in
   `../kemeleon/GATE1.md`; this package adds no secret-dependent branching of
   its own.
+- `KeyPair.Destroy` clears the seed and drops the expanded-key reference;
+  the expanded `mlkem.DecapsulationKey1024` cannot be zeroized through the
+  standard library.
 - Gate 6 found that `mlkem.NewDecapsulationKey1024(seed)` in Go 1.27.5 has
   a seed-dependent timing signal. It follows the public matrix seed rho:
   `sampleNTT`'s FIPS 203 rejection loop branches on rho, while the secret

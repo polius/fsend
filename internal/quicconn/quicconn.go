@@ -353,7 +353,7 @@ func (l *Listener) handshakeDone(err error) {
 	switch {
 	case err == nil:
 		l.failsRun, l.nextStart = 0, time.Time{}
-	case errors.Is(err, fserrors.ErrPeerAuthFailed):
+	case errors.Is(err, fserrors.ErrPeerAuthFailed) && !errors.Is(err, ErrMalformedPake):
 		l.failsRun++
 		l.nextStart = time.Now().Add(failPenalty(l.failsRun))
 	}

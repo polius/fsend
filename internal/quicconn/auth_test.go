@@ -21,8 +21,8 @@ func TestReadFramed_RejectsEmptyFrame(t *testing.T) {
 	var hdr [2]byte
 	binary.BigEndian.PutUint16(hdr[:], 0)
 	_, err := readFramed(bytes.NewReader(hdr[:]), maxPakeMsgLen)
-	if err == nil {
-		t.Fatal("expected error on zero-length frame, got nil")
+	if !errors.Is(err, ErrMalformedPake) {
+		t.Fatalf("empty frame: err = %v, want ErrMalformedPake", err)
 	}
 }
 
@@ -70,19 +70,24 @@ func TestHandshake_WrongCodeRejected(t *testing.T) {
 func TestParsePakeMsg(t *testing.T) {
 	share := make([]byte, 32)
 	cases := []struct {
-		name string
-		msg  []byte
-		want error
+		name      string
+		msg       []byte
+		want      error
+		malformed bool
 	}{
-		{"v2 spake2", append([]byte{'S'}, share...), fserrors.ErrIncompatibleVersion},
-		{"future version", append([]byte{'C', 9}, share...), fserrors.ErrIncompatibleVersion},
-		{"short", []byte{'C', 1, 1}, fserrors.ErrPeerAuthFailed},
-		{"long", append([]byte{'C', 1, 0}, share...), fserrors.ErrPeerAuthFailed},
-		{"bad suite", append([]byte{'X', 1}, share...), fserrors.ErrPeerAuthFailed},
+		{"v2 spake2", append([]byte{'S'}, share...), fserrors.ErrIncompatibleVersion, false},
+		{"future version", append([]byte{'C', 9}, share...), fserrors.ErrIncompatibleVersion, false},
+		{"short", []byte{'C', 1, 1}, fserrors.ErrPeerAuthFailed, true},
+		{"long", append([]byte{'C', 1, 0}, share...), fserrors.ErrPeerAuthFailed, true},
+		{"bad suite", append([]byte{'X', 1}, share...), fserrors.ErrPeerAuthFailed, true},
 	}
 	for _, c := range cases {
-		if _, err := parsePakeMsg(c.msg); !errors.Is(err, c.want) {
+		_, err := parsePakeMsg(c.msg)
+		if !errors.Is(err, c.want) {
 			t.Errorf("%s: err = %v, want %v", c.name, err, c.want)
+		}
+		if malformed := errors.Is(err, ErrMalformedPake); malformed != c.malformed {
+			t.Errorf("%s: malformed = %v, want %v (%v)", c.name, malformed, c.malformed, err)
 		}
 	}
 	if got, err := parsePakeMsg(append([]byte{'C', 1}, share...)); err != nil || len(got) != 32 {

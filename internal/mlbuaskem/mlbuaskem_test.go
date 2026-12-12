@@ -9,6 +9,7 @@ import (
 	crand "crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"os"
 	"testing"
@@ -377,4 +378,68 @@ func FuzzDecaps(f *testing.F) {
 			t.Fatalf("Decaps: %v", err)
 		}
 	})
+}
+
+func TestGenerateKeyShortReader(t *testing.T) {
+	for _, n := range []int{0, 10, SeedSize, SeedSize + CoinsSize - 1} {
+		if _, err := GenerateKey(bytes.NewReader(make([]byte, n))); err == nil {
+			t.Fatalf("GenerateKey accepted a %d-byte reader", n)
+		}
+	}
+}
+
+func TestDecapsulateErrors(t *testing.T) {
+	kp, err := GenerateKey(crand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	if _, err := kp.Decapsulate(make([]byte, CiphertextSize-1)); err != ErrSize {
+		t.Fatalf("short ciphertext: %v", err)
+	}
+	lit := &KeyPair{SK: make([]byte, SeedSize-1)}
+	if lit.DecapsulationKey() != nil {
+		t.Fatal("invalid seed produced an expanded key")
+	}
+	if _, err := lit.Decapsulate(make([]byte, CiphertextSize)); err != ErrSize {
+		t.Fatalf("invalid seed: %v", err)
+	}
+}
+
+type errReader struct{}
+
+func (errReader) Read([]byte) (int, error) { return 0, errors.New("read failed") }
+
+func TestGenerateKeyReaderError(t *testing.T) {
+	if _, err := GenerateKey(errReader{}); err == nil {
+		t.Fatal("GenerateKey accepted a failing reader")
+	}
+}
+
+func TestKeyPairDestroy(t *testing.T) {
+	kp, err := GenerateKey(crand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	dk := kp.DecapsulationKey()
+	k, ct, err := Encaps(kp.Upk)
+	if err != nil {
+		t.Fatalf("Encaps: %v", err)
+	}
+	kp.Destroy()
+	for i, b := range kp.SK {
+		if b != 0 {
+			t.Fatalf("SK[%d] = %d after Destroy", i, b)
+		}
+	}
+	if kp.dk != nil {
+		t.Fatal("Destroy did not drop the expanded-key reference")
+	}
+	if _, err := kp.Decapsulate(ct); err != ErrSize {
+		t.Fatalf("Decapsulate after Destroy: %v", err)
+	}
+	// A previously obtained expanded key is independent of the seed.
+	got, err := dk.Decapsulate(ct)
+	if err != nil || !bytes.Equal(got, k) {
+		t.Fatalf("cached expanded key after Destroy: %v", err)
+	}
 }
