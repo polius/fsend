@@ -51,10 +51,10 @@ keyless) and publishes build-provenance attestations. The binaries carry
 no Apple or Microsoft code signature, so a browser download meets
 Gatekeeper or SmartScreen.
 ⁸ croc's experimental `--pake pq` (or `auto` with a PQ-capable peer)
-runs draft CPaceOQUAKE with P-384/ML-KEM-1024 through the unaudited
-`pqpake` library; `auto` falls back to classical SPAKE2 for older peers.
-The data keys follow the PAKE. Neither project has a completed public
-audit of its PQ authentication.
+uses a post-quantum PAKE with P-384/ML-KEM-1024; `auto` falls back to
+classical SPAKE2 for older peers. The data keys follow the PAKE. That
+path is experimental and unaudited. fsend has not shipped a post-quantum
+PAKE yet; its v5 work will require a public audit.
 
 ## What sets fsend apart
 
