@@ -138,10 +138,10 @@ with a fixed heap/GC setup before release.
 | `FuzzEncaps` | 74,862 |
 | `FuzzDecaps` | 52,694 |
 | `FuzzRespond` (OQUAKE) | 56,533 |
-| `FuzzFinish` (OQUAKE) | 85,458 |
+| `FuzzFinish` (OQUAKE) | 96,968 |
 | `FuzzRespond` (CPaceOQUAKE) | 7.1 M |
-| `FuzzInitiatorFinish` | 94,996 |
-| `FuzzResponderFinish` | 762,564 |
+| `FuzzInitiatorFinish` | 97,336 |
+| `FuzzResponderFinish` | 64,412 |
 | `FuzzCheckV5Header` | 3.6 M |
 | `FuzzParsePakeMsg` (v3) | 2.9 M |
 
