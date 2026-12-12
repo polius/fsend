@@ -1,4 +1,4 @@
-//go:build kemeleon
+//go:build kemeleon || v5
 
 // Package kemeleon implements the Kemeleon encoding of ML-KEM-1024
 // encapsulation keys (draft-irtf-cfrg-kemeleon-02, Section 4.2) in the

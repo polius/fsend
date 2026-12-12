@@ -1,4 +1,4 @@
-//go:build kemeleon
+//go:build kemeleon || v5
 
 package kemeleon
 
