@@ -1,5 +1,3 @@
-//go:build v5
-
 // Package cpaceoquake implements the CPaceOQUAKE hybrid PAKE from
 // draft-vos-cfrg-pqpake-04, Section 7, with CPace over X25519/SHA-512
 // (Appendix B) as Stage 1 and OQUAKE over ML-BUA-sKEM-1024 as Stage 2.
@@ -10,7 +8,7 @@
 // from OQUAKE's key, OQUAKE's transcript hash, and CPace's ISK; key1 is
 // never confirmed or used alone.
 //
-// This package is not audited. It is behind the v5 build tag.
+// This package is not audited. It is part of the default v5 auth path.
 package cpaceoquake
 
 import (

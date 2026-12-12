@@ -83,8 +83,8 @@ margin). The receiver refuses a sender that claims no password when it
 expects one.
 
 **Status.** v5 CPaceOQUAKE is new and has not been independently audited.
-The implementation, vectors, functional matrix, and residual-risk
-acceptance are in [v5-validation.md](v5-validation.md).
+The implementation and vectors are in the repository; the public audit has
+not been performed.
 
 **Not covered.** The HTTPS connection to the pairing server uses Go's
 defaults, and the server sees metadata. The TLS certificate is Ed25519,

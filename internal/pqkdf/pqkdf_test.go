@@ -1,5 +1,3 @@
-//go:build v5
-
 package pqkdf
 
 import (

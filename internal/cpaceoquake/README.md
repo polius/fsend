@@ -1,8 +1,7 @@
 # CPaceOQUAKE (v5 Gate 4)
 
-**Status: Gate 4 implemented and validated; not audited; not integrated.**
-This package is behind the `v5` build tag and is absent from every normal
-build.
+**Status: Gate 4 implemented and validated; not audited; part of the
+default v5 authentication path.**
 
 ## What it is
 
@@ -53,11 +52,11 @@ hash. `ResponderFinish` returns the server key, the transcript hash, and
 Run from the repository root:
 
 ```sh
-go test -tags v5 -count=1 ./internal/cpaceoquake
-go test -tags v5 -race -count=1 ./internal/cpaceoquake
-go test -tags v5 -run '^$' -fuzz='^FuzzRespond$' -fuzztime=20s ./internal/cpaceoquake
-go test -tags v5 -run '^$' -fuzz='^FuzzInitiatorFinish$' -fuzztime=20s ./internal/cpaceoquake
-go test -tags v5 -run '^$' -fuzz='^FuzzResponderFinish$' -fuzztime=20s ./internal/cpaceoquake
+go test -count=1 ./internal/cpaceoquake
+go test -race -count=1 ./internal/cpaceoquake
+go test -run '^$' -fuzz='^FuzzRespond$' -fuzztime=20s ./internal/cpaceoquake
+go test -run '^$' -fuzz='^FuzzInitiatorFinish$' -fuzztime=20s ./internal/cpaceoquake
+go test -run '^$' -fuzz='^FuzzResponderFinish$' -fuzztime=20s ./internal/cpaceoquake
 ```
 
 - **E.4 vector:** `testdata/cpaceoquake-x25519-mlbuaskem1024.json` is the
@@ -88,7 +87,7 @@ The 16-case Go run is opt-in:
 
 ```sh
 CPACEOQUAKE_DIFFERENTIAL=/path/to/corpus.txt \
-  go test -tags v5 -run TestDifferentialExtended ./internal/cpaceoquake
+  go test -run TestDifferentialExtended ./internal/cpaceoquake
 ```
 
 ## Constant-time notes

@@ -1,8 +1,7 @@
 # ML-BUA-sKEM-1024 (v5 Gate 2)
 
-**Status: Gate 2 implemented and validated; not audited; not integrated.**
-This package is behind the `v5` build tag and is absent from every normal
-build.
+**Status: Gate 2 implemented and validated; not audited; part of the
+default v5 authentication path.**
 
 ## What it is
 
@@ -48,10 +47,10 @@ func (kp *KeyPair) Decapsulate(ct []byte) ([]byte, error)
 Run from the repository root:
 
 ```sh
-go test -tags v5 -count=1 ./internal/mlbuaskem
-go test -tags v5 -race -count=1 ./internal/mlbuaskem
-go test -tags v5 -run '^$' -fuzz='^FuzzEncaps$' -fuzztime=20s ./internal/mlbuaskem
-go test -tags v5 -run '^$' -fuzz='^FuzzDecaps$' -fuzztime=20s ./internal/mlbuaskem
+go test -count=1 ./internal/mlbuaskem
+go test -race -count=1 ./internal/mlbuaskem
+go test -run '^$' -fuzz='^FuzzEncaps$' -fuzztime=20s ./internal/mlbuaskem
+go test -run '^$' -fuzz='^FuzzDecaps$' -fuzztime=20s ./internal/mlbuaskem
 ```
 
 - **Published vector:** `testdata/ml-bua-skem-1024.json` is the
@@ -74,7 +73,7 @@ The 64-case Go run is opt-in:
 
 ```sh
 MLBUASKEM_DIFFERENTIAL=/path/to/corpus.txt \
-  go test -tags v5 -run TestDifferentialExtended ./internal/mlbuaskem
+  go test -run TestDifferentialExtended ./internal/mlbuaskem
 ```
 
 ## Limitations

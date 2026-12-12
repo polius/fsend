@@ -15,7 +15,7 @@ trap cleanup EXIT INT TERM
 
 mkdir -p "$build"
 cp export.go.txt "$build/export.go"
-(cd "$root" && CGO_ENABLED=1 go build -buildmode=c-archive -tags kemeleon -o "$tmp/libkemeleon_go.a" "./$(basename "$build")/export.go")
+(cd "$root" && CGO_ENABLED=1 go build -buildmode=c-archive -o "$tmp/libkemeleon_go.a" "./$(basename "$build")/export.go")
 
 run() {
   name=$1

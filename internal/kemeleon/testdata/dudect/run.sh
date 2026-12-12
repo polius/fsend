@@ -22,7 +22,7 @@ mkdir -p .build
 trap 'rm -rf "$out" .build' EXIT INT TERM
 
 cp export.go.txt .build/export.go
-go build -buildmode=c-archive -tags kemeleon -o "$out/libkemeleon_go.a" ./.build/export.go
+go build -buildmode=c-archive -o "$out/libkemeleon_go.a" ./.build/export.go
 
 build() {
   name=$1

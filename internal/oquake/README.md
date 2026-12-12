@@ -1,8 +1,7 @@
 # OQUAKE (v5 Gate 3)
 
-**Status: Gate 3 implemented and validated; not audited; not integrated.**
-This package is behind the `v5` build tag and is absent from every normal
-build.
+**Status: Gate 3 implemented and validated; not audited; part of the
+default v5 authentication path.**
 
 ## What it is
 
@@ -43,10 +42,10 @@ func (s *State) Destroy()
 Run from the repository root:
 
 ```sh
-go test -tags v5 -count=1 ./internal/oquake
-go test -tags v5 -race -count=1 ./internal/oquake
-go test -tags v5 -run '^$' -fuzz='^FuzzRespond$' -fuzztime=20s ./internal/oquake
-go test -tags v5 -run '^$' -fuzz='^FuzzFinish$' -fuzztime=20s ./internal/oquake
+go test -count=1 ./internal/oquake
+go test -race -count=1 ./internal/oquake
+go test -run '^$' -fuzz='^FuzzRespond$' -fuzztime=20s ./internal/oquake
+go test -run '^$' -fuzz='^FuzzFinish$' -fuzztime=20s ./internal/oquake
 ```
 
 - **E.2 vector:** `testdata/oquake-mlbuaskem1024.json` is the published
@@ -73,7 +72,7 @@ The 32-case Go run is opt-in:
 
 ```sh
 OQUAKE_DIFFERENTIAL=/path/to/corpus.txt \
-  go test -tags v5 -run TestDifferentialExtended ./internal/oquake
+  go test -run TestDifferentialExtended ./internal/oquake
 ```
 
 ## Constant-time notes
@@ -95,7 +94,7 @@ OQUAKE_DIFFERENTIAL=/path/to/corpus.txt \
 ## Limitations
 
 - Gate 3 only. CPaceOQUAKE and the fsend integration are not implemented
-  here, and none of it is audited or reachable from a normal build.
+  here, and none of it is audited.
 - The random differential is against the Python PoC. The Zig implementation
   is validated by its own suite and the shared E.2 vector, not by a direct
   random OQUAKE differential.

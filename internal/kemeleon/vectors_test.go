@@ -1,5 +1,3 @@
-//go:build kemeleon || v5
-
 package kemeleon
 
 // Appendix E.1.2 (ML-BUA-sKEM-1024) of draft-vos-cfrg-pqpake-04 (the

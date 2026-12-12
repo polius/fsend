@@ -23,10 +23,6 @@ builds:
   - id: fsend
     binary: fsend
     main: ./cmd/fsend
-    # v5 (CPaceOQUAKE) is the release authentication flow for every target.
-    # A plain `go build` without tags still produces the v3 fallback.
-    tags:
-      - v5
     env:
       - CGO_ENABLED=0
     # Reproducible: no local paths, no build ID, and every timestamp is

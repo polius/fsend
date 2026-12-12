@@ -1,5 +1,3 @@
-//go:build v5
-
 // Package oquake implements the OQUAKE post-quantum symmetric PAKE
 // from draft-vos-cfrg-pqpake-04, Section 6, with ML-BUA-sKEM-1024 and
 // HKDF-SHA-256.
@@ -10,7 +8,7 @@
 // password oracle: the random key is the only signal, and h is the
 // first wire-visible confirmation.
 //
-// This package is not audited. It is behind the v5 build tag.
+// This package is not audited. It is part of the default v5 auth path.
 package oquake
 
 import (

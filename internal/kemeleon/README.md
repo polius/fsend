@@ -1,10 +1,9 @@
 # Kemeleon-1024 (Gate 1)
 
 **Status: Gate 1 acceptance criteria met — see [GATE1.md](GATE1.md) for the
-evidence and the limitations.** This is not an audit. The package is behind
-the `kemeleon` build tag and is absent from every normal build. Do not enable
-v5 on the strength of it: the plan still requires a public audit before v5
-is merged or released.
+evidence and the limitations.** This is not an audit. The package is part of
+the default v5 authentication path. Passing Gate 1 does not replace the
+public audit, which remains recommended.
 
 ## What it is
 
@@ -44,10 +43,10 @@ the port source and an arithmetic oracle, and no C code ships.
 ## Verification
 
 ```sh
-go test -tags kemeleon -count=1 ./internal/kemeleon
-go test -tags kemeleon -race -count=1 ./internal/kemeleon
-go test -tags kemeleon -run '^$' -fuzz='^FuzzEncodeEk$' -fuzztime=20s ./internal/kemeleon
-go test -tags kemeleon -run '^$' -fuzz='^FuzzDecodeEk$' -fuzztime=20s ./internal/kemeleon
+go test -count=1 ./internal/kemeleon
+go test -race -count=1 ./internal/kemeleon
+go test -run '^$' -fuzz='^FuzzEncodeEk$' -fuzztime=20s ./internal/kemeleon
+go test -run '^$' -fuzz='^FuzzDecodeEk$' -fuzztime=20s ./internal/kemeleon
 ./internal/kemeleon/testdata/dudect/run.sh 180
 ./internal/kemeleon/testdata/ctgrind/run.sh
 ```

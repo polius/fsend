@@ -1,5 +1,3 @@
-//go:build v5
-
 // Package pqkdf implements the KDF and transcript-hash primitives shared
 // by the v5 PAKEs: HKDF-SHA-256 with the draft's lv_encode framing and
 // TH construction.

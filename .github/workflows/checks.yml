@@ -48,13 +48,9 @@ jobs:
         run: sudo ip link set lo multicast on
       - run: go build ./...
       - run: go vet ./...
-      - run: go vet -tags v5 ./...
       - run: go build -tags brew ./...
       - run: go test -tags brew -run TestBrew -count=1 ./cmd/fsend
       - run: go test -count=1 -timeout 600s ./...
-      # v5 is the release flow; run it on every hosted OS, not just the
-      # untagged v3 fallback.
-      - run: go test -tags v5 -count=1 -timeout 900s ./...
 
   # Four release targets are 32-bit, so 32-bit runs the suite too: the
   # integer conversion lint (G115) reads the code, it doesn't run it. A
@@ -74,14 +70,11 @@ jobs:
           cache: true
       - run: sudo ip link set lo multicast on
       - run: go vet ./...
-      - run: go vet -tags v5 ./...
       - run: go test -count=1 -timeout 600s ./...
-      # Native 386 functional v5: the x86-64 runner executes i386 directly.
-      - run: go test -tags v5 -count=1 -timeout 900s ./...
 
-  # The release builds v5 for every target; keep the cross-build matrix
-  # green even though only amd64/arm64 have native v5 e2e CI.
-  v5-cross-build:
+  # The release builds every target; keep the cross-build matrix green even
+  # though only amd64/arm64 have native e2e CI.
+  cross-build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -91,7 +84,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: cross-build v5 for every release target
+      - name: cross-build every release target
         run: |
           set -eu
           outdir=$(mktemp -d)
@@ -99,10 +92,10 @@ jobs:
             out="$outdir/fsend-$goos-$goarch${goarm:+v$goarm}"
             if [ -n "$goarm" ]; then
               GOOS="$goos" GOARCH="$goarch" GOARM="$goarm" CGO_ENABLED=0 \
-                go build -tags v5 -trimpath -o "$out" ./cmd/fsend
+                go build -trimpath -o "$out" ./cmd/fsend
             else
               GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 \
-                go build -tags v5 -trimpath -o "$out" ./cmd/fsend
+                go build -trimpath -o "$out" ./cmd/fsend
             fi
             printf 'ok %s/%s%s\n' "$goos" "$goarch" "${goarm:+ v$goarm}"
           done <<'EOF'
@@ -397,7 +390,7 @@ jobs:
   # job above passed, so new jobs are gated without touching repo settings.
   ci-ok:
     if: always()
-    needs: [test, test-386, v5-cross-build, test-freebsd, race, lint, govulncheck, fuzz, deadcode, snapshot, install-sh, install-ps1, ux, workflows, coverage, docker]
+    needs: [test, test-386, cross-build, test-freebsd, race, lint, govulncheck, fuzz, deadcode, snapshot, install-sh, install-ps1, ux, workflows, coverage, docker]
     runs-on: ubuntu-latest
     steps:
       - env:

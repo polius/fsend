@@ -54,7 +54,7 @@ func TestCheckGroupAcceptsRequiredGroup(t *testing.T) {
 	}
 }
 
-// TestOldGroupPeerFailsBeforePAKE is the Release 1 compatibility line: a
+// TestOldGroupPeerFailsBeforePAKE is the old-peer compatibility line: a
 // v3 peer that offers only X25519MLKEM768 has no group in common, so the
 // TLS handshake fails and the peer never reaches the PAKE. Nothing is
 // charged to the code's three guesses, because no guess was made.

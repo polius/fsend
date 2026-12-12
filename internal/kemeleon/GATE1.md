@@ -5,7 +5,7 @@ criteria in `fsend-final-plan.md` §5.4 are met and none of the §5.5 kill
 criteria holds. This is not an audit, and it does not by itself authorize a v5
 merge or release: the plan still requires a public audit first.
 
-The code is behind `//go:build kemeleon` and is absent from every normal build.
+The code is part of the default v5 authentication path.
 
 This is our own Go implementation. `draft-vos-cfrg-pqpake` is the IETF
 specification, not a library: the repository imports no third-party PAKE
@@ -184,7 +184,7 @@ allocation" or an invalid read/write of the Go stack, not the coins. No
 Built with Go 1.27.5 `darwin/arm64`:
 
 ```sh
-go test -c -tags kemeleon -o /tmp/kemeleon.test ./internal/kemeleon
+go test -c -o /tmp/kemeleon.test ./internal/kemeleon
 go tool objdump -s 'kemeleon\.(EncodeEk|DecodeEk|vectorEncode|vectorDecode)' /tmp/kemeleon.test
 ```
 
@@ -236,12 +236,12 @@ None holds.
 ## Commands
 
 ```sh
-go test -tags kemeleon -count=1 ./internal/kemeleon
-go test -tags kemeleon -race -count=1 ./internal/kemeleon
-go test -tags kemeleon -run '^$' -fuzz='^FuzzEncodeEk$' -fuzztime=20s ./internal/kemeleon
-go test -tags kemeleon -run '^$' -fuzz='^FuzzDecodeEk$' -fuzztime=20s ./internal/kemeleon
+go test -count=1 ./internal/kemeleon
+go test -race -count=1 ./internal/kemeleon
+go test -run '^$' -fuzz='^FuzzEncodeEk$' -fuzztime=20s ./internal/kemeleon
+go test -run '^$' -fuzz='^FuzzDecodeEk$' -fuzztime=20s ./internal/kemeleon
 KEMELEON_DIFFERENTIAL=/path/to/large_corpus.txt \
-  go test -tags kemeleon -run TestDifferentialExtended ./internal/kemeleon
+  go test -run TestDifferentialExtended ./internal/kemeleon
 ./internal/kemeleon/testdata/dudect/run.sh 180
 ./internal/kemeleon/testdata/ctgrind/run.sh
 

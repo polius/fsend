@@ -1,5 +1,3 @@
-//go:build kemeleon || v5
-
 // Package kemeleon implements the Kemeleon encoding of ML-KEM-1024
 // encapsulation keys (draft-irtf-cfrg-kemeleon-02, Section 4.2) in the
 // profile that draft-vos-cfrg-pqpake needs: statistical distance
@@ -27,8 +25,8 @@
 //
 // # Status
 //
-// This package is not audited. It is behind the kemeleon build tag so it
-// is absent from every normal build. The Gate 1 acceptance checks
+// This package is not audited. It is part of the default v5 auth path.
+// The Gate 1 acceptance checks
 // (Appendix E.1.2, Python/C/Zig differentials, dudect with controls,
 // and an assembly inspection) are recorded in GATE1.md. Passing them
 // does not authorize v5: the plan still requires a public audit. See

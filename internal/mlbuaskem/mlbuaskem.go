@@ -1,5 +1,3 @@
-//go:build v5
-
 // Package mlbuaskem implements ML-BUA-sKEM-1024 as specified in
 // draft-vos-cfrg-pqpake-04, Section 4.2.1: ML-KEM with a uniform
 // public key produced by Kemeleon.
@@ -12,9 +10,8 @@
 // The Kemeleon coins are secret randomness. They MUST come from a
 // cryptographically secure source and MUST NOT be reused.
 //
-// This package is not audited. It is behind the v5 build tag and is
-// absent from every normal build. Do not ship it before the public
-// audit required by the plan.
+// This package is not audited. It is part of the default v5 auth path.
+// The public audit remains recommended.
 package mlbuaskem
 
 import (

@@ -1,5 +1,3 @@
-//go:build kemeleon || v5
-
 package kemeleon
 
 import (

@@ -1,5 +1,3 @@
-//go:build v5
-
 package quicconn
 
 // exporterLabel is the TLS 1.3 RFC 5705 keying-material exporter label
