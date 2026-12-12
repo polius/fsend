@@ -149,10 +149,11 @@ Install fsend on the other computer first, then run the code. See
 | Strength of the default code | ~45 bits | ~38 bits¹ | 16 bits | — | — |
 | Stdin and stdout streaming | ✓ | ✓ | ✗ | ✗ | ✗ |
 
-¹ croc's default `--pake auto` uses draft CPaceOQUAKE (P-384 plus
-ML-KEM-1024) when both ends support it and falls back to classical SPAKE2
-otherwise; that PQ path is experimental and unaudited. Its default code
-is three words from a 7,223-word list, about 38 bits.
+¹ croc's default `--pake auto` is post-quantum only when both ends
+support it; otherwise it falls back to classical SPAKE2 (`--pake pq`
+forces it). Its default code is three words from a 7,223-word list, about
+38 bits. fsend's v5 is post-quantum by default, with no fallback.
+[Security comparison](docs/comparison.md#security-fsend-vs-croc).
 
 **Speed** on an emulated internet link (100 Mbit/s, 30 ms round trip, 0.1%
 packet loss), fsend direct and croc through its own relay:
