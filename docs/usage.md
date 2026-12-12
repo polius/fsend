@@ -468,7 +468,7 @@ declining a transfer. A prompt that gets no input at all (cron, CI,
 | `41` | `E041` `--update` from a development build. |
 | `42` | `E042` UDP is blocked and the TCP fallback failed. |
 | `43` | `E043` `fsend doctor` found a problem. |
-| `46` | `E046` No longer used. |
+| `46` | `E046` Too many failed attempts to connect with this code; start a new transfer. |
 | `47` | `E047` The server's certificate isn't trusted (captive portal or proxy). |
 | `50` | `E050` Done, but some files were skipped. |
 | `51` | `E051` More than 4,000,000 files and folders. |
