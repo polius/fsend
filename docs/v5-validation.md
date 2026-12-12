@@ -201,7 +201,7 @@ evidence. The native jobs are prepared in `.github/workflows/arch-timing.yml`:
 
 | Target | Native path | Status |
 |---|---|---|
-| 386 | x86-64 runner / any x86_64 Linux, `DOCKER_DEFAULT_PLATFORM=linux/386` | job prepared; runs on PR or dispatch |
+| 386 | x86-64 runner / any x86_64 Linux; Kemeleon `run-docker.sh`, OQUAKE `DOCKER_DEFAULT_PLATFORM=linux/386` | job prepared; runs on PR or dispatch |
 | armv6 | self-hosted ARMv6 runner, `run-host.sh` | requires board |
 | armv7 | self-hosted ARMv7 runner, `run-host.sh` | requires board |
 | riscv64 | self-hosted RISC-V runner, `run-host.sh` | requires board |
@@ -211,7 +211,9 @@ The harnesses are `internal/kemeleon/testdata/dudect/run-host.sh` and
 `internal/oquake/testdata/dudect/run-host.sh`; both include leaky/placebo
 controls. The `expand`/`decaps` modes are public-rho diagnostics, while
 `expandz`/`decapsct` are the same-data controls. The 386 job runs the Docker
-harnesses natively (no QEMU); the board jobs run the host harnesses.
+harnesses natively (no QEMU): Kemeleon via `run-docker.sh`, OQUAKE via
+`run.sh` with `DOCKER_DEFAULT_PLATFORM=linux/386`. The board jobs run the host
+harnesses.
 
 `ctgrind` under QEMU is not usable for 32-bit Go: Memcheck 3.19 + the Go
 runtime exhausts the 32-bit address space. On arm64 it passes (native). Native
@@ -336,6 +338,7 @@ go test -tags v5 -run '^$' -fuzz='^FuzzCheckV5Header$' -fuzztime=20s ./internal/
 go test -run '^$' -fuzz='^FuzzParsePakeMsg$' -fuzztime=20s ./internal/quicconn
 
 ./internal/kemeleon/testdata/dudect/run.sh 180
+./internal/kemeleon/testdata/dudect/run-docker.sh 120
 ./internal/oquake/testdata/dudect/run.sh 120
 ./internal/kemeleon/testdata/ctgrind/run.sh
 ```

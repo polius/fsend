@@ -5,6 +5,8 @@
 set -eu
 cd "$(dirname "$0")"
 secs=${1:-120}
+cflags=
+if [ "$(go env GOARCH)" = 386 ]; then cflags=-msse2; fi
 root=$(cd ../../../.. && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/oquake-dudect-host.XXXXXX")
 build="$root/.dudect-build-$$"
@@ -19,7 +21,7 @@ run() {
   name=$1
   expected=$2
   defs=$3
-  cc -O2 -DTIME_LIMIT_SECONDS="$secs" $defs -I. -I"$tmp" -o "$tmp/$name" harness.c "$tmp/liboquake_go.a" -lm
+  cc -O2 $cflags -DTIME_LIMIT_SECONDS="$secs" $defs -I. -I"$tmp" -o "$tmp/$name" harness.c "$tmp/liboquake_go.a" -lm
   set +e
   "$tmp/$name" >"$tmp/$name.log" 2>&1
   status=$?

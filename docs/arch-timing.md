@@ -31,7 +31,7 @@ natively. A `t3.micro`/`c7i.large` with Ubuntu 24.04, Docker, and this repo is
 enough. The legacy t1/m1 32-bit AMIs are unnecessary.
 
 ```sh
-DOCKER_DEFAULT_PLATFORM=linux/386 ./internal/kemeleon/testdata/dudect/run.sh 120
+./internal/kemeleon/testdata/dudect/run-docker.sh 120
 DOCKER_DEFAULT_PLATFORM=linux/386 ./internal/oquake/testdata/dudect/run.sh 120 same
 DOCKER_DEFAULT_PLATFORM=linux/386 ./internal/oquake/testdata/dudect/run.sh 120 ct
 ```

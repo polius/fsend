@@ -15,6 +15,8 @@
 set -eu
 cd "$(dirname "$0")"
 secs=${1:-180}
+cflags=
+if [ "$(go env GOARCH)" = 386 ]; then cflags=-msse2; fi
 out=$(mktemp -d "${TMPDIR:-/tmp}/kemeleon-dudect.XXXXXX")
 mkdir -p .build
 trap 'rm -rf "$out" .build' EXIT INT TERM
@@ -25,7 +27,7 @@ go build -buildmode=c-archive -tags kemeleon -o "$out/libkemeleon_go.a" ./.build
 build() {
   name=$1
   shift
-  cc -O2 -DTIME_LIMIT_SECONDS="$secs" "$@" -I. -I"$out" -o "$out/$name" harness.c "$out/libkemeleon_go.a"
+  cc -O2 $cflags -DTIME_LIMIT_SECONDS="$secs" "$@" -I. -I"$out" -o "$out/$name" harness.c "$out/libkemeleon_go.a" -lm
 }
 
 build leaky -DLEAKY_CONTROL

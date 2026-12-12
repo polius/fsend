@@ -8,6 +8,8 @@ set -eu
 cd "$(dirname "$0")"
 secs=${1:-180}
 only=${2:-}
+cflags=
+case "${DOCKER_DEFAULT_PLATFORM:-}" in *386*) cflags=-msse2;; esac
 tag=oquake-dudect
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/oquake-dudect-src.XXXXXX")
 had_base=no
@@ -40,7 +42,7 @@ run() {
   echo "== $name (expect $expected) =="
   set +e
   docker run --rm -e GODEBUG=asyncpreemptoff=1 -e GOMAXPROCS=1 -e GOGC=100 \
-    "$tag" sh -c "cc -O2 -DTIME_LIMIT_SECONDS=$secs $defs -I. -o /tmp/dudect_$name harness.c /work/liboquake_go.a -lm && /tmp/dudect_$name"
+    "$tag" sh -c "cc -O2 $cflags -DTIME_LIMIT_SECONDS=$secs $defs -I. -o /tmp/dudect_$name harness.c /work/liboquake_go.a -lm && /tmp/dudect_$name"
   status=$?
   set -e
   if [ "$expected" = leak ]; then

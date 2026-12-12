@@ -36,7 +36,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - run: DOCKER_DEFAULT_PLATFORM=linux/386 ./internal/kemeleon/testdata/dudect/run.sh 120
+      - run: ./internal/kemeleon/testdata/dudect/run-docker.sh 120
       - run: DOCKER_DEFAULT_PLATFORM=linux/386 ./internal/oquake/testdata/dudect/run.sh 120 same
       - run: DOCKER_DEFAULT_PLATFORM=linux/386 ./internal/oquake/testdata/dudect/run.sh 120 ct
       - run: DOCKER_DEFAULT_PLATFORM=linux/386 ./internal/oquake/testdata/dudect/run.sh 60 leaky
