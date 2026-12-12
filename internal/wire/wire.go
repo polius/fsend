@@ -11,11 +11,6 @@
 // incompatible version can be detected immediately.
 package wire
 
-const (
-	protocolVersion    = 0x04
-	minProtocolVersion = 0x04
-)
-
 // ProtocolVersion is the newest wire protocol version this build speaks.
 //
 // v2: listing/classify negotiation replaces the per-file lockstep; the
@@ -32,12 +27,12 @@ const (
 // layer marks its control stream Versioned once the hellos are exchanged).
 // v4: CPaceOQUAKE replaces CPace; v5 is the only current auth flow.
 //
-// When raising it, cap the receiver in transfer's
-// TestSend_NewerBuildTalksToV3Peer at the old version.
-var ProtocolVersion byte = protocolVersion
+// When raising it, update transfer's
+// TestSend_NewerBuildSettlesOnCurrentVersion.
+const ProtocolVersion byte = 0x04
 
 // MinProtocolVersion is the oldest wire protocol version this build speaks.
-var MinProtocolVersion byte = minProtocolVersion
+const MinProtocolVersion byte = 0x04
 
 // Capability is a bit in the HELLO capability bitmap. Optional features
 // within one protocol version are gated on both peers advertising the bit.

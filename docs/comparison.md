@@ -68,7 +68,7 @@ the PAKE is bound.
 | Property | **fsend** | **croc** |
 |---|:---:|:---:|
 | PQ authentication is the default | ✓ | ~⁹ |
-| PQ encryption is the default | ✓ | ~⁹ |
+| PQ end-to-end encryption is the default | ✓ | ~⁹ |
 | No classical auth fallback | ✓ | ~⁹ |
 | PQ TLS group enforced on control and data | ✓ | ✗¹⁰ |
 | PAKE bound to the TLS session | ✓ | ~¹¹ |

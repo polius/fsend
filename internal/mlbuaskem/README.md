@@ -78,9 +78,9 @@ MLBUASKEM_DIFFERENTIAL=/path/to/corpus.txt \
 
 ## Limitations
 
-- This is Gate 2 only. OQUAKE, CPaceOQUAKE, and the fsend integration are not
-  implemented here, and none of it is audited or reachable from a normal
-  build.
+- This is Gate 2 only. OQUAKE, CPaceOQUAKE, and the fsend integration live in
+  their own packages; this package is part of the default v5 auth path. None
+  of it is audited.
 - `Encaps` and `Decaps` delegate the ML-KEM work to `crypto/mlkem`; the
   vectors validate the composition, not the FIPS 203 implementation.
 - The timing evidence for the Kemeleon part is in

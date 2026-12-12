@@ -86,6 +86,12 @@ func rawV5Sender(t *testing.T, code, mode string) (string, func()) {
 			tag[0] ^= 1
 			_, _ = ctrl.Write(tag)
 			<-done
+		case "reflect":
+			// Reflect the receiver's own confirmation bytes (msg3's h)
+			// back as msg4. The direction label and transcript must make
+			// this fail; a reflection must not authenticate the sender.
+			_, _ = ctrl.Write(wire3[len(wire3)-tagLen:])
+			<-done
 		case "good":
 			_, _ = ctrl.Write(tag)
 			// senderHandshake opens the data stream and primes it after
@@ -110,6 +116,21 @@ func TestV5Receiver_BadMsg4Rejected(t *testing.T) {
 	if err == nil {
 		res.Close()
 		t.Fatal("receiver accepted a bad msg4")
+	}
+	if !errors.Is(err, fserrors.ErrPeerAuthFailed) {
+		t.Fatalf("got %v, want ErrPeerAuthFailed", err)
+	}
+}
+
+func TestV5Receiver_ReflectedHRejected(t *testing.T) {
+	addr, stop := rawV5Sender(t, "abc-defg-hjk", "reflect")
+	defer stop()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	res, err := Dial(ctx, addr, "abc-defg-hjk")
+	if err == nil {
+		res.Close()
+		t.Fatal("receiver accepted a reflected h as msg4")
 	}
 	if !errors.Is(err, fserrors.ErrPeerAuthFailed) {
 		t.Fatalf("got %v, want ErrPeerAuthFailed", err)

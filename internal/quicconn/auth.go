@@ -40,13 +40,9 @@ const (
 	roleReceiver
 )
 
-// Direction labels mixed into the confirmation HMAC. Distinct per
-// direction so a tag one side sends can never be replayed back as the
-// tag the other side expects.
-const (
-	dirSenderToReceiver = "fsend-confirm-sender"
-	dirReceiverToSender = "fsend-confirm-receiver"
-)
+// dirSenderToReceiver is mixed into the sender's msg4 so a tag cannot
+// be replayed back as a tag for the other direction.
+const dirSenderToReceiver = "fsend-confirm-sender"
 
 // checkGroup rejects any TLS session that did not negotiate the one
 // group fsend requires. Group negotiation completes before the PAKE, so

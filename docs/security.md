@@ -9,8 +9,8 @@
   the server, can't get in.
 - The optional `--password` is a high-entropy PSK and an independent
   second factor.
-- The server never sees the code, password, file names, sizes or
-  contents.
+- The pairing server never sees the code, password, file names or contents;
+  the relay sees only encrypted data and its size/timing.
 - The code is the first secret: whoever uses it first receives the
   transfer. Add `--password` for a second, independent factor.
 - Use `--local` for a transfer that never contacts the server, relay,

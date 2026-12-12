@@ -43,17 +43,17 @@ func frameVersions(t *testing.T, b []byte) [][2]byte {
 	return out
 }
 
-// A sender that advertises a newer version (4) must still settle on 3 with
-// a receiver that speaks only 3: the HELLOs carry MinProtocolVersion in
-// their header, the sender records 3 as the session's version, and every
-// later frame on both sides is stamped 3.
+// A sender that advertises a newer version (5) must still settle on the
+// current version (4) with a receiver that speaks only 4: the HELLOs carry
+// MinProtocolVersion in their header, the sender records 4 as the
+// session's version, and every later frame on both sides is stamped 4.
 //
 // While MinProtocolVersion == ProtocolVersion this can't tell a stamp of
 // the negotiated version from a stamp of the build's constant;
 // TestStampFollowsNegotiation and wire's TestReadControl_RequiresSessionVersion
-// pin that rule. When ProtocolVersion is raised, cap this receiver at 3 so
-// it keeps standing in for a released v3 peer.
-func TestSend_NewerBuildTalksToV3Peer(t *testing.T) {
+// pin that rule. When ProtocolVersion is raised, keep this test's receiver
+// at the current version.
+func TestSend_NewerBuildSettlesOnCurrentVersion(t *testing.T) {
 	src, dst := t.TempDir(), t.TempDir()
 	writeFile(t, filepath.Join(src, "a.txt"), []byte("hello across versions"))
 	sources, err := Walk([]string{filepath.Join(src, "a.txt")}, nil)
@@ -99,7 +99,7 @@ func TestSend_NewerBuildTalksToV3Peer(t *testing.T) {
 		}
 		for _, f := range frames {
 			ft, ver := wire.FrameType(f[0]), f[1]
-			want := byte(wire.ProtocolVersion) // negotiated: min(4, 3)
+			want := byte(wire.ProtocolVersion) // negotiated: min(5, 4)
 			if ft == wire.TypeHello || ft == wire.TypeHelloAck {
 				want = wire.MinProtocolVersion
 			}

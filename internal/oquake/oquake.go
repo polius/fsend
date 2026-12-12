@@ -29,8 +29,6 @@ const (
 	Nkc = 32
 	// Nr is the size of the random Feistel seed.
 	Nr = 64
-	// Nx is the KDF extract output size (SHA-256).
-	Nx = 32
 	// InitMsgSize is s || T || rho.
 	InitMsgSize = Nr + mlbuaskem.SplitSize + mlbuaskem.RhoSize // 1660
 	// RespMsgSize is ct || h.

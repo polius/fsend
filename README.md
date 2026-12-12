@@ -233,11 +233,10 @@ Prefer reading? See <a href="docs/architecture.md">Architecture</a>.</em></p>
 - **Key exchange:** SecP384r1MLKEM1024 (P-384 + ML-KEM-1024), a
   post-quantum hybrid, with no classical fallback and the negotiated group
   enforced on control and data connections.
-- **Authentication:** CPace binds the share code to the TLS session. The
-  10-character code alone is classical authentication. Three failed
-  attempts end the code. The optional `--password` is a 256-bit PSK
-  (Argon2id + HMAC), which makes the peer-to-peer transfer post-quantum
-  end to end.
+- **Authentication:** CPaceOQUAKE binds the share code to the TLS session.
+  The 10-character code alone is post-quantum authenticated by the hybrid
+  PAKE. Three failed attempts end the code. The optional `--password` is a
+  256-bit PSK (Argon2id + HMAC) and an independent second factor.
 - **Local-only:** `--local` skips the pairing server, relay, and update
   check; only local discovery and the direct LAN connection remain.
 - **Integrity:** a BLAKE3 hash per file, checked before the file is kept, and
