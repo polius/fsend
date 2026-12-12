@@ -13,7 +13,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags "-s -w \
+RUN GOOS=$TARGETOS GOARCH=$TARGETARCH go build -tags v5 -trimpath -ldflags "-s -w \
     -X github.com/polius/fsend/internal/version.Version=${VERSION} \
     -X github.com/polius/fsend/internal/version.Commit=${COMMIT} \
     -X github.com/polius/fsend/internal/version.Date=${DATE}" \
