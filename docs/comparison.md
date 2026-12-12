@@ -57,13 +57,62 @@ classical SPAKE2 for older peers. The data keys follow the PAKE. That
 path is experimental and unaudited. fsend's v5 CPaceOQUAKE is also
 unaudited, but it is the default for every release target.
 
+## Security: fsend vs croc
+
+croc now has a real draft-04 PQ PAKE, so the difference is not "PQ vs no
+PQ." It is whether PQ is the only path, what the relay learns, and how
+the PAKE is bound.
+
+`✓` always · `✗` not provided · `~` conditional or opt-in.
+
+| Property | **fsend** | **croc** |
+|---|:---:|:---:|
+| PQ authentication is the default | ✓ | ~⁹ |
+| PQ encryption is the default | ✓ | ~⁹ |
+| No classical auth fallback | ✓ | ~⁹ |
+| PQ TLS group enforced on control and data | ✓ | ✗¹⁰ |
+| PAKE bound to the TLS session | ✓ | ~¹¹ |
+| Relay/server never learns a code word | ✓ | ✗ |
+| Default code strength | **45 bits** | 38 bits |
+| Optional end-to-end password factor | ✓ | ✗¹² |
+| Peer confirmation part of the handshake | ✓ | ~¹³ |
+| Per-file BLAKE3 + resume | ✓ | ✗ |
+| Mixed-version fallback (availability, not security) | ✗ | ✓ |
+
+⁹ croc's `--pake pq` forces the PQ PAKE; the default `--pake auto` falls
+back to classical SPAKE2 when the peer does not support it.
+
+¹⁰ croc's data keys follow the PAKE, but its separate transport group is
+not enforced. With `--pake pq` the data path is PQ; `auto` can be
+classical.
+
+¹¹ croc's library takes an application-supplied session context; it does
+not bind the PAKE to a TLS exporter the way fsend does. The security
+depends on croc's integration.
+
+¹² croc's `--pass` only unlocks its relay; it is not an end-to-end PAKE
+factor.
+
+¹³ croc's library says a nil `Finish` error does not authenticate the
+peer and leaves final key confirmation to the caller.
+
+**Bottom line:** fsend is the stronger security design: PQ is mandatory
+for the end-to-end content and peer authentication, the PAKE is bound to
+the enforced TLS session, the server never gets a code word, and the code
+is 45 bits rather than 38. croc's one genuine advantage here is mixed-version
+compatibility: `auto` can fall back to SPAKE2. That is the price of
+fsend's no-fallback design, not a free win.
+
+Both PQ paths are unaudited; this table compares design and defaults, not
+implementation assurance.
+
 ## What sets fsend apart
 
 - **The server never learns the code.** It sees only argon2id(code),
   salted daily. croc's relay learns the first of its three words.
-- **The code authenticates the encrypted channel itself** (CPace bound
-  to TLS 1.3). A man in the middle, even the server, fails. Add the
-  generated `--password` for a post-quantum symmetric factor. croc's
+- **The code authenticates the encrypted channel itself** (CPaceOQUAKE
+  bound to TLS 1.3). A man in the middle, even the server, fails. Add the
+  generated `--password` for an independent second factor. croc's
   `--pass` only unlocks its relay; LocalSend has no shared secret.
 - **Post-quantum encryption, always.** SecP384r1MLKEM1024 (P-384 plus
   ML-KEM-1024) on every connection, with the negotiated group enforced
@@ -217,6 +266,9 @@ fsend is a command-line tool: one code, one receiver, by design.
   `src/codephrase/codephrase.go` (word list, room hash),
   `src/croc/tailcat_negotiation.go` (128 MiB threshold),
   `src/tcp/defaults.go` (join caps), `disco.json` (relay ports).
+- **croc PQ** [`schollz/pqpake` v0.1.0](https://github.com/schollz/pqpake):
+  README (draft-04 suites, application-level final confirmation,
+  unaudited research software).
 - **magic-wormhole** [0.24.0](https://github.com/magic-wormhole/magic-wormhole/tree/0.24.0):
   `cli/cli.py`, `cli/public_relay.py`; its
   [threat model](https://magic-wormhole.readthedocs.io/en/latest/attacks.html)
