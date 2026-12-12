@@ -9,9 +9,9 @@ import (
 	"net/netip"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/polius/fsend/internal/wire"
-	"time"
 )
 
 func prefixes(t *testing.T, ss ...string) []netip.Prefix {
