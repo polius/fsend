@@ -21,6 +21,7 @@
 coverage.txt
 coverage.out
 *.fsend-partial
+internal/kemeleon/testdata/dudect/.build/
 
 # Python bytecode (scripts/)
 __pycache__/
