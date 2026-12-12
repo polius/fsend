@@ -1,0 +1,8 @@
+self-hosted-runner:
+  # Labels used by .github/workflows/arch-timing.yml. These runners are
+  # provisioned outside GitHub-hosted infrastructure; the labels select the
+  # real CPU (not QEMU) that the timing harness must run on.
+  labels:
+    - armv6
+    - armv7
+    - riscv64
