@@ -49,6 +49,7 @@ go test -tags kemeleon -race -count=1 ./internal/kemeleon
 go test -tags kemeleon -run '^$' -fuzz='^FuzzEncodeEk$' -fuzztime=20s ./internal/kemeleon
 go test -tags kemeleon -run '^$' -fuzz='^FuzzDecodeEk$' -fuzztime=20s ./internal/kemeleon
 ./internal/kemeleon/testdata/dudect/run.sh 180
+./internal/kemeleon/testdata/ctgrind/run.sh
 ```
 
 The tests cover the E.1.2 vector in both directions, 32 checked-in
@@ -74,8 +75,10 @@ decoding. A 512-vector extended run is described in [GATE1.md](GATE1.md).
 
 Full detail is in [GATE1.md](GATE1.md). In short:
 
-- No public audit and no `ctgrind`/Valgrind run (Valgrind is unavailable and
-  does not support Go binaries well).
+- No public audit.
+- The Valgrind run is ctgrind-style Memcheck in a container, with positive
+  controls; Go's stack switching produces stack-origin false positives that
+  are filtered by origin. It is not the historical patched ctgrind.
 - The assembly check is a manual inspection of Go 1.27.5 on arm64; pin the
   toolchain for any re-validation.
 - dudect runs through a cgo bridge, not an in-process call, and cannot rule

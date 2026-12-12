@@ -1,0 +1,70 @@
+package main
+
+/*
+#include <stdint.h>
+*/
+import "C"
+
+import (
+	"unsafe"
+
+	"github.com/polius/fsend/internal/kemeleon"
+)
+
+var sink uint64
+var table [256]byte
+
+func init() {
+	for i := range table {
+		table[i] = byte(i)
+	}
+}
+
+//export kemeleon_encode_go
+func kemeleon_encode_go(out, ek, coins *C.uint8_t) C.int {
+	o := unsafe.Slice((*byte)(unsafe.Pointer(out)), kemeleon.EncodedKeyBytes)
+	e := unsafe.Slice((*byte)(unsafe.Pointer(ek)), kemeleon.EncapsulationKeyBytes)
+	c := unsafe.Slice((*byte)(unsafe.Pointer(coins)), kemeleon.CoinBytes)
+	if err := kemeleon.EncodeEk(o, e, c); err != nil {
+		return 1
+	}
+	return 0
+}
+
+//export kemeleon_decode_go
+func kemeleon_decode_go(out, eek *C.uint8_t) C.int {
+	o := unsafe.Slice((*byte)(unsafe.Pointer(out)), kemeleon.EncapsulationKeyBytes)
+	e := unsafe.Slice((*byte)(unsafe.Pointer(eek)), kemeleon.EncodedKeyBytes)
+	if err := kemeleon.DecodeEk(o, e); err != nil {
+		return 1
+	}
+	return 0
+}
+
+//export ct_noop
+func ct_noop() {}
+
+//export ct_branch
+func ct_branch(secret *C.uint8_t) {
+	n := int(*secret & 1)
+	for i := 0; i < n; i++ {
+		sink++
+	}
+}
+
+//export ct_index
+func ct_index(secret *C.uint8_t) {
+	sink += uint64(table[*secret])
+}
+
+//export ct_copy
+func ct_copy(secret *C.uint8_t, n C.int) {
+	s := unsafe.Slice((*byte)(unsafe.Pointer(secret)), int(n))
+	var x byte
+	for _, b := range s {
+		x ^= b
+	}
+	sink += uint64(x)
+}
+
+func main() {}

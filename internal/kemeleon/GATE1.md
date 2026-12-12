@@ -146,9 +146,38 @@ a proof of constant time.
 `EncodeEk` is the secret-bearing direction (the coins are secret). `DecodeEk`
 operates on the public encoded key in v5; it is measured for completeness.
 
-`ctgrind`/Valgrind were not run: Valgrind is not installed, and Go binaries
-under Valgrind are not a supported configuration. §5.4 makes this conditional
-on availability.
+### 3b. ctgrind-style Valgrind Memcheck — pass
+
+The harness is checked in at `testdata/ctgrind/`. It runs stock Valgrind
+3.19.0 Memcheck in a throwaway Linux arm64 container
+(`golang:1.27.5-bookworm`), links the Go c-archive into a C driver, marks the
+144 coin bytes with `VALGRIND_MAKE_MEM_UNDEFINED`, and calls `EncodeEk`.
+Memcheck reports any conditional branch or memory address that depends on
+them. This is the ctgrind technique; modern Memcheck implements the client
+requests without the historical patch.
+
+Controls in the same binary:
+
+| Mode | What it does | Client-request-origin errors |
+|---|---|---:|
+| `noop` | empty Go call | 0 |
+| `branch` | loops on a secret bit | 1 `UninitCondition` |
+| `index` | indexes a table by a secret byte | 1 `UninitValue` |
+| `copy` | XORs secret bytes into a global, no branch | 0 |
+| `encode` | `EncodeEk` with secret coins | **0** |
+| `decode` | `DecodeEk` with public encodings | **0** |
+
+The two positive controls prove the taint crosses the cgo boundary and is
+reported with origin "client request"; the `copy` control proves that merely
+reading and mixing secret bytes is not reported. For `encode` and `decode`,
+Valgrind still attributes a handful of stack-origin errors to Kemeleon
+function names because Go switches stacks; their origin is "stack
+allocation" or an invalid read/write of the Go stack, not the coins. No
+`UninitCondition` with a client-request origin appears in either mode.
+
+```sh
+./internal/kemeleon/testdata/ctgrind/run.sh
+```
 
 ### 4. Assembly check — pass, by inspection
 
@@ -191,7 +220,9 @@ None holds.
 
 - The package is **not audited**. "Passed Gate 1" means the specific §5.4
   checks were run; it is not a statement that the construction is safe.
-- No `ctgrind`/Valgrind run, as above.
+- Valgrind is stock Memcheck, not the historical ctgrind patch; the positive
+  controls validate the technique. Go's stack switching produces stack-origin
+  false positives, which are distinguished by origin.
 - The assembly check is manual and specific to Go 1.27.5/arm64.
 - dudect measures a cgo bridge, not an in-process Go call. The control runs
   show the harness can detect a large leak and that its bias is below the
@@ -212,6 +243,7 @@ go test -tags kemeleon -run '^$' -fuzz='^FuzzDecodeEk$' -fuzztime=20s ./internal
 KEMELEON_DIFFERENTIAL=/path/to/large_corpus.txt \
   go test -tags kemeleon -run TestDifferentialExtended ./internal/kemeleon
 ./internal/kemeleon/testdata/dudect/run.sh 180
+./internal/kemeleon/testdata/ctgrind/run.sh
 
 # Oracles (separate checkouts)
 (cd afonsoarriaga-kemeleon && make kemeleon_test && ./kemeleon_test)
@@ -228,6 +260,8 @@ KEMELEON_DIFFERENTIAL=/path/to/large_corpus.txt \
 | `chris-wood/draft-pqpake` | `1d8cc01e56dfe3d92a6d768aaa720a4615bb305f` |
 | `neudinger/CpaceOQUAKEplus` | `709981f2aada97df10af90defc420d0ac15e33af` |
 | Zig | `0.17.1` (differential harness), `0.17.0` (upstream tests) |
+| Valgrind | `3.19.0` (Linux arm64 container) |
+| Go container | `golang:1.27.5-bookworm` |
 | `oreparaz/dudect` | `dc269651fb2567e46755cfb2a13d3875592968b5` |
 | `testdata/differential.txt` | `0eac9e0950e8044c5c4b8f3822c871c375f42a710645382374807dd55ee184ca` |
 | 512-vector corpus (not checked in) | `cf1f09c9bcc76b74e5b9dc2da0cf8aa077c8123cde645e022f010932e1839839` |
