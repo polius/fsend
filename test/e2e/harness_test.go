@@ -195,6 +195,9 @@ func repoRoot() (string, error) {
 
 func goBuild(repoDir, outPath, pkg string, withCover bool) error {
 	args := []string{"build"}
+	if buildTags != "" {
+		args = append(args, "-tags", buildTags)
+	}
 	if withCover {
 		args = append(args, "-cover", "-coverpkg=./...")
 	}

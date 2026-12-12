@@ -24,12 +24,13 @@ const (
 	tagLen      = 32 // HMAC-SHA256
 	// pakeMsgLen is suite byte + suite version + CPace share.
 	pakeMsgLen    = 2 + pake.ShareSize
-	maxPakeMsgLen = 1024
+	maxPakeMsgLen = 2048
 	// suiteCPace tags the PAKE message so an older peer (protocol v2 sent
 	// 'S' + a 32-byte SPAKE2 element) is recognised instead of failing auth.
 	// The wire protocol version is negotiated later, in the authenticated
 	// HELLO; suiteVersion changes only if the PAKE itself does.
 	suiteCPace   = 'C'
+	suiteOQUAKE  = 'Q'
 	suiteVersion = 1
 	suiteSPAKE2  = 'S'
 )
@@ -74,7 +75,7 @@ func checkGroup(st tls.ConnectionState) error {
 	return nil
 }
 
-// authenticatePeer runs CPace over the control stream with the short code
+// authenticatePeerV3 runs CPace over the control stream with the short code
 // as the secret and the TLS exporter as the session id, then exchanges
 // direction-separated key-confirmation tags.
 //
@@ -96,7 +97,7 @@ func checkGroup(st tls.ConnectionState) error {
 // A sender whose peer leaves or stalls before its tag gets the plain I/O
 // error: that peer learned nothing about the code, so it is not a failed
 // attempt. A receiver left without an answer gets ErrUnconfirmed.
-func authenticatePeer(tlsState tls.ConnectionState, control io.ReadWriter, code string, r role) (binding []byte, err error) {
+func authenticatePeerV3(tlsState tls.ConnectionState, control io.ReadWriter, code string, r role) (binding []byte, err error) {
 	// Defense in depth: no peer-controlled input may crash the process.
 	defer func() {
 		if p := recover(); p != nil {
@@ -224,6 +225,8 @@ func parsePakeMsg(msg []byte) ([]byte, error) {
 	switch {
 	case len(msg) == 1+32 && msg[0] == suiteSPAKE2:
 		return nil, fmt.Errorf("%w: peer speaks protocol v2", fserrors.ErrIncompatibleVersion)
+	case len(msg) == pakeMsgLen && msg[0] == suiteOQUAKE:
+		return nil, fmt.Errorf("%w: peer speaks protocol v5", fserrors.ErrIncompatibleVersion)
 	case len(msg) >= 2 && msg[0] == suiteCPace && msg[1] != suiteVersion:
 		return nil, fmt.Errorf("%w: peer uses PAKE suite version %d", fserrors.ErrIncompatibleVersion, msg[1])
 	case len(msg) != pakeMsgLen || msg[0] != suiteCPace:

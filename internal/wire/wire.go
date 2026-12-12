@@ -25,12 +25,14 @@ package wire
 // MinProtocolVersion in their header so any supported peer can parse them;
 // every later frame carries the negotiated version (see Stamp; the transfer
 // layer marks its control stream Versioned once the hellos are exchanged).
+// v4: CPaceOQUAKE replaces CPace (v5 builds only).
+//
 // When raising it, cap the receiver in transfer's
 // TestSend_NewerBuildTalksToV3Peer at the old version.
-const ProtocolVersion = 0x03
+var ProtocolVersion byte = protocolVersion
 
 // MinProtocolVersion is the oldest wire protocol version this build speaks.
-const MinProtocolVersion = 0x03
+var MinProtocolVersion byte = minProtocolVersion
 
 // Capability is a bit in the HELLO capability bitmap. Optional features
 // within one protocol version are gated on both peers advertising the bit.

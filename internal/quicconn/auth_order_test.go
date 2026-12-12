@@ -1,3 +1,5 @@
+//go:build !v5
+
 package quicconn
 
 import (

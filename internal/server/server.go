@@ -259,7 +259,7 @@ const clientUpgradeMsg = "fsend client too old for this server; run `fsend --upd
 // Config.MinClientVersion. Checked at create/join, where every flow starts.
 func (s *Server) clientAllowed(w http.ResponseWriter, r *http.Request) bool {
 	p, err := strconv.Atoi(r.Header.Get(ProtocolHeader))
-	ok := err == nil && p >= wire.MinProtocolVersion
+	ok := err == nil && p >= int(wire.MinProtocolVersion)
 	if ok && s.cfg.MinClientVersion != "" {
 		v, _ := strings.CutPrefix(r.UserAgent(), "fsend/")
 		ok = !update.Newer(s.cfg.MinClientVersion, v)
