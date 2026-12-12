@@ -205,6 +205,7 @@ evidence. The native jobs are prepared in `.github/workflows/arch-timing.yml`:
 | armv7 | self-hosted ARMv7 runner, `run-host.sh` | requires board |
 | riscv64 | self-hosted RISC-V runner, `run-host.sh` | requires board |
 
+See [arch-timing.md](arch-timing.md) for the exact AWS/Scaleway/Pi runbook.
 The harnesses are `internal/kemeleon/testdata/dudect/run-host.sh` and
 `internal/oquake/testdata/dudect/run-host.sh`; both include leaky/placebo
 controls. The `expand`/`decaps` modes are public-rho diagnostics, while
