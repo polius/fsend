@@ -57,11 +57,18 @@ func init() {
 // Bumping this is a wire-protocol-major event.
 const ALPN = "fsend/1"
 
-// pqCurvePreferences enforces the post-quantum X25519MLKEM768 hybrid key
-// exchange. Both peers are always fsend v3 builds, so there is no classical
-// fallback to offer and none an attacker could downgrade to;
-// TestNegotiatesPostQuantum guards the wire result.
-var pqCurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
+// pqCurvePreferences enforces the post-quantum SecP384r1MLKEM1024
+// hybrid (P-384 plus ML-KEM-1024) key exchange. Both peers are always
+// fsend v4+ builds, so there is no classical fallback to offer and none
+// an attacker could downgrade to; TestNegotiatesPostQuantum guards the
+// wire result.
+//
+// Why 1024 and not 768: under the draft's conservative
+// attacker-chosen-seed term ML-KEM-768 drops to about 75-bit quantum,
+// while 1024 keeps about 104. The hybrid is still safe if either P-384
+// or ML-KEM holds; the larger KEM margin is the point. v5's exporter
+// claim is made over a 1024 session, so this must land before it.
+var pqCurvePreferences = []tls.CurveID{tls.SecP384r1MLKEM1024}
 
 // requiredGroup is the one group pqCurvePreferences may offer. It is
 // named separately so the post-handshake check (checkGroup) and the
@@ -69,7 +76,7 @@ var pqCurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
 // pins them together. The preference list alone is not the enforcement
 // point — group negotiation happens before authentication, and a
 // misconfigured or future list could silently accept a weaker group.
-const requiredGroup = tls.X25519MLKEM768
+const requiredGroup = tls.SecP384r1MLKEM1024
 
 // HandshakeTimeout caps the time we'll spend on the TLS+QUIC handshake,
 // and separately on the PAKE handshake that follows it.

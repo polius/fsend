@@ -18,8 +18,8 @@ import (
 )
 
 // TestNegotiatesPostQuantum locks in the headline property: two fsend
-// peers must land on the X25519MLKEM768 hybrid, not plain X25519. Asserts
-// the wire result so a silent downgrade fails CI.
+// peers must land on the SecP384r1MLKEM1024 hybrid, not a weaker group.
+// Asserts the wire result so a silent downgrade fails CI.
 func TestNegotiatesPostQuantum(t *testing.T) {
 	ln, err := ListenAddr("127.0.0.1:0", "abc-defg-jkm")
 	if err != nil {
@@ -60,8 +60,8 @@ func TestNegotiatesPostQuantum(t *testing.T) {
 		acc.res.Conn.(*quic.Conn).ConnectionState().TLS.CurveID,
 		dialRes.Conn.(*quic.Conn).ConnectionState().TLS.CurveID,
 	} {
-		if got != tls.X25519MLKEM768 {
-			t.Errorf("negotiated curve = %v, want X25519MLKEM768 (post-quantum downgrade!)", got)
+		if got != tls.SecP384r1MLKEM1024 {
+			t.Errorf("negotiated curve = %v, want SecP384r1MLKEM1024 (post-quantum downgrade!)", got)
 		}
 	}
 }

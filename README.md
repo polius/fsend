@@ -224,8 +224,9 @@ Prefer reading? See <a href="docs/architecture.md">Architecture</a>.</em></p>
 
 - **Encryption:** TLS 1.3 between the two computers, never ending at the
   server.
-- **Key exchange:** X25519MLKEM768, a post-quantum hybrid, with no classical
-  fallback.
+- **Key exchange:** SecP384r1MLKEM1024 (P-384 + ML-KEM-1024), a
+  post-quantum hybrid, with no classical fallback and the negotiated group
+  enforced on control and data connections.
 - **Authentication:** CPace binds the share code to the TLS session. The
   10-character code alone is classical authentication. The optional
   `--password` is a 256-bit PSK (Argon2id + HMAC), which makes the

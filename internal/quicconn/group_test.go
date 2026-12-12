@@ -1,9 +1,13 @@
 package quicconn
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"testing"
+	"time"
+
+	quic "github.com/quic-go/quic-go"
 
 	"github.com/polius/fsend/internal/fserrors"
 )
@@ -47,5 +51,36 @@ func TestCheckGroupRejectsOtherPostQuantumGroup(t *testing.T) {
 func TestCheckGroupAcceptsRequiredGroup(t *testing.T) {
 	if err := checkGroup(tls.ConnectionState{CurveID: requiredGroup}); err != nil {
 		t.Fatalf("checkGroup(requiredGroup) = %v, want nil", err)
+	}
+}
+
+// TestOldGroupPeerFailsBeforePAKE is the Release 1 compatibility line: a
+// v3 peer that offers only X25519MLKEM768 has no group in common, so the
+// TLS handshake fails and the peer never reaches the PAKE. Nothing is
+// charged to the code's three guesses, because no guess was made.
+func TestOldGroupPeerFailsBeforePAKE(t *testing.T) {
+	const code = "abc-defg-jkm"
+	ln, err := ListenAddr("127.0.0.1:0", code)
+	if err != nil {
+		t.Fatalf("ListenAddr: %v", err)
+	}
+	defer ln.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	old := ReceiverTLSConfig()
+	old.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
+	c, err := quic.DialAddr(ctx, ln.Addr().String(), old, QuicConfig())
+	if err == nil {
+		_ = c.CloseWithError(0, "test")
+		t.Fatal("a peer offering only the old group completed the handshake")
+	}
+
+	// The listener must not report this as a failed PAKE: it never got
+	// that far, and a version mismatch must not spend a guess.
+	actx, acancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer acancel()
+	if _, aerr := ln.Accept(actx); errors.Is(aerr, fserrors.ErrPeerAuthFailed) {
+		t.Fatalf("an old-group peer was counted as a failed guess: %v", aerr)
 	}
 }

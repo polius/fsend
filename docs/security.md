@@ -56,10 +56,15 @@ there.
 ## Post-quantum posture
 
 **Encryption.** The TLS key exchange between the devices is
-**X25519MLKEM768** (X25519 plus ML-KEM-768, FIPS 203). It's the only
-option offered, so there's no classical fallback to downgrade to. A
-passive recorder cannot decrypt the transfer with a future quantum
-computer.
+**SecP384r1MLKEM1024** (P-384 plus ML-KEM-1024, FIPS 203). It's the only
+option offered, so there's no classical fallback to downgrade to, and
+the group the handshake actually settled on is checked after the
+handshake on both the control and data connections — a session that
+somehow negotiated anything else is refused before the PAKE. A passive
+recorder cannot decrypt the transfer with a future quantum computer.
+ML-KEM-1024 is chosen over 768 because the draft's conservative
+attacker-chosen-seed term leaves roughly 104-bit quantum security for
+1024 versus about 75 for 768.
 
 **Authentication without a password.** The 45-bit code runs CPace over
 X25519. It is safe against online guessing, but it is not post-quantum:
