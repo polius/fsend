@@ -1,11 +1,13 @@
 # v5 validation report (Gates 1–6)
 
-**Status: implementation complete through Gate 5; Gate 6 evidence and an
-independent adversarial review are complete. The `Finish` timing anomaly was
-traced to per-call ML-KEM key expansion and fixed by caching the expanded key.
-The remaining key-expansion signal is FIPS 203 SampleNTT rejection sampling
-on the public matrix seed rho; it is not a secret-dependent leak. The public
-audit has not been performed. No v5 merge or release.**
+**Status: implementation complete through Gate 5; Gate 6 evidence, the
+independent adversarial review, and the functional architecture matrix are
+complete. The `Finish` timing anomaly was traced to per-call ML-KEM key
+expansion and fixed by caching the expanded key. The remaining key-expansion
+signal is FIPS 203 SampleNTT rejection sampling on the public matrix seed
+rho; it is not a secret-dependent leak. Native microarchitectural timing for
+386/armv6/armv7/riscv64 is the remaining evidence item; QEMU cannot measure
+it. The public audit has not been performed. No v5 merge or release.**
 
 The normal build is the Release 1 v3 flow. v5 lives behind the `v5` build
 tag (`go build -tags v5`). Enabling it in release builds is a deliberate
@@ -175,6 +177,56 @@ was verified with the non-race unit suite and the full v5 e2e suite.
   and the v3-only exporter label in v5 data/lane paths. It also identified
   missing receiver-side msg4 tests, an independent msg4 construction, and
   framing/pqkdf tests; those are now added.
+
+## Functional architecture matrix
+
+The v5 integration was built with the test-only `v5all` tag and exercised
+under QEMU; all of these pass the v5 unit packages and the full v5 e2e:
+
+| Target | v5 unit | v5 e2e | How |
+|---|---|---|---|
+| 386 | pass | pass | linux/386 |
+| armv7 | pass | pass | linux/arm/v7 |
+| armv6 | pass | pass | linux/arm/v7 with `GOARM=6` |
+| riscv64 | pass | pass | riscv64/ubuntu + Go 1.27.5 riscv64 |
+
+`v5all` is test-only; it allows the integration to compile outside the release
+guard. The release guard is unchanged.
+
+## Native timing matrix
+
+QEMU timing is not the target CPU's timing, so dudect under emulation is not
+evidence. The native jobs are prepared in `.github/workflows/arch-timing.yml`:
+
+| Target | Native path | Status |
+|---|---|---|
+| 386 | x86-64 runner / any x86_64 Linux, `DOCKER_DEFAULT_PLATFORM=linux/386` | job prepared; runs on PR or dispatch |
+| armv6 | self-hosted ARMv6 runner, `run-host.sh` | requires board |
+| armv7 | self-hosted ARMv7 runner, `run-host.sh` | requires board |
+| riscv64 | self-hosted RISC-V runner, `run-host.sh` | requires board |
+
+The harnesses are `internal/kemeleon/testdata/dudect/run-host.sh` and
+`internal/oquake/testdata/dudect/run-host.sh`; both include leaky/placebo
+controls. The `expand`/`decaps` modes are public-rho diagnostics, while
+`expandz`/`decapsct` are the same-data controls. The 386 job runs the Docker
+harnesses natively (no QEMU); the board jobs run the host harnesses.
+
+`ctgrind` under QEMU is not usable for 32-bit Go: Memcheck 3.19 + the Go
+runtime exhausts the 32-bit address space. On arm64 it passes (native). Native
+386/ARM ctgrind can be attempted on the runner/board; RISC-V has no Valgrind
+package in this image. The source/assembly review remains the cross-arch
+fallback for branches/addresses; the native dudect covers latency.
+
+### Hardware required to close the timing gap
+
+- any x86_64 Linux host (or the GitHub runner) for **386**;
+- Raspberry Pi Zero/1 (ARM1176) for **armv6**;
+- Raspberry Pi 3/4/5 or another ARMv7 board for **armv7**;
+- a RISC-V board (VisionFive 2, SiFive Unmatched, etc.) or RISC-V cloud
+  instance for **riscv64**.
+
+Until those runs are clean, the build guard keeps v5 on amd64/arm64; Release 1
+remains available on every target.
 
 ## v5 architecture scope
 

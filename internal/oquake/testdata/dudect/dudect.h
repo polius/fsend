@@ -287,7 +287,11 @@ static inline int64_t cpucycles(void) {
   return (int64_t)__rdtsc();
 #else
   struct timespec ts;
+#if defined(CLOCK_MONOTONIC_RAW)
   clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
+#else
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+#endif
   return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
 #endif
 }

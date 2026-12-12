@@ -33,3 +33,7 @@ __pycache__/
 
 # scripts/bench working folder (test data, results)
 /bench-work/
+
+internal/oquake/testdata/dudect/.build/
+
+.dudect-build-*/

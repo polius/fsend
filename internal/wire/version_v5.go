@@ -1,4 +1,4 @@
-//go:build v5 && (amd64 || arm64)
+//go:build v5 && (amd64 || arm64 || v5all)
 
 package wire
 

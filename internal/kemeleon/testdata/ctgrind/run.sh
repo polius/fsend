@@ -10,6 +10,7 @@
 set -eu
 cd "$(dirname "$0")"
 tag=kemeleon-ctgrind
+maxsf=${MAX_STACKFRAME:-200000000000}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/kemeleon-ctgrind-src.XXXXXX")
 out=$(mktemp -d "${TMPDIR:-/tmp}/kemeleon-ctgrind-out.XXXXXX")
 had_base=no
@@ -35,7 +36,7 @@ for mode in noop branch index copy encode decode; do
   docker run --rm -v "$out:/vgout" \
     -e GODEBUG=asyncpreemptoff=1 -e GOMAXPROCS=1 -e GOGC=off \
     "$tag" valgrind --tool=memcheck --track-origins=yes --leak-check=no \
-    --num-callers=40 --error-limit=no --max-stackframe=200000000000 \
+    --num-callers=40 --error-limit=no --max-stackframe=$maxsf \
     --xml=yes --xml-file="/vgout/$mode.xml" /work/ctgrind "$mode" \
     >/dev/null 2>&1 || true
 done
