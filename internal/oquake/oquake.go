@@ -14,15 +14,13 @@
 package oquake
 
 import (
-	"crypto/hkdf"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/binary"
 	"errors"
 	"io"
 
 	"github.com/polius/fsend/internal/mlbuaskem"
+	"github.com/polius/fsend/internal/pqkdf"
 )
 
 const (
@@ -89,12 +87,12 @@ func initWith(dst, prs, publicContext, secretContext, r []byte, kp *mlbuaskem.Ke
 	if err != nil {
 		return nil, nil, err
 	}
-	tPad := expand(extract(eprs, concat(dst, []byte("OQUAKE"), rho, r)), concat(dst, []byte("T_pad")), mlbuaskem.SplitSize)
+	tPad := pqkdf.Expand(pqkdf.Extract(eprs, pqkdf.Concat(dst, []byte("OQUAKE"), rho, r)), pqkdf.Concat(dst, []byte("T_pad")), mlbuaskem.SplitSize)
 	t := xor(ut, tPad)
-	sPad := expand(extract(eprs, concat(dst, []byte("OQUAKE"), rho, t)), concat(dst, []byte("s_pad")), Nr)
+	sPad := pqkdf.Expand(pqkdf.Extract(eprs, pqkdf.Concat(dst, []byte("OQUAKE"), rho, t)), pqkdf.Concat(dst, []byte("s_pad")), Nr)
 	s := xor(r, sPad)
 
-	msg := concat(s, t, rho)
+	msg := pqkdf.Concat(s, t, rho)
 	st := &State{
 		eprs:          clone(eprs),
 		sk:            clone(kp.SK),
@@ -118,6 +116,12 @@ func Respond(dst, prs, publicContext, secretContext, initMsg []byte) (respMsg, k
 	return respond(dst, prs, publicContext, secretContext, initMsg, mlbuaskem.Encaps)
 }
 
+// RespondWithEncaps is Respond with a caller-supplied encapsulation
+// function. It is for known-answer tests; production callers use Respond.
+func RespondWithEncaps(dst, prs, publicContext, secretContext, initMsg []byte, encaps EncapsFunc) (respMsg, key, th []byte, err error) {
+	return respond(dst, prs, publicContext, secretContext, initMsg, encaps)
+}
+
 func respond(dst, prs, publicContext, secretContext, initMsg []byte, encaps EncapsFunc) (respMsg, key, th []byte, err error) {
 	if len(initMsg) != InitMsgSize {
 		return nil, nil, nil, ErrSize
@@ -127,9 +131,9 @@ func respond(dst, prs, publicContext, secretContext, initMsg []byte, encaps Enca
 	rho := initMsg[Nr+mlbuaskem.SplitSize:]
 
 	eprs := effectivePRS(dst, prs, publicContext, secretContext)
-	sPad := expand(extract(eprs, concat(dst, []byte("OQUAKE"), rho, t)), concat(dst, []byte("s_pad")), Nr)
+	sPad := pqkdf.Expand(pqkdf.Extract(eprs, pqkdf.Concat(dst, []byte("OQUAKE"), rho, t)), pqkdf.Concat(dst, []byte("s_pad")), Nr)
 	r := xor(s, sPad)
-	tPad := expand(extract(eprs, concat(dst, []byte("OQUAKE"), rho, r)), concat(dst, []byte("T_pad")), mlbuaskem.SplitSize)
+	tPad := pqkdf.Expand(pqkdf.Extract(eprs, pqkdf.Concat(dst, []byte("OQUAKE"), rho, r)), pqkdf.Concat(dst, []byte("T_pad")), mlbuaskem.SplitSize)
 	ut := xor(t, tPad)
 	pk, err := mlbuaskem.Combine(ut, rho)
 	if err != nil {
@@ -139,11 +143,11 @@ func respond(dst, prs, publicContext, secretContext, initMsg []byte, encaps Enca
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	prk := extract(eprs, concat(dst, []byte("OQUAKE"), s, t, rho, pk, ct, k))
-	h := expand(prk, concat(dst, []byte("confirm")), Nkc)
-	key = expand(prk, concat(dst, []byte("key")), Nkey)
-	th = transcript(dst, "OQUAKE", publicContext, s, t, rho, ct, h)
-	return concat(ct, h), key, th, nil
+	prk := pqkdf.Extract(eprs, pqkdf.Concat(dst, []byte("OQUAKE"), s, t, rho, pk, ct, k))
+	h := pqkdf.Expand(prk, pqkdf.Concat(dst, []byte("confirm")), Nkc)
+	key = pqkdf.Expand(prk, pqkdf.Concat(dst, []byte("key")), Nkey)
+	th = pqkdf.TH(dst, "OQUAKE", publicContext, s, t, rho, ct, h)
+	return pqkdf.Concat(ct, h), key, th, nil
 }
 
 // Finish checks the responder message. On any failure it returns a
@@ -155,19 +159,19 @@ func Finish(st *State, respMsg []byte) (key, th []byte, ok bool, err error) {
 	}
 	ct := respMsg[:mlbuaskem.CiphertextSize]
 	h := respMsg[mlbuaskem.CiphertextSize:]
-	th = transcript(st.dst, "OQUAKE", st.publicContext, st.s, st.t, st.rho, ct, h)
+	th = pqkdf.TH(st.dst, "OQUAKE", st.publicContext, st.s, st.t, st.rho, ct, h)
 	k, derr := mlbuaskem.Decaps(ct, st.sk)
 	if derr != nil {
 		key, err = randomKey()
 		return key, th, false, err
 	}
-	prk := extract(st.eprs, concat(st.dst, []byte("OQUAKE"), st.s, st.t, st.rho, st.pk, ct, k))
-	hExpected := expand(prk, concat(st.dst, []byte("confirm")), Nkc)
+	prk := pqkdf.Extract(st.eprs, pqkdf.Concat(st.dst, []byte("OQUAKE"), st.s, st.t, st.rho, st.pk, ct, k))
+	hExpected := pqkdf.Expand(prk, pqkdf.Concat(st.dst, []byte("confirm")), Nkc)
 	if subtle.ConstantTimeCompare(h, hExpected) != 1 {
 		key, err = randomKey()
 		return key, th, false, err
 	}
-	key = expand(prk, concat(st.dst, []byte("key")), Nkey)
+	key = pqkdf.Expand(prk, pqkdf.Concat(st.dst, []byte("key")), Nkey)
 	return key, th, true, nil
 }
 
@@ -180,61 +184,9 @@ func randomKey() ([]byte, error) {
 }
 
 func effectivePRS(dst, prs, publicContext, secretContext []byte) []byte {
-	ikm := concat(dst, []byte("OQUAKE-context"), lvEncode(publicContext), lvEncode(secretContext))
-	prk := extract(prs, ikm)
-	return expand(prk, concat(dst, []byte("effective_PRS")), Nkey)
-}
-
-func transcript(dst []byte, label string, fields ...[]byte) []byte {
-	salt := concat(dst, []byte("TH-"), []byte(label))
-	return extract(salt, lvCat(fields...))
-}
-
-// extract is KDF.Extract with salt and input keying material.
-func extract(salt, ikm []byte) []byte {
-	prk, err := hkdf.Extract(sha256.New, ikm, salt)
-	if err != nil {
-		panic("oquake: hkdf extract: " + err.Error())
-	}
-	return prk
-}
-
-func expand(prk, info []byte, n int) []byte {
-	out, err := hkdf.Expand(sha256.New, prk, string(info), n)
-	if err != nil {
-		panic("oquake: hkdf expand: " + err.Error())
-	}
-	return out
-}
-
-func lvEncode(b []byte) []byte {
-	if len(b) > 0xffff {
-		panic("oquake: field too long")
-	}
-	out := make([]byte, 2+len(b))
-	binary.BigEndian.PutUint16(out, uint16(len(b)))
-	copy(out[2:], b)
-	return out
-}
-
-func lvCat(fields ...[]byte) []byte {
-	var out []byte
-	for _, f := range fields {
-		out = append(out, lvEncode(f)...)
-	}
-	return out
-}
-
-func concat(parts ...[]byte) []byte {
-	n := 0
-	for _, p := range parts {
-		n += len(p)
-	}
-	out := make([]byte, 0, n)
-	for _, p := range parts {
-		out = append(out, p...)
-	}
-	return out
+	ikm := pqkdf.Concat(dst, []byte("OQUAKE-context"), pqkdf.LV(publicContext), pqkdf.LV(secretContext))
+	prk := pqkdf.Extract(prs, ikm)
+	return pqkdf.Expand(prk, pqkdf.Concat(dst, []byte("effective_PRS")), Nkey)
 }
 
 func xor(a, b []byte) []byte {
