@@ -29,7 +29,7 @@ import (
 )
 
 // buildTags is passed to the child `go build` so the binary under test
-// matches the test process. The old v3/v5 auth tags are gone.
+// matches the test process. The old authentication build tags are gone.
 const buildTags = ""
 
 // codeRegex matches the canonical 3-4-3 fsend pairing code (Crockford

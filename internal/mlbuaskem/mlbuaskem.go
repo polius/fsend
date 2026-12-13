@@ -10,7 +10,7 @@
 // The Kemeleon coins are secret randomness. They MUST come from a
 // cryptographically secure source and MUST NOT be reused.
 //
-// This package is not audited. It is part of the default v5 auth path.
+// This package is not audited. It is part of the default CPaceOQUAKE auth path.
 // The public audit remains recommended.
 package mlbuaskem
 

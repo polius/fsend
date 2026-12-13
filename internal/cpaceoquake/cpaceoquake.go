@@ -8,7 +8,7 @@
 // from OQUAKE's key, OQUAKE's transcript hash, and CPace's ISK; key1 is
 // never confirmed or used alone.
 //
-// This package is not audited. It is part of the default v5 auth path.
+// This package is not audited. It is part of the default CPaceOQUAKE auth path.
 package cpaceoquake
 
 import (

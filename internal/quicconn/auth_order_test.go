@@ -18,13 +18,13 @@ import (
 	"github.com/polius/fsend/internal/fserrors"
 )
 
-func failsRunV5(l *Listener) (n int, penalised bool) {
+func failsRun(l *Listener) (n int, penalised bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.failsRun, !l.nextStart.IsZero()
 }
 
-type rawV5Peer struct {
+type rawPakePeer struct {
 	conn     *quic.Conn
 	ctrl     *quic.Stream
 	state    *cpaceoquake.State
@@ -34,9 +34,9 @@ type rawV5Peer struct {
 	msg2     []byte
 }
 
-// dialRawV5 connects as a hand-rolled v5 receiver, learns the sender's
+// dialRawPake connects as a hand-rolled CPaceOQUAKE receiver, learns the sender's
 // exporter, and completes CPaceOQUAKE up to msg2.
-func dialRawV5(t *testing.T, addr, code string) *rawV5Peer {
+func dialRawPake(t *testing.T, addr, code string) *rawPakePeer {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -44,7 +44,7 @@ func dialRawV5(t *testing.T, addr, code string) *rawV5Peer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &rawV5Peer{conn: c}
+	p := &rawPakePeer{conn: c}
 	t.Cleanup(func() {
 		_ = c.CloseWithError(0, "")
 		if p.state != nil {
@@ -83,7 +83,7 @@ func dialRawV5(t *testing.T, addr, code string) *rawV5Peer {
 	if err != nil {
 		t.Fatalf("recv msg2: %v", err)
 	}
-	body := p.wire2[v5HeaderLen:]
+	body := p.wire2[pakeHeaderLen:]
 	p.msg2, err = cpaceoquake.Msg2FromParts(body[:cpaceoquake.ShareSize], body[cpaceoquake.ShareSize:])
 	if err != nil {
 		t.Fatalf("Msg2FromParts: %v", err)
@@ -91,7 +91,7 @@ func dialRawV5(t *testing.T, addr, code string) *rawV5Peer {
 	return p
 }
 
-func (p *rawV5Peer) sendMsg3(t *testing.T) (key, msg3 []byte) {
+func (p *rawPakePeer) sendMsg3(t *testing.T) (key, msg3 []byte) {
 	t.Helper()
 	key, msg3, _, err := cpaceoquake.InitiatorFinish(p.state, p.msg2)
 	if err != nil {
@@ -104,13 +104,13 @@ func (p *rawV5Peer) sendMsg3(t *testing.T) (key, msg3 []byte) {
 }
 
 // A peer that withholds msg3 gets no msg4 and is not counted.
-func TestV5Sender_NoMsg4WithoutMsg3(t *testing.T) {
+func TestSender_NoMsg4WithoutMsg3(t *testing.T) {
 	ln, err := ListenAddr("127.0.0.1:0", "abc-defg-hjk")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	p := dialRawV5(t, ln.ln.Addr().String(), "xyz-pqrs-tuv")
+	p := dialRawPake(t, ln.ln.Addr().String(), "xyz-pqrs-tuv")
 	_ = p.conn.CloseWithError(0, "")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -119,20 +119,20 @@ func TestV5Sender_NoMsg4WithoutMsg3(t *testing.T) {
 	if errors.Is(err, fserrors.ErrPeerAuthFailed) {
 		t.Fatalf("a peer that withheld msg3 counted as a failed PAKE: %v", err)
 	}
-	if n, pen := failsRunV5(ln); n != 0 || pen {
+	if n, pen := failsRun(ln); n != 0 || pen {
 		t.Fatalf("failsRun = %d, penalised = %v; want none", n, pen)
 	}
 }
 
 // A wrong h is a failed PAKE: counted, and the sender closes without
 // sending msg4.
-func TestV5Sender_WrongHCountsAndNoMsg4(t *testing.T) {
+func TestSender_WrongHCountsAndNoMsg4(t *testing.T) {
 	ln, err := ListenAddr("127.0.0.1:0", "abc-defg-hjk")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	p := dialRawV5(t, ln.ln.Addr().String(), "xyz-pqrs-tuv")
+	p := dialRawPake(t, ln.ln.Addr().String(), "xyz-pqrs-tuv")
 	_, msg3 := p.sendMsg3(t)
 	_ = msg3
 
@@ -148,19 +148,19 @@ func TestV5Sender_WrongHCountsAndNoMsg4(t *testing.T) {
 	if _, err := ln.Accept(ctx); !errors.Is(err, fserrors.ErrPeerAuthFailed) {
 		t.Fatalf("got %v, want ErrPeerAuthFailed", err)
 	}
-	if n, pen := failsRunV5(ln); n != 1 || !pen {
+	if n, pen := failsRun(ln); n != 1 || !pen {
 		t.Fatalf("failsRun = %d, penalised = %v; want 1 and a penalty", n, pen)
 	}
 }
 
 // A correct h gets msg4, and the tag matches the expected transcript.
-func TestV5Sender_RightHSendsMsg4(t *testing.T) {
+func TestSender_RightHSendsMsg4(t *testing.T) {
 	ln, err := ListenAddr("127.0.0.1:0", "abc-defg-hjk")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	p := dialRawV5(t, ln.ln.Addr().String(), "abc-defg-hjk")
+	p := dialRawPake(t, ln.ln.Addr().String(), "abc-defg-hjk")
 	key, msg3 := p.sendMsg3(t)
 
 	_ = p.ctrl.SetReadDeadline(time.Now().Add(5 * time.Second))
@@ -207,13 +207,13 @@ func TestV5Sender_RightHSendsMsg4(t *testing.T) {
 		t.Fatalf("Accept: %v", err)
 	}
 	defer res.Close()
-	if n, pen := failsRunV5(ln); n != 0 || pen {
+	if n, pen := failsRun(ln); n != 0 || pen {
 		t.Fatalf("failsRun = %d, penalised = %v; want none", n, pen)
 	}
 }
 
 // A v3 peer is rejected before it can consume a guess.
-func TestV5Sender_V3PeerNoPenalty(t *testing.T) {
+func TestSender_OldPeerNoPenalty(t *testing.T) {
 	ln, err := ListenAddr("127.0.0.1:0", "abc-defg-hjk")
 	if err != nil {
 		t.Fatal(err)
@@ -246,22 +246,22 @@ func TestV5Sender_V3PeerNoPenalty(t *testing.T) {
 	if _, err := ln.Accept(ctx2); !errors.Is(err, fserrors.ErrIncompatibleVersion) {
 		t.Fatalf("got %v, want ErrIncompatibleVersion", err)
 	}
-	if n, pen := failsRunV5(ln); n != 0 || pen {
+	if n, pen := failsRun(ln); n != 0 || pen {
 		t.Fatalf("failsRun = %d, penalised = %v; a version mismatch must not count", n, pen)
 	}
 }
 
-func FuzzCheckV5Header(f *testing.F) {
-	f.Add(append([]byte{'Q', suiteVersion}, make([]byte, v5Msg1Len-2)...))
+func FuzzCheckPakeHeader(f *testing.F) {
+	f.Add(append([]byte{'Q', suiteVersion}, make([]byte, pakeMsg1Len-2)...))
 	f.Add(append([]byte{'C', suiteVersion}, make([]byte, 32)...))
 	f.Add(append([]byte{'S'}, make([]byte, 32)...))
 	f.Add([]byte{})
 	f.Fuzz(func(t *testing.T, msg []byte) {
-		_ = checkV5Header(msg, v5Msg1Len)
+		_ = checkPakeHeader(msg, pakeMsg1Len)
 	})
 }
 
-// independentConfirmTag constructs msg4 without using confirmTagV5, so a
+// independentConfirmTag constructs msg4 without using confirmTag, so a
 // missing or reordered transcript field is caught.
 func independentConfirmTag(key, exporter, msg1, msg2, msg3 []byte) []byte {
 	mac := hmac.New(sha256.New, key)
@@ -283,7 +283,7 @@ func wireFrame(body []byte) []byte {
 	return out
 }
 
-func TestV5Sender_MalformedNoPenalty(t *testing.T) {
+func TestSender_MalformedNoPenalty(t *testing.T) {
 	ln, err := ListenAddr("127.0.0.1:0", "abc-defg-hjk")
 	if err != nil {
 		t.Fatal(err)
@@ -314,12 +314,12 @@ func TestV5Sender_MalformedNoPenalty(t *testing.T) {
 	if _, err := ln.Accept(ctx); !errors.Is(err, fserrors.ErrPeerAuthFailed) || !errors.Is(err, ErrMalformedPake) {
 		t.Fatalf("got %v, want ErrPeerAuthFailed+ErrMalformedPake", err)
 	}
-	if n, pen := failsRunV5(ln); n != 0 || pen {
+	if n, pen := failsRun(ln); n != 0 || pen {
 		t.Fatalf("failsRun = %d, penalised = %v; malformed framing must not penalise", n, pen)
 	}
 }
 
-func TestReadFramedV5(t *testing.T) {
+func TestReadFramedPake(t *testing.T) {
 	if _, err := readFramed(bytes.NewReader([]byte{0, 0}), maxPakeMsgLen); !errors.Is(err, ErrMalformedPake) {
 		t.Fatalf("empty: %v", err)
 	}
@@ -334,23 +334,23 @@ func TestReadFramedV5(t *testing.T) {
 	}
 }
 
-func TestReadV5Prelude(t *testing.T) {
-	if err := readV5Prelude(bytes.NewReader([]byte{v5Prelude})); err != nil {
+func TestReadPakePrelude(t *testing.T) {
+	if err := readPakePrelude(bytes.NewReader([]byte{pakePrelude})); err != nil {
 		t.Fatalf("prelude: %v", err)
 	}
 	v3 := wireFrame(append([]byte{'C', suiteVersion}, make([]byte, 32)...))
-	if err := readV5Prelude(bytes.NewReader(v3)); !errors.Is(err, fserrors.ErrIncompatibleVersion) {
+	if err := readPakePrelude(bytes.NewReader(v3)); !errors.Is(err, fserrors.ErrIncompatibleVersion) {
 		t.Fatalf("v3: %v", err)
 	}
 	v2 := wireFrame(append([]byte{'S'}, make([]byte, 32)...))
-	if err := readV5Prelude(bytes.NewReader(v2)); !errors.Is(err, fserrors.ErrIncompatibleVersion) {
+	if err := readPakePrelude(bytes.NewReader(v2)); !errors.Is(err, fserrors.ErrIncompatibleVersion) {
 		t.Fatalf("v2: %v", err)
 	}
-	v5 := wireFrame(append([]byte{'Q', suiteVersion}, make([]byte, 32)...))
-	if err := readV5Prelude(bytes.NewReader(v5)); !errors.Is(err, ErrMalformedPake) {
-		t.Fatalf("v5 before prelude: %v", err)
+	cur := wireFrame(append([]byte{'Q', suiteVersion}, make([]byte, 32)...))
+	if err := readPakePrelude(bytes.NewReader(cur)); !errors.Is(err, ErrMalformedPake) {
+		t.Fatalf("message before prelude: %v", err)
 	}
-	if err := readV5Prelude(bytes.NewReader([]byte{0, 0})); !errors.Is(err, ErrMalformedPake) {
+	if err := readPakePrelude(bytes.NewReader([]byte{0, 0})); !errors.Is(err, ErrMalformedPake) {
 		t.Fatalf("empty legacy frame: %v", err)
 	}
 }

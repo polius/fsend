@@ -66,8 +66,8 @@ const ALPN = "fsend/1"
 // Why 1024 and not 768: under the draft's conservative
 // attacker-chosen-seed term ML-KEM-768 drops to about 75-bit quantum,
 // while 1024 keeps about 104. The hybrid is still safe if either P-384
-// or ML-KEM holds; the larger KEM margin is the point. v5's exporter
-// claim is made over a 1024 session, so this must land before it.
+// or ML-KEM holds; the larger KEM margin is the point. The CPaceOQUAKE
+// exporter claim is made over a 1024 session, so this must land before it.
 var pqCurvePreferences = []tls.CurveID{tls.SecP384r1MLKEM1024}
 
 // requiredGroup is the one group pqCurvePreferences may offer. It is

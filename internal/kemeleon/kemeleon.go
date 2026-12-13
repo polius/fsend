@@ -26,7 +26,7 @@
 //
 // # Status
 //
-// This package is not audited. It is part of the default v5 auth path.
+// This package is not audited. It is part of the default CPaceOQUAKE auth path.
 // The Kemeleon acceptance checks (Appendix E.1.2, Python/C/Zig
 // differentials, dudect with controls, and an assembly inspection) are
 // recorded in GATE1.md. They are evidence, not an audit; v1.22.0 ships

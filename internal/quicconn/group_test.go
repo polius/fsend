@@ -36,8 +36,8 @@ func TestCheckGroupRejectsClassicalGroup(t *testing.T) {
 }
 
 // TestCheckGroupRejectsOtherPostQuantumGroup keeps the cut hard: a
-// different hybrid (even a strong one) is not the group v5's exporter
-// claim is made over.
+// different hybrid (even a strong one) is not the group the CPaceOQUAKE
+// exporter claim is made over.
 func TestCheckGroupRejectsOtherPostQuantumGroup(t *testing.T) {
 	if tls.X25519MLKEM768 == requiredGroup {
 		t.Skip("required group is X25519MLKEM768")

@@ -14,17 +14,17 @@ import (
 )
 
 const (
-	v5HeaderLen = 2 // suite tag and suite version
-	v5Msg1Len   = cpaceoquake.Msg1Size
-	v5Msg2Len   = cpaceoquake.Msg2Size
-	v5Msg3Len   = cpaceoquake.Msg3Size
+	pakeHeaderLen = 2 // suite tag and suite version
+	pakeMsg1Len   = cpaceoquake.Msg1Size
+	pakeMsg2Len   = cpaceoquake.Msg2Size
+	pakeMsg3Len   = cpaceoquake.Msg3Size
 
-	// v5Prelude announces the control stream before the first PAKE
-	// message. It is not a PAKE message. A non-zero value lets a v5
-	// receiver distinguish a v3/v2 framed message (whose first byte is
-	// the high length byte, 0x00) and return ErrIncompatibleVersion
-	// instead of desynchronising.
-	v5Prelude = 0xA5
+	// pakePrelude announces the control stream before the first PAKE
+	// message. It is not a PAKE message. A non-zero value lets a
+	// CPaceOQUAKE receiver distinguish a protocol 2/3 framed message
+	// (whose first byte is the high length byte, 0x00) and return
+	// ErrIncompatibleVersion instead of desynchronising.
+	pakePrelude = 0xA5
 )
 
 // U is the receiver (CPace client); S is the sender (CPace server).
@@ -55,14 +55,14 @@ func authenticatePeer(tlsState tls.ConnectionState, control io.ReadWriter, code 
 	prs := []byte(code)
 
 	// The sender opens the control stream, but QUIC does not announce a
-	// stream to the peer until it carries data. v5 reads before writing
+	// stream to the peer until it carries data. The PAKE reads before writing
 	// any PAKE message, so the sender writes one prelude byte and the
 	// receiver consumes it. It is not part of any PAKE message.
 	if r == roleSender {
-		if _, err := control.Write([]byte{v5Prelude}); err != nil {
+		if _, err := control.Write([]byte{pakePrelude}); err != nil {
 			return nil, fmt.Errorf("auth: prime control: %w", err)
 		}
-	} else if err := readV5Prelude(control); err != nil {
+	} else if err := readPakePrelude(control); err != nil {
 		return nil, err
 	}
 
@@ -85,12 +85,12 @@ func authenticatePeer(tlsState tls.ConnectionState, control io.ReadWriter, code 
 		if err != nil {
 			return nil, fmt.Errorf("auth: recv msg2: %w", err)
 		}
-		if err := checkV5Header(wire2, v5Msg2Len); err != nil {
+		if err := checkPakeHeader(wire2, pakeMsg2Len); err != nil {
 			return nil, err
 		}
 		// The wire header replaces lv_encode(Yb); rebuild the draft
 		// message for the CPaceOQUAKE decoder.
-		body := wire2[v5HeaderLen:]
+		body := wire2[pakeHeaderLen:]
 		msg2, err := cpaceoquake.Msg2FromParts(body[:cpaceoquake.ShareSize], body[cpaceoquake.ShareSize:])
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", fserrors.ErrPeerAuthFailed, err)
@@ -101,10 +101,10 @@ func authenticatePeer(tlsState tls.ConnectionState, control io.ReadWriter, code 
 			return nil, fmt.Errorf("%w: %v", fserrors.ErrPeerAuthFailed, err)
 		}
 		if err := writeFramed(control, msg3); err != nil {
-			return nil, v5WriteError(err)
+			return nil, pakeWriteError(err)
 		}
 
-		want := confirmTagV5(key, exporter, wire1, wire2, msg3)
+		want := confirmTag(key, exporter, wire1, wire2, msg3)
 		if err := readPeerTag(control, want); err != nil {
 			switch {
 			case errors.Is(err, fserrors.ErrPeerAuthFailed):
@@ -122,10 +122,10 @@ func authenticatePeer(tlsState tls.ConnectionState, control io.ReadWriter, code 
 	if err != nil {
 		return nil, fmt.Errorf("auth: recv msg1: %w", err)
 	}
-	if err := checkV5Header(wire1, v5Msg1Len); err != nil {
+	if err := checkPakeHeader(wire1, pakeMsg1Len); err != nil {
 		return nil, err
 	}
-	msg1, err := cpaceoquake.Msg1FromShare(wire1[v5HeaderLen:])
+	msg1, err := cpaceoquake.Msg1FromShare(wire1[pakeHeaderLen:])
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", fserrors.ErrPeerAuthFailed, err)
 	}
@@ -148,7 +148,7 @@ func authenticatePeer(tlsState tls.ConnectionState, control io.ReadWriter, code 
 	if err != nil {
 		return nil, fmt.Errorf("auth: recv msg3: %w", err)
 	}
-	if len(wire3) != v5Msg3Len {
+	if len(wire3) != pakeMsg3Len {
 		return nil, fmt.Errorf("%w: malformed msg3 (%d bytes)", fserrors.ErrPeerAuthFailed, len(wire3))
 	}
 	key, _, ok, err := cpaceoquake.ResponderFinish(st, wire3)
@@ -159,33 +159,33 @@ func authenticatePeer(tlsState tls.ConnectionState, control io.ReadWriter, code 
 		// Wrong h: no msg4. The sender counts one failed attempt.
 		return nil, fmt.Errorf("%w: oquake confirmation", fserrors.ErrPeerAuthFailed)
 	}
-	tag := confirmTagV5(key, exporter, wire1, wire2, wire3)
+	tag := confirmTag(key, exporter, wire1, wire2, wire3)
 	if _, err := control.Write(tag); err != nil {
 		return nil, fmt.Errorf("auth: send tag: %w", err)
 	}
 	return sessionBinding(key, exporter), nil
 }
 
-// v5WriteError classifies a failed msg3 write. A sender that read msg3
+// pakeWriteError classifies a failed msg3 write. A sender that read msg3
 // and rejected h closes with the handshake-failed code; that is a failed
 // PAKE. Anything else means we cannot know whether msg3 arrived.
-func v5WriteError(err error) error {
+func pakeWriteError(err error) error {
 	if peerRejected(err) {
 		return fmt.Errorf("%w: %v", fserrors.ErrPeerAuthFailed, err)
 	}
 	return fmt.Errorf("%w: %w", ErrUnconfirmed, err)
 }
 
-// readV5Prelude consumes the sender's stream prelude. If the peer is
-// instead a v2/v3 sender, it has written a framed PAKE message first;
+// readPakePrelude consumes the sender's stream prelude. If the peer is
+// instead a protocol 2 or 3 sender, it has written a framed PAKE message first;
 // classify that message and return ErrIncompatibleVersion before sending
 // msg1, so the receiver does not desynchronise or charge a guess.
-func readV5Prelude(r io.Reader) error {
+func readPakePrelude(r io.Reader) error {
 	var first [1]byte
 	if _, err := io.ReadFull(r, first[:]); err != nil {
 		return fmt.Errorf("auth: read control prelude: %w", err)
 	}
-	if first[0] == v5Prelude {
+	if first[0] == pakePrelude {
 		return nil
 	}
 	var second [1]byte
@@ -200,16 +200,16 @@ func readV5Prelude(r io.Reader) error {
 	if _, err := io.ReadFull(r, body); err != nil {
 		return fmt.Errorf("auth: read control prelude: %w", err)
 	}
-	if err := checkV5Header(body, n); err != nil {
+	if err := checkPakeHeader(body, n); err != nil {
 		return err
 	}
-	// A valid v5 message before the prelude is a protocol violation.
-	return fmt.Errorf("%w: %w: v5 message before prelude", fserrors.ErrPeerAuthFailed, ErrMalformedPake)
+	// A valid PAKE message before the prelude is a protocol violation.
+	return fmt.Errorf("%w: %w: pake message before prelude", fserrors.ErrPeerAuthFailed, ErrMalformedPake)
 }
 
-// checkV5Header rejects v2/v3 peers before they can consume a guess, and
+// checkPakeHeader rejects protocol 2/3 peers before they can consume a guess, and
 // validates the suite/version and total length.
-func checkV5Header(msg []byte, wantLen int) error {
+func checkPakeHeader(msg []byte, wantLen int) error {
 	switch {
 	case len(msg) == 1+32 && msg[0] == suiteSPAKE2:
 		return fmt.Errorf("%w: peer speaks protocol v2", fserrors.ErrIncompatibleVersion)
@@ -227,9 +227,9 @@ func checkV5Header(msg []byte, wantLen int) error {
 	return nil
 }
 
-// confirmTagV5 is the sender's msg4: HMAC over the final key, the TLS
+// confirmTag is the sender's msg4: HMAC over the final key, the TLS
 // session, the direction, and all three messages.
-func confirmTagV5(key, exporter, msg1, msg2, msg3 []byte) []byte {
+func confirmTag(key, exporter, msg1, msg2, msg3 []byte) []byte {
 	mac := hmac.New(sha256.New, key)
 	mac.Write(exporter)
 	mac.Write([]byte(dirSenderToReceiver))
