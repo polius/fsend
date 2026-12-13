@@ -21,6 +21,7 @@
 coverage.txt
 coverage.out
 *.fsend-partial
+internal/kemeleon/testdata/dudect/.build/
 
 # Python bytecode (scripts/)
 __pycache__/
@@ -32,3 +33,7 @@ __pycache__/
 
 # scripts/bench working folder (test data, results)
 /bench-work/
+
+internal/oquake/testdata/dudect/.build/
+
+.dudect-build-*/

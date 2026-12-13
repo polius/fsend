@@ -1,0 +1,36 @@
+name: arch timing
+
+# Native 32-bit x86 timing on an x86_64 runner. QEMU timing is not valid.
+# Native armv6/armv7/riscv64 timing needs real boards: run the
+# testdata/dudect/run-host.sh harnesses there. Those are manual/release
+# evidence, not hosted CI jobs, so they are not listed here.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'internal/kemeleon/**'
+      - 'internal/mlbuaskem/**'
+      - 'internal/oquake/**'
+      - 'internal/cpaceoquake/**'
+      - 'internal/pqkdf/**'
+      - 'internal/quicconn/**'
+      - 'internal/wire/**'
+      - 'test/e2e/**'
+      - '.github/workflows/arch-timing.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  x86-32:
+    # Native i386 execution on the x86_64 runner: no QEMU.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: ./internal/kemeleon/testdata/dudect/run-docker.sh 120
+      - run: DOCKER_DEFAULT_PLATFORM=linux/386 ./internal/oquake/testdata/dudect/run.sh 120 same
+      - run: DOCKER_DEFAULT_PLATFORM=linux/386 ./internal/oquake/testdata/dudect/run.sh 120 ct
+      - run: DOCKER_DEFAULT_PLATFORM=linux/386 ./internal/oquake/testdata/dudect/run.sh 60 leaky

@@ -56,7 +56,7 @@ func TestPairOverInternet_ReceiverThatLeavesFreesTheCode(t *testing.T) {
 			}
 			done := make(chan result, 1)
 			go func() {
-				p, err := pairOverInternet(ctx, &flags{quiet: true}, &sendRound{key: codeKey(code)},
+				p, err := pairOverInternet(ctx, &flags{quiet: true}, &sendRound{key: codeKey(code)}, nil,
 					&config.Config{Server: baseURL}, func(error) {}, func() { atomic.AddInt32(&vanished, 1) })
 				done <- result{p, err}
 			}()
@@ -167,7 +167,7 @@ func TestPairOverInternet_SessionGoneGraceLetsTheReceiverFinish(t *testing.T) {
 	}
 	done := make(chan paired, 1)
 	go func() {
-		p, err := pairOverInternet(ctx, &flags{quiet: true}, &sendRound{key: codeKey(code)},
+		p, err := pairOverInternet(ctx, &flags{quiet: true}, &sendRound{key: codeKey(code)}, nil,
 			&config.Config{Server: ts.URL}, func(error) {}, nil)
 		done <- paired{p, err}
 	}()

@@ -42,13 +42,13 @@ const sha512BlockSize = 128
 var ErrInvalidShare = errors.New("pake: invalid peer share")
 
 // Role fixes the transcript order. CPace's initiator-responder setting is
-// used: fsend always knows who is the sender.
+// used; the caller decides which protocol role maps to which fsend role.
 type Role uint8
 
 const (
-	// Initiator is party A (fsend's sender).
+	// Initiator is party A, which sends the first share.
 	Initiator Role = iota
-	// Responder is party B (fsend's receiver).
+	// Responder is party B, which answers.
 	Responder
 )
 
@@ -61,6 +61,9 @@ type Params struct {
 	CI  []byte
 	SID []byte
 	AD  []byte
+	// Rand supplies the 32-byte scalar. It is for deterministic tests;
+	// production callers leave it nil to use crypto/rand.
+	Rand io.Reader
 }
 
 // State is one CPace run. Create it with New, send Share() to the peer,
@@ -83,7 +86,11 @@ func New(r Role, p Params) (*State, error) {
 func newWithScalar(r Role, p Params, scalar []byte) (*State, error) {
 	if scalar == nil {
 		scalar = make([]byte, ShareSize)
-		if _, err := io.ReadFull(rand.Reader, scalar); err != nil {
+		src := p.Rand
+		if src == nil {
+			src = rand.Reader
+		}
+		if _, err := io.ReadFull(src, scalar); err != nil {
 			return nil, fmt.Errorf("pake: sample scalar: %w", err)
 		}
 	}

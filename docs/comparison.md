@@ -4,9 +4,10 @@ All five encrypt by default and need no account. They differ in where
 they work, what a server learns, and how fast they are
 ([Speed](#speed)).
 
-> Checked against source code on 24 October 2026: fsend (wire protocol
-> v3), croc v11.5.5, magic-wormhole 0.24.0, sendme v0.37.1, LocalSend
-> v1.18.2. Out of date?
+> Checked against source code on 24 October 2026; fsend's v5 comparison
+> updated on 12 December 2026: fsend (v5 auth, wire protocol 4), croc v11.5.5
+> (PQ behaviour re-checked against v11.7.2),
+> magic-wormhole 0.24.0, sendme v0.37.1, LocalSend v1.18.2. Out of date?
 > [Open an issue](https://github.com/polius/fsend/issues).
 
 ## At a glance
@@ -16,9 +17,9 @@ they work, what a server learns, and how fast they are
 | **Security** | | | | | |
 | Peer authenticated by a shared secret | ✓ | ✓ | ✓ | Sender only¹ | ✗⁵ |
 | No part of the code reaches a server | ✓ | ✗ | ✗ | n/a¹ | n/a |
-| Default code strength | **~45 bits** | ~31 bits² | 16 bits | n/a¹ | n/a |
-| Post-quantum encryption | ✓ | ✗ | ✗ | ✗ | ✗ |
-| Post-quantum authentication | ✓ with generated `--password` | ✗ | ✗ | ✗ | ✗ |
+| Default code strength | **~45 bits** | ~38 bits² | 16 bits | n/a¹ | n/a |
+| Post-quantum encryption | ✓ | ~⁸ | ✗ | ✗ | ✗ |
+| Post-quantum authentication | ✓ | ~⁸ | ✗ | ✗ | ✗ |
 | Optional end-to-end password | ✓ | ✗ | ✗ | ✗ | PIN only⁶ |
 | Online-guess protection | ✓ | ✓ | ✗ | n/a¹ | n/a |
 | Resume only by the original receiver | ✓ | ✗ | n/a | ✗ | n/a |
@@ -36,8 +37,9 @@ they work, what a server learns, and how fast they are
 
 ¹ sendme uses a long ticket that names the sender's public key. It must
 be copied whole, and anyone who sees it can download.
-² Three words, but the relay can recover the first one, leaving ~21
-bits.
+² Three words from a 7,223-word list (~38 bits). croc's relay sees
+code-derived room material, so the relay-side search space is smaller;
+`--letters` raises the code to about 113 bits.
 ³ Under 128 MiB, croc sends data through its relay; above, through
 Tailscale's WireGuard with Tailscale's public DERP servers as fallback.
 ⁴ Distributed as a Python package on PyPI.
@@ -49,18 +51,76 @@ can pose as another.
 keyless) and publishes build-provenance attestations. The binaries carry
 no Apple or Microsoft code signature, so a browser download meets
 Gatekeeper or SmartScreen.
+⁸ croc's experimental `--pake pq` (or `auto` with a PQ-capable peer)
+uses a post-quantum PAKE with P-384/ML-KEM-1024; `auto` falls back to
+classical SPAKE2 for older peers. The data keys follow the PAKE. That
+path is experimental and unaudited. fsend's v5 CPaceOQUAKE is also
+unaudited, but it is the default for every release target.
+
+## Security: fsend vs croc
+
+croc now has a real draft-04 PQ PAKE, so the difference is not "PQ vs no
+PQ." It is whether PQ is the only path, what the relay learns, and how
+the PAKE is bound.
+
+`✓` always · `✗` not provided · `~` conditional or opt-in.
+
+| Property | **fsend** | **croc** |
+|---|:---:|:---:|
+| PQ authentication is the default | ✓ | ~⁹ |
+| PQ end-to-end encryption is the default | ✓ | ~⁹ |
+| No classical auth fallback | ✓ | ~⁹ |
+| PQ TLS group enforced on control and data | ✓ | ✗¹⁰ |
+| PAKE bound to the TLS session | ✓ | ~¹¹ |
+| Relay/server never learns a code word | ✓ | ✗ |
+| Default code strength | **45 bits** | 38 bits |
+| Optional end-to-end password factor | ✓ | ✗¹² |
+| Peer confirmation part of the handshake | ✓ | ~¹³ |
+| Per-file BLAKE3 + resume | ✓ | ✗ |
+| Mixed-version fallback (availability, not security) | ✗ | ✓ |
+
+⁹ croc's `--pake pq` forces the PQ PAKE; the default `--pake auto` falls
+back to classical SPAKE2 when the peer does not support it.
+
+¹⁰ croc's data keys follow the PAKE, but its separate transport group is
+not enforced. With `--pake pq` the data path is PQ; `auto` can be
+classical.
+
+¹¹ croc's library takes an application-supplied session context; it does
+not bind the PAKE to a TLS exporter the way fsend does. The security
+depends on croc's integration.
+
+¹² croc's `--pass` only unlocks its relay; it is not an end-to-end PAKE
+factor.
+
+¹³ croc's library says a nil `Finish` error does not authenticate the
+peer and leaves final key confirmation to the caller.
+
+**Bottom line:** fsend is the stronger security design: PQ is mandatory
+for the end-to-end content and peer authentication, the PAKE is bound to
+the enforced TLS session, the server never gets a code word, and the code
+is 45 bits rather than 38. croc's one genuine advantage here is mixed-version
+compatibility: `auto` can fall back to SPAKE2. That is the price of
+fsend's no-fallback design, not a free win.
+
+Both PQ paths are unaudited; this table compares design and defaults, not
+implementation assurance.
 
 ## What sets fsend apart
 
 - **The server never learns the code.** It sees only argon2id(code),
   salted daily. croc's relay learns the first of its three words.
-- **The code authenticates the encrypted channel itself** (CPace bound
-  to TLS 1.3). A man in the middle, even the server, fails. Add the
-  generated `--password` for a post-quantum symmetric factor. croc's
+- **The code authenticates the encrypted channel itself** (CPaceOQUAKE
+  bound to TLS 1.3). A man in the middle, even the server, fails. Add the
+  generated `--password` for an independent second factor. croc's
   `--pass` only unlocks its relay; LocalSend has no shared secret.
-- **Post-quantum encryption, always.** X25519MLKEM768 on every
-  connection, and a 256-bit generated password makes authentication
-  post-quantum too; the others use classical key exchange.
+- **Post-quantum encryption, always.** SecP384r1MLKEM1024 (P-384 plus
+  ML-KEM-1024) on every connection, with the negotiated group enforced
+  on the control and data connections and no classical fallback.
+  croc's transport follows its PAKE, so its experimental `--pake pq` is
+  post-quantum too, but `auto` falls back to SPAKE2 for older peers
+  (see ⁸). fsend's first-contact authentication is CPaceOQUAKE, a hybrid
+  post-quantum PAKE; `--password` is a second, independent factor.
 - **Direct whatever the size, on port 443.** croc relays everything
   under 128 MiB, uses TCP 9009–9017, and needs Tailscale for larger
   files. LocalSend works only on the local network.
@@ -206,6 +266,9 @@ fsend is a command-line tool: one code, one receiver, by design.
   `src/codephrase/codephrase.go` (word list, room hash),
   `src/croc/tailcat_negotiation.go` (128 MiB threshold),
   `src/tcp/defaults.go` (join caps), `disco.json` (relay ports).
+- **croc PQ** [`schollz/pqpake` v0.1.0](https://github.com/schollz/pqpake):
+  README (draft-04 suites, application-level final confirmation,
+  unaudited research software).
 - **magic-wormhole** [0.24.0](https://github.com/magic-wormhole/magic-wormhole/tree/0.24.0):
   `cli/cli.py`, `cli/public_relay.py`; its
   [threat model](https://magic-wormhole.readthedocs.io/en/latest/attacks.html)

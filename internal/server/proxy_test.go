@@ -7,8 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strconv"
 	"testing"
 	"time"
+
+	"github.com/polius/fsend/internal/wire"
 )
 
 func prefixes(t *testing.T, ss ...string) []netip.Prefix {
@@ -68,7 +71,7 @@ func TestRateLimit_BehindProxy(t *testing.T) {
 			body := fmt.Sprintf(`{"client_version":"test","slot":"%032x"}`, i)
 			req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/session", bytes.NewBufferString(body))
 			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set(ProtocolHeader, "3")
+			req.Header.Set(ProtocolHeader, strconv.Itoa(int(wire.MinProtocolVersion)))
 			req.Header.Set("X-Forwarded-For", fmt.Sprintf("203.0.113.%d", i))
 			resp, err := http.DefaultClient.Do(req)
 			if err != nil {

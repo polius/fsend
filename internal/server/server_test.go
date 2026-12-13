@@ -65,7 +65,7 @@ func postJSONAuth(t *testing.T, url string, body any, token string) *http.Respon
 
 // setClientHeaders marks req as coming from a current fsend client.
 func setClientHeaders(req *http.Request) {
-	req.Header.Set(ProtocolHeader, strconv.Itoa(wire.ProtocolVersion))
+	req.Header.Set(ProtocolHeader, strconv.Itoa(int(wire.ProtocolVersion)))
 }
 
 // Slots are opaque to the server (any 32 lowercase hex chars), so the

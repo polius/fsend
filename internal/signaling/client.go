@@ -495,7 +495,7 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any, opt *
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("User-Agent", "fsend/"+c.version)
-	req.Header.Set(server.ProtocolHeader, strconv.Itoa(wire.ProtocolVersion))
+	req.Header.Set(server.ProtocolHeader, strconv.Itoa(int(wire.ProtocolVersion)))
 	if opt != nil && opt.bearerToken != "" {
 		req.Header.Set("Authorization", "Bearer "+opt.bearerToken)
 	}

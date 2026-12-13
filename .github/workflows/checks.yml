@@ -72,6 +72,50 @@ jobs:
       - run: go vet ./...
       - run: go test -count=1 -timeout 600s ./...
 
+  # The release builds every target; keep the cross-build matrix green even
+  # though only amd64/arm64 have native e2e CI.
+  cross-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: cross-build every release target
+        run: |
+          set -eu
+          outdir=$(mktemp -d)
+          while read -r goos goarch goarm; do
+            out="$outdir/fsend-$goos-$goarch${goarm:+v$goarm}"
+            if [ -n "$goarm" ]; then
+              GOOS="$goos" GOARCH="$goarch" GOARM="$goarm" CGO_ENABLED=0 \
+                go build -trimpath -o "$out" ./cmd/fsend
+            else
+              GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 \
+                go build -trimpath -o "$out" ./cmd/fsend
+            fi
+            printf 'ok %s/%s%s\n' "$goos" "$goarch" "${goarm:+ v$goarm}"
+          done <<'EOF'
+          linux amd64
+          linux arm64
+          linux 386
+          linux arm 6
+          linux arm 7
+          linux riscv64
+          darwin amd64
+          darwin arm64
+          windows amd64
+          windows arm64
+          windows 386
+          freebsd amd64
+          freebsd arm64
+          openbsd amd64
+          openbsd arm64
+          EOF
+
   # FreeBSD ships in every release but has no hosted runner: run the suite
   # in a VM. Go comes from pkg; GOTOOLCHAIN=auto then fetches the toolchain
   # go.mod names, so the VM tests what the release builds with.
@@ -346,7 +390,7 @@ jobs:
   # job above passed, so new jobs are gated without touching repo settings.
   ci-ok:
     if: always()
-    needs: [test, test-386, test-freebsd, race, lint, govulncheck, fuzz, deadcode, snapshot, install-sh, install-ps1, ux, workflows, coverage, docker]
+    needs: [test, test-386, cross-build, test-freebsd, race, lint, govulncheck, fuzz, deadcode, snapshot, install-sh, install-ps1, ux, workflows, coverage, docker]
     runs-on: ubuntu-latest
     steps:
       - env:

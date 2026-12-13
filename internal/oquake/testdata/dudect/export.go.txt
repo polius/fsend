@@ -1,0 +1,152 @@
+package main
+
+/*
+#include <stdint.h>
+*/
+import "C"
+
+import (
+	"bytes"
+	"crypto/mlkem"
+	"crypto/mlkem/mlkemtest"
+	"encoding/hex"
+
+	"github.com/polius/fsend/internal/kemeleon"
+	"github.com/polius/fsend/internal/mlbuaskem"
+	"github.com/polius/fsend/internal/oquake"
+)
+
+// Successful Finish state pairs:
+//
+//	0: identical values in distinct objects (layout/GC control)
+//	1: same password, different keypairs
+//	2: same keypair, different passwords
+//	3: same keypair and password, different ciphertexts
+var (
+	states [5][2]*oquake.State
+	seeds  [5][2][]byte
+	cts    [5][2][]byte
+	sink   byte
+)
+
+func rndBytes(seed byte) []byte {
+	b := make([]byte, 272) // 64 seed + 144 coins + 64 OQUAKE r
+	for i := range b {
+		b[i] = seed + byte(i)
+	}
+	return b
+}
+
+func makeState(dst, prs, rnd, encapsM []byte) (*oquake.State, []byte, error) {
+	st, init, err := oquake.Init(dst, prs, nil, nil, bytes.NewReader(rnd))
+	if err != nil {
+		return nil, nil, err
+	}
+	encaps := func(pk []byte) ([]byte, []byte, error) {
+		ekBytes := make([]byte, kemeleon.EncapsulationKeyBytes)
+		if err := kemeleon.DecodeEk(ekBytes, pk); err != nil {
+			return nil, nil, err
+		}
+		ek, err := mlkem.NewEncapsulationKey1024(ekBytes)
+		if err != nil {
+			return nil, nil, err
+		}
+		return mlkemtest.Encapsulate1024(ek, encapsM)
+	}
+	resp, _, _, err := oquake.RespondWithEncaps(dst, prs, nil, nil, init, encaps)
+	if err != nil {
+		return nil, nil, err
+	}
+	key, _, ok, err := oquake.Finish(st, resp)
+	if err != nil || !ok {
+		return nil, nil, err
+	}
+	sink ^= key[0]
+	return st, resp, nil
+}
+
+func setupPair(mode int, dst []byte, prsA, prsB, rndA, rndB, encapsA, encapsB []byte) bool {
+	type input struct {
+		prs    []byte
+		rnd    []byte
+		encaps []byte
+	}
+	for i, in := range []input{{prsA, rndA, encapsA}, {prsB, rndB, encapsB}} {
+		st, resp, err := makeState(dst, in.prs, in.rnd, in.encaps)
+		if err != nil {
+			return false
+		}
+		states[mode][i] = st
+		seeds[mode][i] = append([]byte(nil), in.rnd[:64]...)
+		cts[mode][i] = append([]byte(nil), resp[:mlbuaskem.CiphertextSize]...)
+	}
+	return true
+}
+
+//export oquake_setup
+func oquake_setup() C.int {
+	dst, err := hex.DecodeString("601ed384c5775ddd3021f51a4660fff24bf4eaa7845a958b2cade75289d184cd")
+	if err != nil {
+		return 1
+	}
+	m1 := bytes.Repeat([]byte{0x42}, 32)
+	m2 := bytes.Repeat([]byte{0x99}, 32)
+	rndA, rndB := rndBytes(0x11), rndBytes(0x77)
+	prsA, prsB := []byte("password-0"), []byte("password-1")
+
+	if !setupPair(0, dst, prsA, prsA, rndA, rndA, m1, m1) {
+		return 2
+	}
+	if !setupPair(1, dst, prsA, prsA, rndA, rndB, m1, m1) {
+		return 3
+	}
+	if !setupPair(2, dst, prsA, prsB, rndA, rndA, m1, m1) {
+		return 4
+	}
+	if !setupPair(3, dst, prsA, prsA, rndA, rndA, m1, m2) {
+		return 5
+	}
+	rndSameD := append([]byte(nil), rndA...)
+	for i := 32; i < 64; i++ {
+		rndSameD[i] ^= 0xff
+	}
+	if !setupPair(4, dst, prsA, prsA, rndA, rndSameD, m1, m1) {
+		return 6
+	}
+	return 0
+}
+
+//export oquake_finish_go
+func oquake_finish_go(mode, class C.int) C.int {
+	m, c := int(mode), int(class)
+	key, _, ok, err := oquake.Finish(states[m][c], cts[m][c])
+	if err != nil || !ok {
+		return 1
+	}
+	sink ^= key[0]
+	return 0
+}
+
+//export oquake_expand_go
+func oquake_expand_go(mode, class C.int) C.int {
+	m, c := int(mode), int(class)
+	dk, err := mlkem.NewDecapsulationKey1024(seeds[m][c])
+	if err != nil {
+		return 1
+	}
+	sink ^= dk.Bytes()[0]
+	return 0
+}
+
+//export oquake_decaps_go
+func oquake_decaps_go(mode, class C.int) C.int {
+	m, c := int(mode), int(class)
+	key, err := mlbuaskem.Decaps(cts[m][c], seeds[m][c])
+	if err != nil {
+		return 1
+	}
+	sink ^= key[0]
+	return 0
+}
+
+func main() {}

@@ -81,7 +81,7 @@ func TestValidate(t *testing.T) {
 
 		// Looks code-like but isn't
 		{"report.pdf", ErrInvalid},
-		{"7-banana-staple-river", ErrInvalid}, // croc-style, intentionally rejected
+		{"7-banana-staple-river", ErrInvalid}, // three-word phrase, intentionally rejected
 	}
 	for _, tt := range tests {
 		t.Run(tt.in, func(t *testing.T) {

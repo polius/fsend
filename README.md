@@ -98,9 +98,9 @@ scripts in `completions/` and the pages in `manpages/`.
 
 - **Direct.** The bytes go straight from sender to receiver, on one network
   or across the internet. An encrypted relay is only the fallback.
-- **Private.** End-to-end encrypted, with a post-quantum key exchange. Add
-  `--password` for a post-quantum authentication factor. The server never
-  learns the code, password, file names or contents.
+- **Private.** End-to-end encrypted and post-quantum authenticated: the
+  share code runs CPaceOQUAKE, a hybrid PAKE. Add `--password` for a second
+  factor. The server never learns the code, password, file names or contents.
 - **Fast.** Parallel connections and compression fill your link: 10,939 small
   files cross a lossy 100 Mbit/s path in 4.8 s ([benchmarks](#how-it-compares)).
 - **Resumable.** A dropped transfer continues where it stopped. Re-sending a
@@ -108,7 +108,7 @@ scripts in `completions/` and the pages in `manpages/`.
 - **Send anything.** A file, a folder, several at once, a pipe, or a line of
   text.
 - **Runs anywhere.** One static binary for Linux, macOS, FreeBSD and Windows,
-  on x86 and ARM.
+  on x86, ARM (including ARMv6) and RISC-V.
 - **Scriptable.** `--json` output, documented exit codes, and `fsend doctor`
   to diagnose a connection.
 
@@ -144,10 +144,16 @@ Install fsend on the other computer first, then run the code. See
 | Works across the internet | ✓ | ✓ | ✓ | ✓ | ✗ |
 | Direct transfer, whatever the size | ✓ | ✗ | ✗ | ✓ | LAN only |
 | Works with only port 443 open | ✓ | ✗ | ✗ | ✓ | — |
-| Post-quantum encryption | ✓ | ✗ | ✗ | ✗ | ✗ |
+| Post-quantum encryption | ✓ | ~¹ | ✗ | ✗ | ✗ |
 | No part of the code reaches a server | ✓ | ✗ | ✗ | — | — |
-| Strength of the default code | ~45 bits | ~31 bits | 16 bits | — | — |
+| Strength of the default code | ~45 bits | ~38 bits¹ | 16 bits | — | — |
 | Stdin and stdout streaming | ✓ | ✓ | ✗ | ✗ | ✗ |
+
+¹ croc's default `--pake auto` is post-quantum only when both ends
+support it; otherwise it falls back to classical SPAKE2 (`--pake pq`
+forces it). Its default code is three words from a 7,223-word list, about
+38 bits. fsend's v5 is post-quantum by default, with no fallback.
+[Security comparison](docs/comparison.md#security-fsend-vs-croc).
 
 **Speed** on an emulated internet link (100 Mbit/s, 30 ms round trip, 0.1%
 packet loss), fsend direct and croc through its own relay:
@@ -224,12 +230,13 @@ Prefer reading? See <a href="docs/architecture.md">Architecture</a>.</em></p>
 
 - **Encryption:** TLS 1.3 between the two computers, never ending at the
   server.
-- **Key exchange:** X25519MLKEM768, a post-quantum hybrid, with no classical
-  fallback.
-- **Authentication:** CPace binds the share code to the TLS session. The
-  10-character code alone is classical authentication. The optional
-  `--password` is a 256-bit PSK (Argon2id + HMAC), which makes the
-  peer-to-peer transfer post-quantum end to end.
+- **Key exchange:** SecP384r1MLKEM1024 (P-384 + ML-KEM-1024), a
+  post-quantum hybrid, with no classical fallback and the negotiated group
+  enforced on control and data connections.
+- **Authentication:** CPaceOQUAKE binds the share code to the TLS session.
+  The 10-character code alone is post-quantum authenticated by the hybrid
+  PAKE. Three failed attempts end the code. The optional `--password` is a
+  256-bit PSK (Argon2id + HMAC) and an independent second factor.
 - **Local-only:** `--local` skips the pairing server, relay, and update
   check; only local discovery and the direct LAN connection remain.
 - **Integrity:** a BLAKE3 hash per file, checked before the file is kept, and

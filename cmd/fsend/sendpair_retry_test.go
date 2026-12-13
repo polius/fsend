@@ -119,7 +119,7 @@ func testRecreatesLostSession(t *testing.T, onDown func(error)) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		_, err := pairOverInternet(ctx, &flags{quiet: true}, &sendRound{key: codeKey("abc-defg-jkm")},
+		_, err := pairOverInternet(ctx, &flags{quiet: true}, &sendRound{key: codeKey("abc-defg-jkm")}, nil,
 			&config.Config{Server: ts.URL}, onDown, nil)
 		done <- err
 	}()
@@ -167,11 +167,11 @@ func proxyTo(t *testing.T, base string, w http.ResponseWriter, r *http.Request) 
 	}
 }
 
-// Someone who joins with the right slot but fails the PAKE doesn't send
-// the sender back to waiting: the slot comes from the whole code, so they
-// hold the slot without the code, and a fresh session would hand them
-// another guess. (A receiver that vanishes before the PAKE still does.)
-func TestPairOverInternet_FailedPAKEEndsTheRound(t *testing.T) {
+// Someone who joins with the right slot but fails the PAKE spends one
+// of the code's three guesses. The third ends the round: the sender must
+// not re-create the session, because that would hand the attacker more
+// guesses. (A receiver that vanishes before the PAKE is a different case.)
+func TestPairOverInternet_FailedPAKEsEndTheRound(t *testing.T) {
 	_, baseURL := newSignalingTestServer(t)
 	var creates int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -187,7 +187,7 @@ func TestPairOverInternet_FailedPAKEEndsTheRound(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := pairOverInternet(ctx, &flags{quiet: true}, &sendRound{key: codeKey(code)},
+		_, err := pairOverInternet(ctx, &flags{quiet: true}, &sendRound{key: codeKey(code)}, newPairBudget(code),
 			&config.Config{Server: ts.URL}, func(error) {}, nil)
 		done <- err
 	}()
@@ -212,14 +212,25 @@ func TestPairOverInternet_FailedPAKEEndsTheRound(t *testing.T) {
 	if _, err := link.dial(ctx, "xyz-pqrs-tuv"); !errors.Is(err, fserrors.ErrPeerAuthFailed) {
 		t.Fatalf("a wrong code: dial = %v, want ErrPeerAuthFailed", err)
 	}
+	// One wrong guess leaves the round running: the code has two left.
+	select {
+	case err := <-done:
+		t.Fatalf("the sender ended the round after one wrong code: %v", err)
+	default:
+	}
+	for i := 1; i < maxPairAuthFailures; i++ {
+		if _, err := link.dial(ctx, "xyz-pqrs-tuv"); err == nil {
+			t.Fatalf("wrong code %d authenticated", i)
+		}
+	}
 
 	select {
 	case err := <-done:
-		if err == nil {
-			t.Fatal("the sender paired with a peer that failed the PAKE")
+		if !errors.Is(err, fserrors.ErrTooManyPairingFailures) {
+			t.Fatalf("after %d wrong codes = %v, want ErrTooManyPairingFailures", maxPairAuthFailures, err)
 		}
 	case <-ctx.Done():
-		t.Fatal("the sender kept waiting after a failed PAKE")
+		t.Fatalf("the sender kept waiting after %d wrong codes", maxPairAuthFailures)
 	}
 	if got := atomic.LoadInt32(&creates); got != 1 {
 		t.Errorf("Create called %d times, want 1: a failed PAKE must not re-open the code", got)

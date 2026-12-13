@@ -92,6 +92,13 @@ func laneTag(key []byte, dir string, exporter []byte, lane byte) []byte {
 
 func exporterOf(c *quic.Conn) ([]byte, error) {
 	state := c.ConnectionState().TLS
+	// Extra lanes derive their keys from the exporter too, so they get
+	// the same post-handshake group check as control and data. The
+	// attach key is full-strength, but the encryption keys must still
+	// come from the group fsend requires.
+	if err := checkGroup(state); err != nil {
+		return nil, err
+	}
 	return state.ExportKeyingMaterial(exporterLabel, nil, exporterLen)
 }
 

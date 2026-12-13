@@ -644,6 +644,9 @@ func dataID(binding []byte) []byte {
 // relayed: the binding only the two peers hold, over this connection's
 // own exporter, separated by role.
 func dataTag(binding []byte, st tls.ConnectionState, r role) ([]byte, error) {
+	if err := checkGroup(st); err != nil {
+		return nil, err
+	}
 	exp, err := st.ExportKeyingMaterial(exporterLabel, nil, exporterLen)
 	if err != nil {
 		return nil, err

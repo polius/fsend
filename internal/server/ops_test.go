@@ -7,9 +7,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/polius/fsend/internal/wire"
 )
 
 // Default (info) logs must not carry the client IP or the slot; debug may.
@@ -44,6 +47,7 @@ func TestAccessLog_PrivateByDefault(t *testing.T) {
 func TestClientGate(t *testing.T) {
 	s := New(Config{MinClientVersion: "1.5.0"})
 	h := s.Handler()
+	current := strconv.Itoa(int(wire.MinProtocolVersion))
 	for i, tc := range []struct {
 		proto, ua string
 		want      int
@@ -52,9 +56,9 @@ func TestClientGate(t *testing.T) {
 		{"2", "fsend/1.6.0", 426},
 		{"x", "fsend/1.6.0", 426},
 		{"3", "fsend/1.4.9", 426},
-		{"3", "fsend/1.5.0", 200},
-		{"3", "fsend/dev", 200},
-		{"4", "fsend/2.0.0", 200},
+		{current, "fsend/1.5.0", 200},
+		{current, "fsend/dev", 200},
+		{current, "fsend/2.0.0", 200},
 	} {
 		req := httptest.NewRequest(http.MethodPost, "/v1/session",
 			strings.NewReader(fmt.Sprintf(`{"slot":"%032x"}`, i+1)))
