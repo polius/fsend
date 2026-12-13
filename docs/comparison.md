@@ -4,9 +4,9 @@ All five encrypt by default and need no account. They differ in where
 they work, what a server learns, and how fast they are
 ([Speed](#speed)).
 
-> Checked against source code on 24 October 2026; fsend's v5 comparison
-> updated on 12 December 2026: fsend (v5 auth, wire protocol 4), croc v11.5.5
-> (PQ behaviour re-checked against v11.7.2),
+> Checked against source code on 24 October 2026; fsend's PAKE rows
+> updated on 12 December 2026: fsend (CPaceOQUAKE, wire protocol 4),
+> croc v11.5.5 (PQ behaviour re-checked against v11.7.2),
 > magic-wormhole 0.24.0, sendme v0.37.1, LocalSend v1.18.2. Out of date?
 > [Open an issue](https://github.com/polius/fsend/issues).
 
@@ -54,7 +54,7 @@ Gatekeeper or SmartScreen.
 ⁸ croc's experimental `--pake pq` (or `auto` with a PQ-capable peer)
 uses a post-quantum PAKE with P-384/ML-KEM-1024; `auto` falls back to
 classical SPAKE2 for older peers. The data keys follow the PAKE. That
-path is experimental and unaudited. fsend's v5 CPaceOQUAKE is also
+path is experimental and unaudited. fsend's CPaceOQUAKE is also
 unaudited, but it is the default for every release target.
 
 ## Security: fsend vs croc

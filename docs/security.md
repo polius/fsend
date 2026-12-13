@@ -82,7 +82,7 @@ to guess the password, and 256 bits is infeasible (~128-bit quantum
 margin). The receiver refuses a sender that claims no password when it
 expects one.
 
-**Status.** v5 CPaceOQUAKE is new and has not been independently audited.
+**Status.** CPaceOQUAKE is new and has not been independently audited.
 The implementation and vectors are in the repository; the public audit has
 not been performed.
 
@@ -187,8 +187,8 @@ attack the code offline — the relay holds `Slot(code, epoch)`, and the
 mDNS name is an independent argon2id stretch of the same code. The bound
 there is 45 bits of entropy, the ~6.7 ms cost of one argon2id guess, and
 the one-hour window. It is out of reach for one machine, but it is a
-residual, not zero, and v5 does not remove it. The LAN name is the price
-of serverless discovery.
+residual, not zero, and CPaceOQUAKE does not remove it. The LAN name is
+the price of serverless discovery.
 
 ## Local-only transfers
 

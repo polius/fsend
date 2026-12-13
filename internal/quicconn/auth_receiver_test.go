@@ -15,9 +15,9 @@ import (
 	"github.com/polius/fsend/internal/fserrors"
 )
 
-// rawV5Sender is a hand-rolled v5 sender. It lets the tests drive the
+// rawPakeSender is a hand-rolled CPaceOQUAKE sender. It lets the tests drive the
 // real receiver's msg4 acceptance/rejection path.
-func rawV5Sender(t *testing.T, code, mode string) (string, func()) {
+func rawPakeSender(t *testing.T, code, mode string) (string, func()) {
 	t.Helper()
 	tlsSrv, err := SenderTLSConfig()
 	if err != nil {
@@ -44,17 +44,17 @@ func rawV5Sender(t *testing.T, code, mode string) (string, func()) {
 		if err != nil {
 			return
 		}
-		if _, err := ctrl.Write([]byte{v5Prelude}); err != nil {
+		if _, err := ctrl.Write([]byte{pakePrelude}); err != nil {
 			return
 		}
 		wire1, err := readFramed(ctrl, maxPakeMsgLen)
 		if err != nil {
 			return
 		}
-		if err := checkV5Header(wire1, v5Msg1Len); err != nil {
+		if err := checkPakeHeader(wire1, pakeMsg1Len); err != nil {
 			return
 		}
-		msg1, err := cpaceoquake.Msg1FromShare(wire1[v5HeaderLen:])
+		msg1, err := cpaceoquake.Msg1FromShare(wire1[pakeHeaderLen:])
 		if err != nil {
 			return
 		}
@@ -87,7 +87,7 @@ func rawV5Sender(t *testing.T, code, mode string) (string, func()) {
 			_ = c.CloseWithError(closeHandshakeFailed, "bad confirm")
 			return
 		}
-		tag := confirmTagV5(key, exp, wire1, wire2, wire3)
+		tag := confirmTag(key, exp, wire1, wire2, wire3)
 		switch mode {
 		case "bad":
 			tag[0] ^= 1
@@ -114,8 +114,8 @@ func rawV5Sender(t *testing.T, code, mode string) (string, func()) {
 	return ln.Addr().String(), stop
 }
 
-func TestV5Receiver_BadMsg4Rejected(t *testing.T) {
-	addr, stop := rawV5Sender(t, "abc-defg-hjk", "bad")
+func TestReceiver_BadMsg4Rejected(t *testing.T) {
+	addr, stop := rawPakeSender(t, "abc-defg-hjk", "bad")
 	defer stop()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -129,8 +129,8 @@ func TestV5Receiver_BadMsg4Rejected(t *testing.T) {
 	}
 }
 
-func TestV5Receiver_ReflectedHRejected(t *testing.T) {
-	addr, stop := rawV5Sender(t, "abc-defg-hjk", "reflect")
+func TestReceiver_ReflectedHRejected(t *testing.T) {
+	addr, stop := rawPakeSender(t, "abc-defg-hjk", "reflect")
 	defer stop()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -144,8 +144,8 @@ func TestV5Receiver_ReflectedHRejected(t *testing.T) {
 	}
 }
 
-func TestV5Receiver_MissingMsg4Unconfirmed(t *testing.T) {
-	addr, stop := rawV5Sender(t, "abc-defg-hjk", "missing")
+func TestReceiver_MissingMsg4Unconfirmed(t *testing.T) {
+	addr, stop := rawPakeSender(t, "abc-defg-hjk", "missing")
 	defer stop()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -159,8 +159,8 @@ func TestV5Receiver_MissingMsg4Unconfirmed(t *testing.T) {
 	}
 }
 
-func TestV5Receiver_GoodMsg4Accepted(t *testing.T) {
-	addr, stop := rawV5Sender(t, "abc-defg-hjk", "good")
+func TestReceiver_GoodMsg4Accepted(t *testing.T) {
+	addr, stop := rawPakeSender(t, "abc-defg-hjk", "good")
 	defer stop()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -174,12 +174,12 @@ func TestV5Receiver_GoodMsg4Accepted(t *testing.T) {
 	}
 }
 
-func TestV5WriteErrorClassification(t *testing.T) {
+func TestPakeWriteErrorClassification(t *testing.T) {
 	rejected := &quic.ApplicationError{Remote: true, ErrorCode: closeHandshakeFailed}
-	if err := v5WriteError(rejected); !errors.Is(err, fserrors.ErrPeerAuthFailed) {
+	if err := pakeWriteError(rejected); !errors.Is(err, fserrors.ErrPeerAuthFailed) {
 		t.Fatalf("remote close: %v", err)
 	}
-	if err := v5WriteError(io.ErrClosedPipe); !errors.Is(err, ErrUnconfirmed) {
+	if err := pakeWriteError(io.ErrClosedPipe); !errors.Is(err, ErrUnconfirmed) {
 		t.Fatalf("generic error: %v", err)
 	}
 }

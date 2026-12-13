@@ -2,7 +2,8 @@
 
 **Status: implemented and tested against the draft vectors and differential
 oracles; see [GATE1.md](GATE1.md) for the evidence and limitations.** This
-is not an audit. The package is part of the default v5 authentication path.
+is not an audit. The package is part of the default CPaceOQUAKE
+authentication path.
 
 ## What it is
 

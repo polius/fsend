@@ -11,9 +11,9 @@ import (
 	"github.com/polius/fsend/internal/fserrors"
 )
 
-// The v5 handshake uses real TLS and QUIC via ListenAddr/Dial, so this
+// The CPaceOQUAKE handshake uses real TLS and QUIC via ListenAddr/Dial, so this
 // exercises the sequential wire flow end to end.
-func TestHandshakeV5_Agrees(t *testing.T) {
+func TestHandshake_Agrees(t *testing.T) {
 	ln, err := ListenAddr("127.0.0.1:0", "abc-defg-hjk")
 	if err != nil {
 		t.Fatalf("ListenAddr: %v", err)
@@ -53,7 +53,7 @@ func TestHandshakeV5_Agrees(t *testing.T) {
 	}
 }
 
-func TestHandshakeV5_WrongCodeRejected(t *testing.T) {
+func TestHandshake_WrongCodeRejected(t *testing.T) {
 	ln, err := ListenAddr("127.0.0.1:0", "abc-defg-hjk")
 	if err != nil {
 		t.Fatalf("ListenAddr: %v", err)
@@ -84,7 +84,7 @@ func TestHandshakeV5_WrongCodeRejected(t *testing.T) {
 	}
 }
 
-func TestCheckV5Header(t *testing.T) {
+func TestCheckPakeHeader(t *testing.T) {
 	share := make([]byte, 32)
 	cases := []struct {
 		name      string
@@ -94,14 +94,14 @@ func TestCheckV5Header(t *testing.T) {
 	}{
 		{"v2", append([]byte{'S'}, share...), fserrors.ErrIncompatibleVersion, false},
 		{"v3", append([]byte{'C', 1}, share...), fserrors.ErrIncompatibleVersion, false},
-		{"future suite version", append([]byte{'Q', 9}, make([]byte, v5Msg1Len-2)...), fserrors.ErrIncompatibleVersion, false},
+		{"future suite version", append([]byte{'Q', 9}, make([]byte, pakeMsg1Len-2)...), fserrors.ErrIncompatibleVersion, false},
 		{"short", []byte{'Q'}, fserrors.ErrPeerAuthFailed, true},
-		{"bad suite", append([]byte{'X', 1}, make([]byte, v5Msg1Len-2)...), fserrors.ErrPeerAuthFailed, true},
-		{"wrong length", append([]byte{'Q', 1}, make([]byte, v5Msg1Len-3)...), fserrors.ErrPeerAuthFailed, true},
+		{"bad suite", append([]byte{'X', 1}, make([]byte, pakeMsg1Len-2)...), fserrors.ErrPeerAuthFailed, true},
+		{"wrong length", append([]byte{'Q', 1}, make([]byte, pakeMsg1Len-3)...), fserrors.ErrPeerAuthFailed, true},
 		{"empty", nil, fserrors.ErrPeerAuthFailed, true},
 	}
 	for _, c := range cases {
-		err := checkV5Header(c.msg, v5Msg1Len)
+		err := checkPakeHeader(c.msg, pakeMsg1Len)
 		if !errors.Is(err, c.want) {
 			t.Errorf("%s: err = %v, want %v", c.name, err, c.want)
 		}
@@ -109,11 +109,11 @@ func TestCheckV5Header(t *testing.T) {
 			t.Errorf("%s: malformed = %v, want %v (%v)", c.name, malformed, c.malformed, err)
 		}
 	}
-	valid := append([]byte{'Q', 1}, make([]byte, v5Msg1Len-2)...)
-	if err := checkV5Header(valid, v5Msg1Len); err != nil {
+	valid := append([]byte{'Q', 1}, make([]byte, pakeMsg1Len-2)...)
+	if err := checkPakeHeader(valid, pakeMsg1Len); err != nil {
 		t.Errorf("valid msg1 rejected: %v", err)
 	}
-	if err := checkV5Header(valid, v5Msg2Len); !errors.Is(err, fserrors.ErrPeerAuthFailed) {
+	if err := checkPakeHeader(valid, pakeMsg2Len); !errors.Is(err, fserrors.ErrPeerAuthFailed) {
 		t.Errorf("msg1 accepted as msg2: %v", err)
 	}
 }

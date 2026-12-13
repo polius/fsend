@@ -25,7 +25,7 @@ package wire
 // MinProtocolVersion in their header so any supported peer can parse them;
 // every later frame carries the negotiated version (see Stamp; the transfer
 // layer marks its control stream Versioned once the hellos are exchanged).
-// v4: CPaceOQUAKE replaces CPace; v5 is the only current auth flow.
+// v4: CPaceOQUAKE replaces CPace and is the only authentication flow.
 //
 // When raising it, update transfer's
 // TestSend_NewerBuildSettlesOnCurrentVersion.

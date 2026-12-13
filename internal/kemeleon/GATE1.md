@@ -6,7 +6,7 @@ criteria holds. This is not an audit and does not authorize a production
 release on its own; fsend v1.22.0 ships with the audit gap explicitly
 accepted and documented in `docs/security.md`.
 
-The code is part of the default v5 authentication path.
+The code is part of the default CPaceOQUAKE authentication path.
 
 This is our own Go implementation. `draft-vos-cfrg-pqpake` is the IETF
 specification, not a library: the repository imports no third-party PAKE
@@ -144,8 +144,9 @@ detector's own bias is far from the verdict threshold. Each target ran for
 the 180 s limit; "no evidence" here means no verdict within that budget, not
 a proof of constant time.
 
-`EncodeEk` is the secret-bearing direction (the coins are secret). `DecodeEk`
-operates on the public encoded key in v5; it is measured for completeness.
+`EncodeEk` is the secret-bearing direction (the coins are secret).
+`DecodeEk` operates on the public encoded key in CPaceOQUAKE; it is
+measured for completeness.
 
 ### 3b. ctgrind-style Valgrind Memcheck — pass
 
@@ -229,11 +230,11 @@ None holds.
   show the harness can detect a large leak and that its bias is below the
   verdict threshold, but it cannot rule out a very small effect.
 - The caller owns the coins buffer; Go cannot promise it is wiped.
-- `DecodeEk` handles public data in v5. A hypothetical decode leak would not
-  expose the 45-bit code, but it is measured anyway.
-- Passing Gate 1 does not authorize v5 on its own. v5 also needs the
-  gate-by-gate implementation and the integration evidence; a public audit
-  remains outstanding and is an accepted risk for v1.22.0.
+- `DecodeEk` handles public data in CPaceOQUAKE. A hypothetical decode leak
+  would not expose the 45-bit code, but it is measured anyway.
+- Passing Gate 1 does not authorize CPaceOQUAKE on its own. CPaceOQUAKE
+  also needs the gate-by-gate implementation and the integration evidence;
+  a public audit remains outstanding and is an accepted risk for v1.22.0.
 
 ## Commands
 

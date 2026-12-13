@@ -17,7 +17,7 @@ When a new `draft-vos-cfrg-pqpake` revision lands:
 6. If the change is wire-incompatible, bump `suiteVersion` and the wire
    protocol version in `../quicconn`. Do not add a second suite or a
    fallback; fsend makes a hard cut.
-7. Update `../quicconn/V5.md`, `docs/security.md`, and the changelog if
+7. Update `../quicconn/PAKE.md`, `docs/security.md`, and the changelog if
    the user-visible protocol changed.
 8. Re-run `TestDraftPackagesDoNotImportFSend` and the full test suite.
 

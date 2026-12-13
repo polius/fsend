@@ -1,5 +1,5 @@
 // Package pqkdf implements the KDF and transcript-hash primitives shared
-// by the v5 PAKEs: HKDF-SHA-256 with the draft's lv_encode framing and
+// by the CPaceOQUAKE stack: HKDF-SHA-256 with the draft's lv_encode framing and
 // TH construction.
 //
 // Every length in these protocols is a public constant, so the HKDF
