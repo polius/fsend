@@ -16,6 +16,7 @@ import (
 	"github.com/polius/fsend/internal/kemeleon"
 	"github.com/polius/fsend/internal/mlbuaskem"
 	"github.com/polius/fsend/internal/oquake"
+	"github.com/polius/fsend/internal/pake"
 	"github.com/polius/fsend/internal/pqkdf"
 )
 
@@ -69,14 +70,6 @@ func mustHex(t *testing.T, s string) []byte {
 	return b
 }
 
-func mustHexF(f *testing.F, s string) []byte {
-	b, err := hex.DecodeString(s)
-	if err != nil {
-		f.Fatalf("bad fixture: %v", err)
-	}
-	return b
-}
-
 func loadVector(t *testing.T) vectorFile {
 	t.Helper()
 	raw, err := os.ReadFile("testdata/cpaceoquake-x25519-mlbuaskem1024.json")
@@ -95,7 +88,7 @@ func loadVector(t *testing.T) vectorFile {
 
 func TestVectorE4(t *testing.T) {
 	v := loadVector(t).Vectors[0]
-	dst := mustHex(t, testDST)
+	dst := DST()
 	prs := mustHex(t, v.Inputs.PRS)
 	publicContext := mustHex(t, v.Inputs.PublicContext)
 	secretContext := mustHex(t, v.Inputs.SecretContext)
@@ -147,13 +140,13 @@ func TestVectorE4(t *testing.T) {
 		t.Fatalf("CPace ISK mismatch\n got %x\nwant %x", serverState.key1, wantISK)
 	}
 
-	ya, _, ok := lvDecode(msg1)
-	if !ok {
-		t.Fatal("msg1 is not lv-encoded")
+	ya, err := Msg1Share(msg1)
+	if err != nil {
+		t.Fatalf("Msg1Share: %v", err)
 	}
-	yb, _, ok := lvDecode(msg2)
-	if !ok {
-		t.Fatal("msg2 is not lv-encoded")
+	yb, _, err := Msg2Parts(msg2)
+	if err != nil {
+		t.Fatalf("Msg2Parts: %v", err)
 	}
 	th1 := pqkdf.TH(dst, "CPace", publicContext, ya, yb)
 	if !bytes.Equal(th1, wantCPaceTh) {
@@ -207,7 +200,7 @@ func TestVectorE4(t *testing.T) {
 }
 
 func TestRandomRoundTrip(t *testing.T) {
-	dst := mustHex(t, testDST)
+	dst := DST()
 	prs := []byte("password")
 	publicContext := []byte("context")
 	client, msg1, err := Init(dst, prs, publicContext, nil, crand.Reader)
@@ -237,7 +230,7 @@ func TestRandomRoundTrip(t *testing.T) {
 }
 
 func TestWrongPasswordAndTamper(t *testing.T) {
-	dst := mustHex(t, testDST)
+	dst := DST()
 	prs := []byte("password")
 	publicContext := []byte("context")
 
@@ -285,7 +278,7 @@ func TestWrongPasswordAndTamper(t *testing.T) {
 }
 
 func TestSizeErrors(t *testing.T) {
-	dst := mustHex(t, testDST)
+	dst := DST()
 	if _, _, err := Init(dst, nil, nil, nil, nil); err == nil {
 		t.Fatal("Init accepted nil randomness")
 	}
@@ -311,7 +304,7 @@ func TestSizeErrors(t *testing.T) {
 }
 
 func TestNeutralElement(t *testing.T) {
-	dst := mustHex(t, testDST)
+	dst := DST()
 	msg1 := pqkdf.LV(make([]byte, 32))
 	rnd := make([]byte, 32+64+mlbuaskem.CoinsSize+64)
 	if _, _, err := Respond(dst, []byte("password"), nil, nil, msg1, bytes.NewReader(rnd)); err == nil {
@@ -320,7 +313,7 @@ func TestNeutralElement(t *testing.T) {
 }
 
 func FuzzRespond(f *testing.F) {
-	dst := mustHexF(f, testDST)
+	dst := DST()
 	f.Add(make([]byte, Msg1Size))
 	f.Fuzz(func(t *testing.T, msg1 []byte) {
 		if len(msg1) != Msg1Size {
@@ -338,7 +331,7 @@ func FuzzRespond(f *testing.F) {
 }
 
 func FuzzInitiatorFinish(f *testing.F) {
-	dst := mustHexF(f, testDST)
+	dst := DST()
 	f.Add(make([]byte, Msg2Size))
 	f.Fuzz(func(t *testing.T, msg2 []byte) {
 		if len(msg2) != Msg2Size {
@@ -357,7 +350,7 @@ func FuzzInitiatorFinish(f *testing.F) {
 }
 
 func FuzzResponderFinish(f *testing.F) {
-	dst := mustHexF(f, testDST)
+	dst := DST()
 	f.Add(make([]byte, Msg3Size))
 	client, msg1, err := Init(dst, []byte("password"), nil, nil, crand.Reader)
 	if err != nil {
@@ -399,7 +392,7 @@ func TestDifferentialExtended(t *testing.T) {
 		if len(f) != 18 {
 			t.Fatalf("line %d: %d fields, want 18", n+1, len(f))
 		}
-		dst := mustHex(t, testDST)
+		dst := DST()
 		prs := mustHex(t, f[0])
 		publicContext := mustHex(t, f[1])
 		secretContext := mustHex(t, f[2])
@@ -529,6 +522,75 @@ func coinsFromM(t *testing.T, ek []byte, ms []*big.Int) []byte {
 	return coins
 }
 
+func TestRevisionAndDST(t *testing.T) {
+	if Revision != "draft-vos-cfrg-pqpake-04" {
+		t.Fatalf("Revision = %q", Revision)
+	}
+	got := DST()
+	if len(got) != 32 {
+		t.Fatalf("DST length = %d, want 32", len(got))
+	}
+	if hex.EncodeToString(got) != testDST {
+		t.Fatalf("DST = %x, want %s", got, testDST)
+	}
+	got[0] ^= 0xff
+	if bytes.Equal(got, DST()) {
+		t.Fatal("DST returned shared storage")
+	}
+}
+
+func TestEncodePublicContext(t *testing.T) {
+	got := EncodePublicContext([]byte{1, 2}, []byte("u"), []byte("ss"))
+	want := []byte{
+		0, 0, 0, 2, 1, 2,
+		0, 0, 0, 1, 'u',
+		0, 0, 0, 2, 's', 's',
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("got %x, want %x", got, want)
+	}
+}
+
+func TestMessageCodec(t *testing.T) {
+	share := bytes.Repeat([]byte{0x42}, pake.ShareSize)
+	msg1, err := Msg1FromShare(share)
+	if err != nil {
+		t.Fatalf("Msg1FromShare: %v", err)
+	}
+	if len(msg1) != Msg1Size {
+		t.Fatalf("msg1 length = %d, want %d", len(msg1), Msg1Size)
+	}
+	gotShare, err := Msg1Share(msg1)
+	if err != nil || !bytes.Equal(gotShare, share) {
+		t.Fatalf("Msg1Share = %x, %v", gotShare, err)
+	}
+	if _, err := Msg1FromShare(make([]byte, pake.ShareSize-1)); err != ErrSize {
+		t.Fatalf("short share: %v", err)
+	}
+	if _, err := Msg1Share(make([]byte, Msg1Size-1)); err != ErrSize {
+		t.Fatalf("short msg1: %v", err)
+	}
+
+	oqInit := bytes.Repeat([]byte{0x7e}, oquake.InitMsgSize)
+	msg2, err := Msg2FromParts(share, oqInit)
+	if err != nil {
+		t.Fatalf("Msg2FromParts: %v", err)
+	}
+	if len(msg2) != Msg2Size {
+		t.Fatalf("msg2 length = %d, want %d", len(msg2), Msg2Size)
+	}
+	gotShare, gotOQ, err := Msg2Parts(msg2)
+	if err != nil || !bytes.Equal(gotShare, share) || !bytes.Equal(gotOQ, oqInit) {
+		t.Fatalf("Msg2Parts = %x, %x, %v", gotShare, gotOQ, err)
+	}
+	if _, _, err := Msg2Parts(make([]byte, Msg2Size-1)); err != ErrSize {
+		t.Fatalf("short msg2: %v", err)
+	}
+	if _, err := Msg2FromParts(make([]byte, pake.ShareSize-1), oqInit); err != ErrSize {
+		t.Fatalf("short share: %v", err)
+	}
+}
+
 func TestLvDecodeErrors(t *testing.T) {
 	cases := [][]byte{
 		nil,
@@ -548,7 +610,7 @@ func TestLvDecodeErrors(t *testing.T) {
 }
 
 func TestInitRespondErrors(t *testing.T) {
-	dst := mustHex(t, testDST)
+	dst := DST()
 	if _, _, err := Init(dst, nil, nil, nil, nil); err == nil {
 		t.Fatal("Init accepted nil randomness")
 	}
@@ -584,7 +646,7 @@ func TestInitRespondErrors(t *testing.T) {
 }
 
 func TestWrongRoleStateErrors(t *testing.T) {
-	dst := mustHex(t, testDST)
+	dst := DST()
 	client, msg1, err := Init(dst, []byte("pw"), nil, nil, crand.Reader)
 	if err != nil {
 		t.Fatalf("Init: %v", err)
@@ -612,7 +674,7 @@ type errReader struct{}
 func (errReader) Read([]byte) (int, error) { return 0, errors.New("read failed") }
 
 func TestReaderErrors(t *testing.T) {
-	dst := mustHex(t, testDST)
+	dst := DST()
 	if _, _, err := Init(dst, nil, nil, nil, errReader{}); err == nil {
 		t.Fatal("Init accepted a failing reader")
 	}
@@ -622,7 +684,7 @@ func TestReaderErrors(t *testing.T) {
 }
 
 func TestInitiatorFinishLowOrder(t *testing.T) {
-	dst := mustHex(t, testDST)
+	dst := DST()
 	client, _, err := Init(dst, []byte("pw"), nil, nil, crand.Reader)
 	if err != nil {
 		t.Fatalf("Init: %v", err)
@@ -635,7 +697,7 @@ func TestInitiatorFinishLowOrder(t *testing.T) {
 }
 
 func TestPublicContextBinding(t *testing.T) {
-	dst := mustHex(t, testDST)
+	dst := DST()
 	client, msg1, err := Init(dst, []byte("pw"), []byte("ctxA"), nil, crand.Reader)
 	if err != nil {
 		t.Fatalf("Init: %v", err)

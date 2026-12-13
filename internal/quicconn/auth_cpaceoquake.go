@@ -5,21 +5,19 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
-	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 
 	"github.com/polius/fsend/internal/cpaceoquake"
 	"github.com/polius/fsend/internal/fserrors"
-	"github.com/polius/fsend/internal/pqkdf"
 )
 
 const (
-	v5Msg1Len = cpaceoquake.Msg1Size // 34
-	v5Msg2Len = cpaceoquake.Msg2Size // 1694
-	v5Msg3Len = cpaceoquake.Msg3Size // 1600
+	v5HeaderLen = 2 // suite tag and suite version
+	v5Msg1Len   = cpaceoquake.Msg1Size
+	v5Msg2Len   = cpaceoquake.Msg2Size
+	v5Msg3Len   = cpaceoquake.Msg3Size
 
 	// v5Prelude announces the control stream before the first PAKE
 	// message. It is not a PAKE message. A non-zero value lets a v5
@@ -34,14 +32,6 @@ var (
 	publicContextU = []byte("fsend receiver")
 	publicContextS = []byte("fsend sender")
 )
-
-var cpaceOQUAKEDST = func() []byte {
-	b, err := hex.DecodeString("443e3089985f0f8dddfb20cc5e8618f447bdcfe6dd39abb23911cd784c075120")
-	if err != nil {
-		panic("auth: bad CPaceOQUAKE DST: " + err.Error())
-	}
-	return b
-}()
 
 // authenticatePeer runs CPaceOQUAKE sequentially over the control
 // stream. The receiver is the CPace initiator; the sender is the CPace
@@ -61,7 +51,7 @@ func authenticatePeer(tlsState tls.ConnectionState, control io.ReadWriter, code 
 	if err != nil {
 		return nil, fmt.Errorf("auth: tls exporter: %w", err)
 	}
-	publicContext := encodePublicContext(exporter, publicContextU, publicContextS)
+	publicContext := cpaceoquake.EncodePublicContext(exporter, publicContextU, publicContextS)
 	prs := []byte(code)
 
 	// The sender opens the control stream, but QUIC does not announce a
@@ -77,12 +67,16 @@ func authenticatePeer(tlsState tls.ConnectionState, control io.ReadWriter, code 
 	}
 
 	if r == roleReceiver {
-		st, msg1, err := cpaceoquake.Init(cpaceOQUAKEDST, prs, publicContext, nil, rand.Reader)
+		st, msg1, err := cpaceoquake.Init(cpaceoquake.DST(), prs, publicContext, nil, rand.Reader)
 		if err != nil {
 			return nil, fmt.Errorf("auth: %w", err)
 		}
 		defer st.Destroy()
-		wire1 := append([]byte{suiteOQUAKE, suiteVersion}, msg1[2:]...)
+		share, err := cpaceoquake.Msg1Share(msg1)
+		if err != nil {
+			return nil, fmt.Errorf("auth: internal msg1: %w", err)
+		}
+		wire1 := append([]byte{suiteOQUAKE, suiteVersion}, share...)
 		if err := writeFramed(control, wire1); err != nil {
 			return nil, fmt.Errorf("auth: send msg1: %w", err)
 		}
@@ -94,11 +88,13 @@ func authenticatePeer(tlsState tls.ConnectionState, control io.ReadWriter, code 
 		if err := checkV5Header(wire2, v5Msg2Len); err != nil {
 			return nil, err
 		}
-		// The wire header replaces lv_encode(Yb); rebuild it for the
-		// CPaceOQUAKE decoder.
-		yb := wire2[2 : 2+32]
-		oqInit := wire2[2+32:]
-		msg2 := pqkdf.Concat(pqkdf.LV(yb), oqInit)
+		// The wire header replaces lv_encode(Yb); rebuild the draft
+		// message for the CPaceOQUAKE decoder.
+		body := wire2[v5HeaderLen:]
+		msg2, err := cpaceoquake.Msg2FromParts(body[:cpaceoquake.ShareSize], body[cpaceoquake.ShareSize:])
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", fserrors.ErrPeerAuthFailed, err)
+		}
 
 		key, msg3, _, err := cpaceoquake.InitiatorFinish(st, msg2)
 		if err != nil {
@@ -129,13 +125,21 @@ func authenticatePeer(tlsState tls.ConnectionState, control io.ReadWriter, code 
 	if err := checkV5Header(wire1, v5Msg1Len); err != nil {
 		return nil, err
 	}
-	msg1 := pqkdf.LV(wire1[2:])
-	st, msg2, err := cpaceoquake.Respond(cpaceOQUAKEDST, prs, publicContext, nil, msg1, rand.Reader)
+	msg1, err := cpaceoquake.Msg1FromShare(wire1[v5HeaderLen:])
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", fserrors.ErrPeerAuthFailed, err)
+	}
+	st, msg2, err := cpaceoquake.Respond(cpaceoquake.DST(), prs, publicContext, nil, msg1, rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", fserrors.ErrPeerAuthFailed, err)
 	}
 	defer st.Destroy()
-	wire2 := append([]byte{suiteOQUAKE, suiteVersion}, msg2[2:]...)
+	share, oqInit, err := cpaceoquake.Msg2Parts(msg2)
+	if err != nil {
+		return nil, fmt.Errorf("auth: internal msg2: %w", err)
+	}
+	wire2 := append([]byte{suiteOQUAKE, suiteVersion}, share...)
+	wire2 = append(wire2, oqInit...)
 	if err := writeFramed(control, wire2); err != nil {
 		return nil, fmt.Errorf("auth: send msg2: %w", err)
 	}
@@ -221,19 +225,6 @@ func checkV5Header(msg []byte, wantLen int) error {
 		return fmt.Errorf("%w: %w: malformed pake message (%d bytes)", fserrors.ErrPeerAuthFailed, ErrMalformedPake, len(msg))
 	}
 	return nil
-}
-
-// encodePublicContext is Appendix C.1: four-byte big-endian lengths
-// around sid, U, and S.
-func encodePublicContext(sid, u, s []byte) []byte {
-	out := make([]byte, 0, 12+len(sid)+len(u)+len(s))
-	for _, b := range [][]byte{sid, u, s} {
-		var hdr [4]byte
-		binary.BigEndian.PutUint32(hdr[:], uint32(len(b))) //nolint:gosec // fixed small identifiers
-		out = append(out, hdr[:]...)
-		out = append(out, b...)
-	}
-	return out
 }
 
 // confirmTagV5 is the sender's msg4: HMAC over the final key, the TLS

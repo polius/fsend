@@ -117,15 +117,3 @@ func TestCheckV5Header(t *testing.T) {
 		t.Errorf("msg1 accepted as msg2: %v", err)
 	}
 }
-
-func TestEncodePublicContext(t *testing.T) {
-	got := encodePublicContext([]byte{1, 2}, []byte("u"), []byte("ss"))
-	want := []byte{
-		0, 0, 0, 2, 1, 2,
-		0, 0, 0, 1, 'u',
-		0, 0, 0, 2, 's', 's',
-	}
-	if !bytes.Equal(got, want) {
-		t.Fatalf("got %x, want %x", got, want)
-	}
-}

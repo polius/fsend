@@ -16,7 +16,6 @@ import (
 
 	"github.com/polius/fsend/internal/cpaceoquake"
 	"github.com/polius/fsend/internal/fserrors"
-	"github.com/polius/fsend/internal/pqkdf"
 )
 
 func failsRunV5(l *Listener) (n int, penalised bool) {
@@ -67,12 +66,16 @@ func dialRawV5(t *testing.T, addr, code string) *rawV5Peer {
 	if err != nil {
 		t.Fatalf("exporter: %v", err)
 	}
-	publicContext := encodePublicContext(p.exporter, publicContextU, publicContextS)
-	p.state, p.wire1, err = cpaceoquake.Init(cpaceOQUAKEDST, []byte(code), publicContext, nil, rand.Reader)
+	publicContext := cpaceoquake.EncodePublicContext(p.exporter, publicContextU, publicContextS)
+	p.state, p.wire1, err = cpaceoquake.Init(cpaceoquake.DST(), []byte(code), publicContext, nil, rand.Reader)
 	if err != nil {
 		t.Fatalf("Init: %v", err)
 	}
-	p.wire1 = append([]byte{suiteOQUAKE, suiteVersion}, p.wire1[2:]...)
+	share, err := cpaceoquake.Msg1Share(p.wire1)
+	if err != nil {
+		t.Fatalf("Msg1Share: %v", err)
+	}
+	p.wire1 = append([]byte{suiteOQUAKE, suiteVersion}, share...)
 	if err := writeFramed(ctrl, p.wire1); err != nil {
 		t.Fatalf("send msg1: %v", err)
 	}
@@ -80,7 +83,11 @@ func dialRawV5(t *testing.T, addr, code string) *rawV5Peer {
 	if err != nil {
 		t.Fatalf("recv msg2: %v", err)
 	}
-	p.msg2 = pqkdf.Concat(pqkdf.LV(p.wire2[2:34]), p.wire2[34:])
+	body := p.wire2[v5HeaderLen:]
+	p.msg2, err = cpaceoquake.Msg2FromParts(body[:cpaceoquake.ShareSize], body[cpaceoquake.ShareSize:])
+	if err != nil {
+		t.Fatalf("Msg2FromParts: %v", err)
+	}
 	return p
 }
 

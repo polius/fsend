@@ -13,7 +13,6 @@ import (
 
 	"github.com/polius/fsend/internal/cpaceoquake"
 	"github.com/polius/fsend/internal/fserrors"
-	"github.com/polius/fsend/internal/pqkdf"
 )
 
 // rawV5Sender is a hand-rolled v5 sender. It lets the tests drive the
@@ -55,19 +54,27 @@ func rawV5Sender(t *testing.T, code, mode string) (string, func()) {
 		if err := checkV5Header(wire1, v5Msg1Len); err != nil {
 			return
 		}
-		msg1 := pqkdf.LV(wire1[2:])
+		msg1, err := cpaceoquake.Msg1FromShare(wire1[v5HeaderLen:])
+		if err != nil {
+			return
+		}
 		tlsState := c.ConnectionState().TLS
 		exp, err := tlsState.ExportKeyingMaterial(exporterLabel, nil, exporterLen)
 		if err != nil {
 			return
 		}
-		pub := encodePublicContext(exp, publicContextU, publicContextS)
-		st, msg2, err := cpaceoquake.Respond(cpaceOQUAKEDST, []byte(code), pub, nil, msg1, rand.Reader)
+		pub := cpaceoquake.EncodePublicContext(exp, publicContextU, publicContextS)
+		st, msg2, err := cpaceoquake.Respond(cpaceoquake.DST(), []byte(code), pub, nil, msg1, rand.Reader)
 		if err != nil {
 			return
 		}
 		defer st.Destroy()
-		wire2 := append([]byte{suiteOQUAKE, suiteVersion}, msg2[2:]...)
+		share, oqInit, err := cpaceoquake.Msg2Parts(msg2)
+		if err != nil {
+			return
+		}
+		wire2 := append([]byte{suiteOQUAKE, suiteVersion}, share...)
+		wire2 = append(wire2, oqInit...)
 		if err := writeFramed(ctrl, wire2); err != nil {
 			return
 		}

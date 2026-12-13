@@ -12,6 +12,7 @@
 package cpaceoquake
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -22,15 +23,32 @@ import (
 )
 
 const (
+	// Revision is the draft revision this package implements.
+	Revision = "draft-vos-cfrg-pqpake-04"
 	// Nkey is the final session-key size.
 	Nkey = 32
+	// ShareSize is the length of one CPace share.
+	ShareSize = pake.ShareSize
 	// Msg1Size is lv_encode(Ya).
-	Msg1Size = 2 + pake.ShareSize // 34
+	Msg1Size = 2 + ShareSize // 34
 	// Msg2Size is lv_encode(Yb) || oquake_init.
-	Msg2Size = 2 + pake.ShareSize + oquake.InitMsgSize // 1694
+	Msg2Size = 2 + ShareSize + oquake.InitMsgSize // 1694
 	// Msg3Size is the OQUAKE responder message.
 	Msg3Size = oquake.RespMsgSize // 1600
 )
+
+// dstTag is the CPaceOQUAKE domain-separation tag from the draft.
+var dstTag = [32]byte{
+	0x44, 0x3e, 0x30, 0x89, 0x98, 0x5f, 0x0f, 0x8d,
+	0xdd, 0xfb, 0x20, 0xcc, 0x5e, 0x86, 0x18, 0xf4,
+	0x47, 0xbd, 0xcf, 0xe6, 0xdd, 0x39, 0xab, 0xb2,
+	0x39, 0x11, 0xcd, 0x78, 0x4c, 0x07, 0x51, 0x20,
+}
+
+// DST returns the 32-byte CPaceOQUAKE domain-separation tag. Init and
+// Respond require it as their dst argument. The tag is copied so callers
+// cannot modify the suite constant.
+func DST() []byte { return bytes.Clone(dstTag[:]) }
 
 // ErrSize reports a message of the wrong length.
 var ErrSize = errors.New("cpaceoquake: wrong message size")
@@ -82,7 +100,12 @@ func Init(dst, prs, publicContext, secretContext []byte, rnd io.Reader) (*State,
 		dst:           clone(dst),
 		ya:            clone(ya),
 	}
-	return st, pqkdf.LV(ya), nil
+	msg1, err := Msg1FromShare(ya)
+	if err != nil {
+		st.Destroy()
+		return nil, nil, err
+	}
+	return st, msg1, nil
 }
 
 // Respond finishes CPace on the server (sender) side, starts OQUAKE,
@@ -91,12 +114,9 @@ func Respond(dst, prs, publicContext, secretContext, msg1 []byte, rnd io.Reader)
 	if rnd == nil {
 		return nil, nil, errors.New("cpaceoquake: nil randomness")
 	}
-	if len(msg1) != Msg1Size {
-		return nil, nil, ErrSize
-	}
-	ya, rest, ok := lvDecode(msg1)
-	if !ok || len(ya) != pake.ShareSize || len(rest) != 0 {
-		return nil, nil, ErrSize
+	ya, err := Msg1Share(msg1)
+	if err != nil {
+		return nil, nil, err
 	}
 	cp, err := pake.New(pake.Responder, pake.Params{
 		PRS:  prs,
@@ -122,7 +142,12 @@ func Respond(dst, prs, publicContext, secretContext, msg1 []byte, rnd io.Reader)
 		dst:  clone(dst),
 		key1: clone(key1),
 	}
-	return st, pqkdf.Concat(pqkdf.LV(yb), oqInit), nil
+	msg2, err := Msg2FromParts(yb, oqInit)
+	if err != nil {
+		st.Destroy()
+		return nil, nil, err
+	}
+	return st, msg2, nil
 }
 
 // InitiatorFinish finishes CPace, responds to OQUAKE, and derives the
@@ -132,19 +157,19 @@ func InitiatorFinish(st *State, msg2 []byte) (key, msg3, th []byte, err error) {
 }
 
 func initiatorFinish(st *State, msg2 []byte, respond oquakeRespondFunc) (key, msg3, th []byte, err error) {
-	if st == nil || st.cp == nil || len(msg2) != Msg2Size {
+	if st == nil || st.cp == nil {
 		return nil, nil, nil, ErrSize
 	}
-	yb, rest, ok := lvDecode(msg2)
-	if !ok || len(yb) != pake.ShareSize || len(rest) != oquake.InitMsgSize {
-		return nil, nil, nil, ErrSize
+	yb, oqInit, err := Msg2Parts(msg2)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	key1, err := st.cp.Finish(yb, nil)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	th1 := pqkdf.TH(st.dst, "CPace", st.publicContext, st.ya, yb)
-	msg3, key2, th, err := respond(st.dst, st.prs, th1, key1, rest)
+	msg3, key2, th, err := respond(st.dst, st.prs, th1, key1, oqInit)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -169,6 +194,66 @@ func ResponderFinish(st *State, msg3 []byte) (key, th []byte, ok bool, err error
 }
 
 type oquakeRespondFunc func(dst, prs, publicContext, secretContext, initMsg []byte) (respMsg, key, th []byte, err error)
+
+// Msg1FromShare builds a draft msg1 from a CPace share.
+func Msg1FromShare(share []byte) ([]byte, error) {
+	if len(share) != ShareSize {
+		return nil, ErrSize
+	}
+	return pqkdf.LV(share), nil
+}
+
+// Msg1Share returns the CPace share from a draft msg1.
+func Msg1Share(msg1 []byte) ([]byte, error) {
+	if len(msg1) != Msg1Size {
+		return nil, ErrSize
+	}
+	share, rest, ok := lvDecode(msg1)
+	if !ok || len(share) != ShareSize || len(rest) != 0 {
+		return nil, ErrSize
+	}
+	return share, nil
+}
+
+// Msg2FromParts builds a draft msg2 from a CPace share and an OQUAKE
+// init message.
+func Msg2FromParts(share, oquakeInit []byte) ([]byte, error) {
+	if len(share) != ShareSize || len(oquakeInit) != oquake.InitMsgSize {
+		return nil, ErrSize
+	}
+	out := make([]byte, 0, Msg2Size)
+	out = append(out, pqkdf.LV(share)...)
+	out = append(out, oquakeInit...)
+	return out, nil
+}
+
+// Msg2Parts splits a draft msg2 into the CPace share and the OQUAKE
+// init message.
+func Msg2Parts(msg2 []byte) ([]byte, []byte, error) {
+	if len(msg2) != Msg2Size {
+		return nil, nil, ErrSize
+	}
+	share, rest, ok := lvDecode(msg2)
+	if !ok || len(share) != ShareSize || len(rest) != oquake.InitMsgSize {
+		return nil, nil, ErrSize
+	}
+	return share, rest, nil
+}
+
+// EncodePublicContext is Appendix C.1: four-byte big-endian lengths
+// around sid, the CPace initiator, and the CPace responder. fsend passes
+// the TLS exporter as sid, the receiver as initiator, and the sender as
+// responder. Each field must be at most 2^32-1 bytes.
+func EncodePublicContext(sid, initiator, responder []byte) []byte {
+	out := make([]byte, 0, 12+len(sid)+len(initiator)+len(responder))
+	for _, b := range [][]byte{sid, initiator, responder} {
+		var hdr [4]byte
+		binary.BigEndian.PutUint32(hdr[:], uint32(len(b))) //nolint:gosec // small identifiers and a 32-byte exporter
+		out = append(out, hdr[:]...)
+		out = append(out, b...)
+	}
+	return out
+}
 
 func lvDecode(b []byte) (val, rest []byte, ok bool) {
 	if len(b) < 2 {
