@@ -7,8 +7,9 @@
 // It is a port of the C reference at
 // https://github.com/afonsoarriaga/kemeleon (Apache-2.0), which passes
 // the draft-vos-cfrg-pqpake Appendix E.1 vectors. The float-free,
-// fixed-width shape is deliberate: this is the Gate 1 component, and
-// its whole purpose is to avoid a validity oracle over the code.
+// fixed-width shape is deliberate: this is the constant-time Kemeleon
+// component, and its whole purpose is to avoid a validity oracle over
+// the code.
 //
 // This is an independent implementation. It imports no third-party PAKE
 // library and vendors no protocol code: `draft-vos-cfrg-pqpake` is the
@@ -26,10 +27,10 @@
 // # Status
 //
 // This package is not audited. It is part of the default v5 auth path.
-// The Gate 1 acceptance checks
-// (Appendix E.1.2, Python/C/Zig differentials, dudect with controls,
-// and an assembly inspection) are recorded in GATE1.md. Passing them
-// does not authorize v5: the plan still requires a public audit. See
+// The Kemeleon acceptance checks (Appendix E.1.2, Python/C/Zig
+// differentials, dudect with controls, and an assembly inspection) are
+// recorded in GATE1.md. They are evidence, not an audit; v1.22.0 ships
+// with the audit gap accepted and documented in docs/security.md. See
 // README.md in this directory.
 package kemeleon
 

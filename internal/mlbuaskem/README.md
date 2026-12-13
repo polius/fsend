@@ -1,7 +1,7 @@
-# ML-BUA-sKEM-1024 (v5 Gate 2)
+# ML-BUA-sKEM-1024
 
-**Status: Gate 2 implemented and validated; not audited; part of the
-default v5 authentication path.**
+**Status: implemented and tested against the draft vectors; not
+independently audited; part of the default v5 authentication path.**
 
 ## What it is
 
@@ -78,9 +78,9 @@ MLBUASKEM_DIFFERENTIAL=/path/to/corpus.txt \
 
 ## Limitations
 
-- This is Gate 2 only. OQUAKE, CPaceOQUAKE, and the fsend integration live in
-  their own packages; this package is part of the default v5 auth path. None
-  of it is audited.
+- This package is only the ML-BUA-sKEM layer. OQUAKE, CPaceOQUAKE, and
+  the fsend wire integration live in their own packages; this package is
+  part of the default v5 auth path. None of it is independently audited.
 - `Encaps` and `Decaps` delegate the ML-KEM work to `crypto/mlkem`; the
   vectors validate the composition, not the FIPS 203 implementation.
 - The timing evidence for the Kemeleon part is in
@@ -98,4 +98,5 @@ MLBUASKEM_DIFFERENTIAL=/path/to/corpus.txt \
   and the stateless `Decaps` still do. This is a public-data-dependent
   standard-library observation for the audit and upstream, not a secret-key
   leak.
-- A public audit is still required before any v5 release.
+- No public audit has been performed. fsend v1.22.0 ships with that risk
+  accepted and documented in `docs/security.md`.

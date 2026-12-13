@@ -1,9 +1,8 @@
-# Kemeleon-1024 (Gate 1)
+# Kemeleon-1024
 
-**Status: Gate 1 acceptance criteria met — see [GATE1.md](GATE1.md) for the
-evidence and the limitations.** This is not an audit. The package is part of
-the default v5 authentication path. Passing Gate 1 does not replace the
-public audit, which remains recommended.
+**Status: implemented and tested against the draft vectors and differential
+oracles; see [GATE1.md](GATE1.md) for the evidence and limitations.** This
+is not an audit. The package is part of the default v5 authentication path.
 
 ## What it is
 

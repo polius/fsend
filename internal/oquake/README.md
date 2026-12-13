@@ -1,7 +1,7 @@
-# OQUAKE (v5 Gate 3)
+# OQUAKE
 
-**Status: Gate 3 implemented and validated; not audited; part of the
-default v5 authentication path.**
+**Status: implemented and tested against the draft vectors; not
+independently audited; part of the default v5 authentication path.**
 
 ## What it is
 
@@ -93,8 +93,8 @@ OQUAKE_DIFFERENTIAL=/path/to/corpus.txt \
 
 ## Limitations
 
-- Gate 3 only. CPaceOQUAKE and the fsend integration are not implemented
-  here, and none of it is audited.
+- CPaceOQUAKE and the fsend wire integration live in their own packages;
+  this package is only the OQUAKE layer.
 - The random differential is against the Python PoC. The Zig implementation
   is validated by its own suite and the shared E.2 vector, not by a direct
   random OQUAKE differential.
@@ -106,4 +106,5 @@ OQUAKE_DIFFERENTIAL=/path/to/corpus.txt \
   `mlbuaskem.Decaps` API still expand a seed. This is a public-data-
   dependent upstream observation, not a secret-key leak.
 - The proof caveats in the plan apply: the draft's UC proof is classical-ROM.
-- A public audit is still required before any v5 release.
+- No public audit has been performed. fsend v1.22.0 ships with that risk
+  accepted and documented in `docs/security.md`.

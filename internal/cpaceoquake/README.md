@@ -1,7 +1,7 @@
-# CPaceOQUAKE (v5 Gate 4)
+# CPaceOQUAKE
 
-**Status: Gate 4 implemented and validated; not audited; part of the
-default v5 authentication path.**
+**Status: implemented and tested against the draft vectors; not
+independently audited; part of the default v5 authentication path.**
 
 ## What it is
 
@@ -35,17 +35,32 @@ sender's confirmation after it verifies `h`.
 ## API
 
 ```go
+const Revision = "draft-vos-cfrg-pqpake-04"
+func DST() []byte
+func EncodePublicContext(sid, initiator, responder []byte) []byte
 func Init(dst, prs, publicContext, secretContext []byte, rnd io.Reader) (*State, []byte, error)
 func Respond(dst, prs, publicContext, secretContext, msg1 []byte, rnd io.Reader) (*State, []byte, error)
 func InitiatorFinish(st *State, msg2 []byte) (key, msg3, th []byte, err error)
 func ResponderFinish(st *State, msg3 []byte) (key, th []byte, ok bool, err error)
+func Msg1FromShare(share []byte) ([]byte, error)
+func Msg1Share(msg1 []byte) ([]byte, error)
+func Msg2FromParts(share, oquakeInit []byte) ([]byte, error)
+func Msg2Parts(msg2 []byte) ([]byte, []byte, error)
 func (s *State) Destroy()
 ```
 
-`Init` is the client/receiver. `Respond` is the server/sender.
-`InitiatorFinish` returns the client key, msg3, and OQUAKE's transcript
-hash. `ResponderFinish` returns the server key, the transcript hash, and
+`DST()` returns the draft's CPaceOQUAKE domain-separation tag. It returns
+a copy, so callers cannot modify the suite constant.
+`EncodePublicContext` is Appendix C.1. The message helpers build and
+split the draft's `lv_encode(share)` framing; the fsend wire layer uses
+them instead of hard-coding draft sizes. `Init` is the
+client/receiver. `Respond` is the server/sender. `InitiatorFinish`
+returns the client key, msg3, and OQUAKE's transcript hash.
+`ResponderFinish` returns the server key, the transcript hash, and
 `ok=false` when the OQUAKE confirmation did not match.
+
+See [DRAFT.md](DRAFT.md) for the section-to-package map and
+[MIGRATING.md](MIGRATING.md) for the draft-update checklist.
 
 ## Evidence
 
@@ -105,9 +120,10 @@ CPACEOQUAKE_DIFFERENTIAL=/path/to/corpus.txt \
 
 ## Limitations
 
-- Gate 4 only. The fsend wire integration, the 2-byte suite tag, msg4, and
-  the guess accounting are Gate 5.
+- The fsend wire integration, the 2-byte suite tag, msg4, and the guess
+  accounting live in `../quicconn`; they are not part of this package.
 - The CPace `Params.Rand` field is a deterministic-test hook; production
   callers leave it nil.
 - The draft's UC proof is classical-ROM; see the plan's proof caveats.
-- A public audit is required before any v5 release.
+- No public audit has been performed. fsend v1.22.0 ships with that risk
+  accepted and documented in `docs/security.md`.

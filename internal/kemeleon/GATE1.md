@@ -2,8 +2,9 @@
 
 **Status: PASSED, with the limitations listed below.** All four acceptance
 criteria in `fsend-final-plan.md` §5.4 are met and none of the §5.5 kill
-criteria holds. This is not an audit, and it does not by itself authorize a v5
-merge or release: the plan still requires a public audit first.
+criteria holds. This is not an audit and does not authorize a production
+release on its own; fsend v1.22.0 ships with the audit gap explicitly
+accepted and documented in `docs/security.md`.
 
 The code is part of the default v5 authentication path.
 
@@ -230,8 +231,9 @@ None holds.
 - The caller owns the coins buffer; Go cannot promise it is wiped.
 - `DecodeEk` handles public data in v5. A hypothetical decode leak would not
   expose the 45-bit code, but it is measured anyway.
-- Passing Gate 1 does not authorize v5. Per the plan, v5 needs a gate-by-gate
-  implementation, a public audit, and no merge or release before that audit.
+- Passing Gate 1 does not authorize v5 on its own. v5 also needs the
+  gate-by-gate implementation and the integration evidence; a public audit
+  remains outstanding and is an accepted risk for v1.22.0.
 
 ## Commands
 
