@@ -7,23 +7,23 @@ Release notes for every version are on
 
 Both devices need the same wire protocol and the same code stretch:
 
-| Sender ↓ / receiver → | 1.0 – 1.5 | 1.6 – 1.15 | 1.16 – 1.17 | 1.18 | v5 |
+| Sender ↓ / receiver → | 1.0 – 1.5 | 1.6 – 1.15 | 1.16 – 1.17 | 1.18 – 1.21 | 1.22+ |
 |---|---|---|---|---|---|
 | **1.0 – 1.5** (protocol 1) | ✅ | ❌ | ❌ | ❌ | ❌ |
 | **1.6 – 1.15** (protocol 2) | ❌ | ✅ | ❌ | ❌ | ❌ |
 | **1.16 – 1.17** (protocol 3) | ❌ | ❌ | ✅ | ❌ | ❌ |
-| **1.18** (protocol 3, new stretch) | ❌ | ❌ | ❌ | ✅ | ❌ |
-| **v5** (protocol 4) | ❌ | ❌ | ❌ | ❌ | ✅ |
+| **1.18 – 1.21** (protocol 3, 8 MiB stretch) | ❌ | ❌ | ❌ | ✅ | ❌ |
+| **1.22+** (protocol 4) | ❌ | ❌ | ❌ | ❌ | ✅ |
 
 Within a group, every pair works. Across groups the transfer fails
 before any data moves:
 
-- **v5 with any 1.x release:** v5 uses protocol 4 and CPaceOQUAKE, a hard
-  cut. It does not pair with an older peer. Both devices must be updated;
-  update the pairing server too, because a v5 server refuses pre-v5
-  clients. The transfer fails with `E034` (or `E060` on the server path).
-  There is no classical fallback.
-- **1.18 with an older version:** 1.18 derives the meeting point from
+- **1.22+ with an older release:** 1.22 uses protocol 4 and CPaceOQUAKE,
+  a hard cut. It does not pair with an older peer. Both devices must be
+  updated; update the pairing server too, because a 1.22+ server refuses
+  older clients. The transfer fails with `E034` (or `E060` on the server
+  path). There is no classical fallback.
+- **1.18–1.21 with an older version:** 1.18 derives the meeting point from
   the code with a lighter stretch (8 MiB of memory instead of 64), so
   they never find each other. The receiver gets `E002`.
 - **1.16–1.17 with an older version:** they never find each other. The
@@ -40,16 +40,16 @@ are unaffected.
 
 ## With a pairing server
 
-| Client ↓ / server → | 1.15 or older | 1.16 – 1.18 (protocol 3) | v5 (protocol 4) |
+| Client ↓ / server → | 1.15 or older | 1.16 – 1.21 (protocol 3) | 1.22+ (protocol 4) |
 |---|---|---|---|
 | **1.15 or older** | ✅ | ❌ refused (`E060`, or `E099` on old clients) | ❌ refused |
-| **1.16 – 1.18** | ⚠️ direct works, the relay fails (`E042`) | ✅ | ❌ refused (`E060`) |
-| **v5** | ✅ (if both peers are v5) | ✅ (if both peers are v5) | ✅ |
+| **1.16 – 1.21** | ⚠️ direct works, the relay fails (`E042`) | ✅ | ❌ refused (`E060`) |
+| **1.22+** | ✅ (if both peers run 1.22+) | ✅ (if both peers run 1.22+) | ✅ |
 
-- A v5 server refuses pre-v5 clients (`E060`). A v5 client can still use
-  an older server when both peers are v5, because the server carries only
-  signaling; update the server with the clients to avoid mixed-version
-  outages.
+- A 1.22+ server refuses older clients (`E060`). A 1.22+ client can still
+  use an older server when both peers run 1.22+, because the server
+  carries only signaling; update the server with the clients to avoid
+  mixed-version outages.
 - Self-hosting? Update the server together with your clients.
 - A server can also refuse versions below a minimum
   (`FSEND_MIN_CLIENT_VERSION`, see [Self-hosting](self-hosting.md)).

@@ -45,8 +45,9 @@ the relay and the update check; only local discovery remains.
 
 ## Do both sides need fsend?
 
-Yes, and both sides need the same release: v5 is a hard cut and does not
-pair with a 1.x peer ([compatibility](compatibility.md)). A receiver
+Yes, and both sides need a compatible release: 1.22 and later use
+protocol 4 (CPaceOQUAKE), a hard cut that does not pair with older peers
+([compatibility](compatibility.md)). A receiver
 without fsend can install it and receive in one line:
 
 ```bash

@@ -1,7 +1,7 @@
 # CPaceOQUAKE
 
 **Status: implemented and tested against the draft vectors; not
-independently audited; part of the default v5 authentication path.**
+independently audited; part of the default CPaceOQUAKE authentication path.**
 
 ## What it is
 
