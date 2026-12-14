@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -238,6 +239,9 @@ type receiver struct {
 	ready   map[string]struct{} // folders readyDir has prepared
 	wantSHA bool
 	plans   []entryPlan
+	// stateMu guards the receive-time state touched by parallel placement
+	// (ready, dirUnlocker, late/refusals). The data loop itself is single.
+	stateMu sync.Mutex
 	// verified counts files whose BLAKE3 root matched the sender's; the
 	// final ack reports it to a sender that asked (CapVerifiedCount).
 	verified uint32
@@ -416,6 +420,8 @@ func verifiedAck(hello *wire.SenderHello, opts *RecvOptions, n uint32) *wire.Tra
 // bounded list on entries the sender drops (folders are created first)
 // and leave its count of the unnamed rest too high.
 func (r *receiver) skipAtWrite(p *entryPlan, name, reason, forPeer string) {
+	r.stateMu.Lock()
+	defer r.stateMu.Unlock()
 	p.disp, p.skipReason = dispRefused, reason
 	if p.entry.Type != wire.EntryDir {
 		r.lateCount++
@@ -733,6 +739,13 @@ func putBlocks(bufs [2][]byte) {
 	}
 }
 
+// chunkHeaderReadBuf bounds the buffered reader around the data stream.
+// A chunk packing thousands of tiny files has a header of many 9-byte
+// segment records plus 32-byte roots; reading each with its own Read call
+// went through the TLS/stripe layers thousands of times. The buffer only
+// serves header reads: a payload at least this large bypasses it directly.
+const chunkHeaderReadBuf = 4 << 10
+
 // readChunks reads and decompresses frames on its own goroutine, so network
 // reads and decompression overlap the disk writes. It stops on the first
 // error (delivered in order, after any chunks before it) or when stop closes.
@@ -743,9 +756,10 @@ func readChunks(data io.Reader, out chan<- inChunk, stop <-chan struct{}) {
 			dec.Close()
 		}
 	}()
+	br := bufio.NewReaderSize(data, chunkHeaderReadBuf)
 	for {
 		raw := getBlock()
-		c, err := wire.ReadChunkBuf(data, raw)
+		c, err := wire.ReadChunkBuf(br, raw)
 		var ic inChunk
 		if err != nil {
 			putBlock(raw)
@@ -921,7 +935,38 @@ type recvFile struct {
 	tailHole bool
 	closed   bool
 	modeSet  bool // created with the entry's final mode (no chmod needed)
+
+	syncMu  sync.Mutex
+	syncing bool
+	syncWG  sync.WaitGroup
 }
+
+// startBackgroundSync flushes the partial off the receive loop: the sync is
+// only for crash-resume durability, and a synchronous fsync every 64 MiB
+// stalled the network reader and writer for the disk's latency. At most one
+// sync is in flight per file; later thresholds coalesce into the next one.
+func (rf *recvFile) startBackgroundSync() {
+	rf.syncMu.Lock()
+	if rf.syncing {
+		rf.syncMu.Unlock()
+		return
+	}
+	rf.syncing = true
+	rf.syncWG.Add(1)
+	rf.syncMu.Unlock()
+	go func() {
+		defer rf.syncWG.Done()
+		_ = fsyncData(rf.f)
+		rf.syncMu.Lock()
+		rf.syncing = false
+		rf.syncMu.Unlock()
+	}()
+}
+
+// waitSync waits for any background sync before the file is closed or
+// committed. The final commit syncs again anyway; this only keeps the
+// background goroutine from racing the fd's close.
+func (rf *recvFile) waitSync() { rf.syncWG.Wait() }
 
 // guardRegular fails closed when a non-regular file (a planted symlink or
 // directory) sits where fsend is about to write or rename into. Needs local
@@ -994,6 +1039,7 @@ func (rf *recvFile) abandon(keep bool) {
 		return
 	}
 	rf.closed = true
+	rf.waitSync()
 	if !keep || !canResume(rf.plan.entry.Size) {
 		rf.hasher.discard()
 		_ = rf.f.Close()
@@ -1035,18 +1081,14 @@ func (rf *recvFile) write(data []byte, last bool, hold func() func()) error {
 		declineTransfer(r.s, code, peerSafe("write", rf.plan.rel, err))
 		return classifyWriteErr("write", err)
 	}
-	if hold != nil && rf.hasher.aligned() && (len(data) == hashBlockSize || last && len(data) < hashBlockSize) {
-		rf.hasher.addShared(data, hold())
-	} else {
-		_, _ = rf.hasher.Write(data)
-	}
+	rf.hasher.addChunk(data, last, hold)
 	if rf.sha != nil {
 		_, _ = rf.sha.Write(data)
 	}
 	rf.written += uint64(len(data))
 	if rf.unsynced += uint64(len(data)); rf.unsynced >= periodicSync {
-		_ = fsyncData(rf.f)
 		rf.unsynced = 0
+		rf.startBackgroundSync()
 	}
 	if r.opts.ProgressFn != nil {
 		r.opts.ProgressFn(rf.plan.entry.Index, rf.written)
@@ -1089,6 +1131,7 @@ func (rf *recvFile) writeSparse(data []byte) error {
 
 func (rf *recvFile) finalize(root [32]byte) error {
 	r, p := rf.r, rf.plan
+	rf.waitSync()
 	if rf.written != p.entry.Size {
 		rf.abandon(false)
 		declineTransfer(r.s, wire.ErrCodeProtocolError, "EOF before declared size reached")
@@ -1118,7 +1161,7 @@ func (rf *recvFile) finalize(root [32]byte) error {
 		_ = rf.f.Chmod(fileMode(p.entry.Mode))
 	}
 	t := time.Unix(p.entry.ModTimeSec, 0)
-	_ = os.Chtimes(rf.partial, t, t)
+	setFileMtime(rf.f, rf.partial, t)
 	return r.commit.add(pendingFile{f: rf.f, partial: rf.partial, plan: p, size: p.entry.Size})
 }
 
@@ -1177,17 +1220,51 @@ func (c *committer) flush() error {
 	if syncErr != nil {
 		return r.writeFail("sync", "", syncErr)
 	}
+	// Renaming independent files is otherwise a syscall-per-file serial
+	// chain. A small worker pool overlaps them; results are folded in
+	// batch order afterwards, so callbacks keep their order and error
+	// reporting is unchanged.
+	type placedFile struct {
+		pf     pendingFile
+		placed bool
+		err    error
+	}
+	placed := make([]placedFile, len(batch))
+	workers := min(runtime.GOMAXPROCS(0), 8, len(batch))
+	if workers > 1 {
+		jobs := make(chan int)
+		var wg sync.WaitGroup
+		for range workers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range jobs {
+					ok, err := r.place(batch[i])
+					placed[i] = placedFile{pf: batch[i], placed: ok, err: err}
+				}
+			}()
+		}
+		for i := range batch {
+			jobs <- i
+		}
+		close(jobs)
+		wg.Wait()
+	} else {
+		for i := range batch {
+			ok, err := r.place(batch[i])
+			placed[i] = placedFile{pf: batch[i], placed: ok, err: err}
+		}
+	}
 	dirs := make(map[string]struct{})
 	var done []pendingFile
 	var firstErr error
-	for _, pf := range batch {
-		placed, err := r.place(pf)
-		if err != nil && firstErr == nil {
-			firstErr = err
+	for _, pf := range placed {
+		if pf.err != nil && firstErr == nil {
+			firstErr = pf.err
 		}
-		if placed {
-			dirs[filepath.Dir(pf.plan.target)] = struct{}{}
-			done = append(done, pf)
+		if pf.placed {
+			dirs[filepath.Dir(pf.pf.plan.target)] = struct{}{}
+			done = append(done, pf.pf)
 		}
 	}
 	syncDirs(dirs)
@@ -1235,7 +1312,9 @@ func (r *receiver) place(pf pendingFile) (bool, error) {
 	err := place(pf.partial, target)
 	if err != nil && errors.Is(err, fs.ErrNotExist) {
 		// The folder was removed since readyDir last saw it: make it again.
+		r.stateMu.Lock()
 		delete(r.ready, parent)
+		r.stateMu.Unlock()
 		if rerr := r.readyDir(parent); rerr != nil {
 			return false, r.refuseName(p, rerr)
 		}
@@ -1265,17 +1344,24 @@ func (r *receiver) place(pf pendingFile) (bool, error) {
 // folder share it, and checking it again for each of them was four stat
 // calls per file.
 func (r *receiver) readyDir(dir string) error {
-	if _, ok := r.ready[dir]; ok {
+	r.stateMu.Lock()
+	_, ok := r.ready[dir]
+	if !ok {
+		r.dirs.unlock(dir)
+	}
+	r.stateMu.Unlock()
+	if ok {
 		return nil
 	}
-	r.dirs.unlock(dir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	r.stateMu.Lock()
 	if r.ready == nil {
 		r.ready = make(map[string]struct{})
 	}
 	r.ready[dir] = struct{}{}
+	r.stateMu.Unlock()
 	return nil
 }
 
@@ -1602,8 +1688,17 @@ func recvStream(ctx context.Context, s *Streams, hello *wire.SenderHello, opts R
 			declineTransfer(s, wire.ErrCodeWriteFailed, peerSafe("create", rel, err))
 			return fmt.Errorf("%w: create stream file: %v", fserrors.ErrWriteFailed, err)
 		}
-		sha = sha256.New()
-		w = io.MultiWriter(f, sha)
+		// The digest is only part of the OnFileDone contract when the
+		// caller asked for a manifest. Hashing every streamed byte with
+		// SHA-256 otherwise was a second full pass, single-threaded, on
+		// the receive loop: the CLI's callback ignores it and --out -
+		// never uses it.
+		if opts.OnManifest != nil {
+			sha = sha256.New()
+			w = io.MultiWriter(f, sha)
+		} else {
+			w = f
+		}
 	}
 
 	err := streamPayload(ctx, s, w, func(n uint64) {
@@ -1640,7 +1735,11 @@ func recvStream(ctx context.Context, s *Streams, hello *wire.SenderHello, opts R
 		ps.tidy()
 		atomicfile.SyncDir(filepath.Dir(target)) // make the rename itself durable
 		if opts.OnFileDone != nil {
-			opts.OnFileDone(target, hex.EncodeToString(sha.Sum(nil)))
+			digest := ""
+			if sha != nil {
+				digest = hex.EncodeToString(sha.Sum(nil))
+			}
+			opts.OnFileDone(target, digest)
 		}
 	}
 	return finishRecv(s, verifiedAck(hello, &opts, 1))
@@ -1660,88 +1759,85 @@ func streamPayload(ctx context.Context, s *Streams, w io.Writer, progress func(u
 func streamPayloadSized(ctx context.Context, s *Streams, w io.Writer, expected uint64, progress func(uint64)) error {
 	verifier := newFileHasher(s)
 	defer verifier.discard()
+	in := make(chan inChunk, 4)
+	stop := make(chan struct{})
+	defer close(stop)
+	go readChunks(s.Data, in, stop)
 	var written uint64
-	var dec *zstd.Decoder
-	defer func() {
-		if dec != nil {
-			dec.Close()
-		}
-	}()
-	// Each chunk is written out before the next is read, so one buffer
-	// for the frame and one for its decompressed bytes serve the whole
-	// stream (a fresh pair per chunk was 1 MiB of garbage per MiB moved).
-	raw := getBlock()
-	defer putBlock(raw)
-	var plainBuf []byte
-	defer func() {
-		if plainBuf != nil {
-			putBlock(plainBuf)
-		}
-	}()
 	for {
-		if err := ctx.Err(); err != nil {
-			return err
+		var c inChunk
+		select {
+		case c = <-in:
+		case <-ctx.Done():
+			return ctx.Err()
 		}
-		c, err := wire.ReadChunkBuf(s.Data, raw)
-		if err != nil {
+		if c.err != nil {
+			c.release()
+			err := c.err
 			if errors.Is(err, io.EOF) {
 				if reason := tryReadPeerError(s.Control); reason != nil {
 					return reason
 				}
 				return fmt.Errorf("recv: stream closed mid-file: %w", fserrors.ErrConnectFailed)
 			}
+			if errors.Is(err, fserrors.ErrProtocolError) {
+				declineTransfer(s, wire.ErrCodeProtocolError, "malformed chunk")
+			}
 			return fmt.Errorf("recv: chunk: %w", err)
 		}
-		if c.Compressed && plainBuf == nil {
-			plainBuf = getBlock()
-		}
-		plain, err := decodeChunkPayload(c, &dec, plainBuf)
+		done, err := func() (bool, error) {
+			defer c.release()
+			off := 0
+			for _, seg := range c.segs {
+				data := c.plain[off : off+int(seg.Length)]
+				off += int(seg.Length)
+				if seg.FileIndex != 0 || seg.Restart {
+					declineTransfer(s, wire.ErrCodeProtocolError, "unexpected segment in a single-file stream")
+					return false, fmt.Errorf("%w: unexpected segment for index %d", fserrors.ErrProtocolError, seg.FileIndex)
+				}
+				if seg.Skip {
+					return false, fmt.Errorf("%w: the sender could not read the file", fserrors.ErrReadFailed)
+				}
+				if len(data) > 0 {
+					if expected > 0 && (written > expected || uint64(len(data)) > expected-written) {
+						_ = s.Data.Close()
+						declineTransfer(s, wire.ErrCodeProtocolError, "received bytes exceed declared size")
+						return false, fmt.Errorf("%w: received bytes exceed declared size %d", fserrors.ErrProtocolError, expected)
+					}
+					if _, err := w.Write(data); err != nil {
+						_ = s.Data.Close()
+						code := wire.ErrCodeWriteFailed
+						if syserr.IsNoSpace(err) {
+							code = wire.ErrCodeDiskFull
+						}
+						declineTransfer(s, code, peerSafe("write", "", err))
+						return false, classifyWriteErr("sink write", err)
+					}
+					verifier.addChunk(data, seg.EOF, c.hold)
+					written += uint64(len(data))
+					if progress != nil {
+						progress(written)
+					}
+				}
+				if seg.EOF {
+					if expected > 0 && written != expected {
+						declineTransfer(s, wire.ErrCodeProtocolError, "EOF before declared size reached")
+						return false, fmt.Errorf("%w: got %d of %d declared bytes", fserrors.ErrProtocolError, written, expected)
+					}
+					if verifier.Sum() != seg.RootHash {
+						declineTransfer(s, wire.ErrCodeFileHashMismatch, "root hash mismatch")
+						return false, fserrors.ErrHashMismatch
+					}
+					return true, nil
+				}
+			}
+			return false, nil
+		}()
 		if err != nil {
 			return err
 		}
-		off := 0
-		for _, seg := range c.Segments {
-			data := plain[off : off+int(seg.Length)]
-			off += int(seg.Length)
-			if seg.FileIndex != 0 || seg.Restart {
-				declineTransfer(s, wire.ErrCodeProtocolError, "unexpected segment in a single-file stream")
-				return fmt.Errorf("%w: unexpected segment for index %d", fserrors.ErrProtocolError, seg.FileIndex)
-			}
-			if seg.Skip {
-				return fmt.Errorf("%w: the sender could not read the file", fserrors.ErrReadFailed)
-			}
-			if len(data) > 0 {
-				if expected > 0 && (written > expected || uint64(len(data)) > expected-written) {
-					_ = s.Data.Close()
-					declineTransfer(s, wire.ErrCodeProtocolError, "received bytes exceed declared size")
-					return fmt.Errorf("%w: received bytes exceed declared size %d", fserrors.ErrProtocolError, expected)
-				}
-				if _, err := w.Write(data); err != nil {
-					_ = s.Data.Close()
-					code := wire.ErrCodeWriteFailed
-					if syserr.IsNoSpace(err) {
-						code = wire.ErrCodeDiskFull
-					}
-					declineTransfer(s, code, peerSafe("write", "", err))
-					return classifyWriteErr("sink write", err)
-				}
-				_, _ = verifier.Write(data)
-				written += uint64(len(data))
-				if progress != nil {
-					progress(written)
-				}
-			}
-			if seg.EOF {
-				if expected > 0 && written != expected {
-					declineTransfer(s, wire.ErrCodeProtocolError, "EOF before declared size reached")
-					return fmt.Errorf("%w: got %d of %d declared bytes", fserrors.ErrProtocolError, written, expected)
-				}
-				if verifier.Sum() != seg.RootHash {
-					declineTransfer(s, wire.ErrCodeFileHashMismatch, "root hash mismatch")
-					return fserrors.ErrHashMismatch
-				}
-				return nil
-			}
+		if done {
+			return nil
 		}
 	}
 }

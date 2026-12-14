@@ -297,8 +297,8 @@ func (p *chunkPacker) writeLoop(in <-chan packed, w io.Writer, enc *encoderPool)
 // zstd can't take a tenth off: the byte entropy of samples across the chunk
 // is near the 8 bits of random data. Compressed formats (JPEG, MP4, zip,
 // zstd) read about 7.9 or more; text and code about 5, binaries about 6.
-// It only spares an encoder: a chunk it lets through is still compressed
-// and kept only if it shrank.
+// It only spares an encoder on the probe chunk: that chunk is sent
+// uncompressed; once a chunk does shrink, every chunk is tried.
 func looksIncompressible(b []byte) bool {
 	const sample, samples = 4 << 10, 16
 	if len(b) < sample*samples {

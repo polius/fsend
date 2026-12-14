@@ -69,6 +69,16 @@ func (c *ctxConn) Write(p []byte) (int, error) {
 
 func (c *ctxConn) Close() error { return c.inner.Close() }
 
+// Flush forwards an explicit flush when the underlying stream has one (the
+// striped QUIC data stream); streams without buffering simply have nothing
+// to flush.
+func (c *ctxConn) Flush() error {
+	if f, ok := c.inner.(interface{ Flush() error }); ok {
+		return c.cancelErr(f.Flush())
+	}
+	return nil
+}
+
 func (c *ctxConn) cancelErr(err error) error {
 	if err != nil && c.ctx.Err() != nil {
 		return c.ctx.Err()

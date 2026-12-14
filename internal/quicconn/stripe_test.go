@@ -85,6 +85,90 @@ func TestStripe_RoundTripOverLanes(t *testing.T) {
 	}
 }
 
+// recordingLane consumes stripes and records each Write's size; Close
+// marks the stream drained.
+type recordingLane struct {
+	mu     sync.Mutex
+	lens   []int
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (l *recordingLane) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	l.lens = append(l.lens, len(p))
+	l.mu.Unlock()
+	return len(p), nil
+}
+func (l *recordingLane) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+func (l *recordingLane) SetWriteDeadline(time.Time) error { return nil }
+func (l *recordingLane) CancelWrite()                     {}
+
+// Engine writes put a chunk header and a 1 MiB payload in separate Write
+// calls. The partial stripe must carry over so headers share stripes with
+// the surrounding payload instead of becoming a stripe per chunk.
+func TestStripe_ChunkHeadersShareStripes(t *testing.T) {
+	lane := &recordingLane{closed: make(chan struct{})}
+	out := newStripeOut(lane)
+	header := make([]byte, 49)
+	payload := make([]byte, 1<<20)
+	const chunks = 4
+	for range chunks {
+		if _, err := out.Write(header); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := out.Write(payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := out.Close(); err != nil {
+		t.Fatal(err)
+	}
+	<-lane.closed
+	lane.mu.Lock()
+	lens := append([]int(nil), lane.lens...)
+	lane.mu.Unlock()
+	total := chunks * (len(header) + len(payload))
+	wantStripes := (total + stripeSize - 1) / stripeSize
+	// One end frame follows the data stripes.
+	if len(lens) != wantStripes+1 {
+		t.Fatalf("stripe writes = %d, want %d data + 1 end", len(lens), wantStripes)
+	}
+	if got := lens[len(lens)-1]; got != stripeHeader+8 {
+		t.Fatalf("end frame = %d bytes, want %d", got, stripeHeader+8)
+	}
+}
+
+// Flush delivers the buffered partial stripe without waiting for Close.
+func TestStripe_FlushDeliversPartial(t *testing.T) {
+	lane := newPipeLane()
+	out := newStripeOut(lane)
+	in := newStripeIn(lane)
+	payload := []byte("partial stripe")
+	if _, err := out.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := out.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, len(payload))
+	if _, err := io.ReadFull(in, got); err != nil {
+		t.Fatalf("reading flushed partial: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("got %q, want %q", got, payload)
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- out.Close() }()
+	_, _ = io.Copy(io.Discard, in)
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A stream whose lanes all end before the stripe count arrived is
 // truncated, not complete.
 func TestStripe_EndWithoutCountIsAnError(t *testing.T) {

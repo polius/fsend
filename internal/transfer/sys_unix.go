@@ -7,6 +7,7 @@ import (
 	"os"
 	"runtime"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -43,3 +44,11 @@ func syncBarrier(f *os.File) error {
 }
 
 func isCrossDevice(err error) bool { return errors.Is(err, syscall.EXDEV) }
+
+// setFileMtime sets atime and mtime on the open file, avoiding a path lookup
+// per received file. The file is still at its partial path here, before
+// commit renames it.
+func setFileMtime(f *os.File, _ string, t time.Time) {
+	tv := []unix.Timeval{unix.NsecToTimeval(t.UnixNano()), unix.NsecToTimeval(t.UnixNano())}
+	_ = unix.Futimes(int(f.Fd()), tv)
+}

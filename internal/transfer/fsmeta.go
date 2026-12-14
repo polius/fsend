@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"time"
 
 	"golang.org/x/text/cases"
@@ -117,6 +118,7 @@ var errTargetAppeared = errors.New("a file appeared at the target during the tra
 // placer moves verified partials onto targets that must still be absent.
 // One per receive, used by one goroutine (the committer).
 type placer struct {
+	mu sync.Mutex
 	// noExcl: the one-call exclusive rename doesn't work on this
 	// filesystem (FAT, a network mount, an old kernel). Remembered so the
 	// rest of the receive doesn't probe it again for every file.
@@ -131,8 +133,11 @@ type placer struct {
 // plus an unlink does the same in two, and costs four times as much per file
 // on APFS, so it is only the fallback (placeByLink).
 func (pl *placer) placeNew(src, dst string) error {
+	pl.mu.Lock()
+	noExcl := pl.noExcl
+	pl.mu.Unlock()
 	var probeErr error
-	if haveRenameNoReplace && !pl.noExcl {
+	if haveRenameNoReplace && !noExcl {
 		excl := renameNoReplace
 		if pl.excl != nil {
 			excl = pl.excl
@@ -150,7 +155,9 @@ func (pl *placer) placeNew(src, dst string) error {
 	// file or reports the real cause (a refused name, another filesystem).
 	err := placeByLink(src, dst)
 	if err == nil && probeErr != nil && renameNoReplaceUnsupported(probeErr) {
+		pl.mu.Lock()
 		pl.noExcl = true
+		pl.mu.Unlock()
 	}
 	return err
 }

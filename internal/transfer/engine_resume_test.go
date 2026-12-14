@@ -213,21 +213,36 @@ func TestEngine_EmptyFileToSink(t *testing.T) {
 }
 
 func TestEngine_StreamToFile(t *testing.T) {
-	dst := t.TempDir()
 	data := []byte("wifi: hunter2")
-	var donePath, doneSHA string
-	se, re := runTransfer(t,
-		SendOptions{Mode: wire.ModeStream, IsText: true, Stream: bytes.NewReader(data), DisplayName: "msg.txt"},
-		RecvOptions{TargetDir: dst, OnFileDone: func(p, sha string) { donePath, doneSHA = p, sha }},
-	)
-	if se != nil || re != nil {
-		t.Fatalf("send=%v recv=%v", se, re)
-	}
-	if donePath == "" || !bytes.Equal(mustRead(t, donePath), data) {
-		t.Fatalf("stream file mismatch at %q", donePath)
-	}
-	if want := sha256hex(data); doneSHA != want {
-		t.Fatalf("stream SHA-256 = %q, want %q", doneSHA, want)
+	for _, tc := range []struct {
+		name     string
+		manifest bool
+		wantSHA  string
+	}{
+		{name: "plain", wantSHA: ""},
+		{name: "manifest", manifest: true, wantSHA: sha256hex(data)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dst := t.TempDir()
+			var donePath, doneSHA string
+			opts := RecvOptions{TargetDir: dst, OnFileDone: func(p, sha string) { donePath, doneSHA = p, sha }}
+			if tc.manifest {
+				opts.OnManifest = func([]ManifestEntry) {}
+			}
+			se, re := runTransfer(t,
+				SendOptions{Mode: wire.ModeStream, IsText: true, Stream: bytes.NewReader(data), DisplayName: "msg.txt"},
+				opts,
+			)
+			if se != nil || re != nil {
+				t.Fatalf("send=%v recv=%v", se, re)
+			}
+			if donePath == "" || !bytes.Equal(mustRead(t, donePath), data) {
+				t.Fatalf("stream file mismatch at %q", donePath)
+			}
+			if doneSHA != tc.wantSHA {
+				t.Fatalf("stream SHA-256 = %q, want %q", doneSHA, tc.wantSHA)
+			}
+		})
 	}
 }
 

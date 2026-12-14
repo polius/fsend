@@ -261,6 +261,9 @@ func sendFiles(ctx context.Context, s *Streams, opts SendOptions, peerCaps wire.
 	if err := packer.Close(); err != nil {
 		return sendChunkErr(s, err)
 	}
+	if err := flushData(s.Data); err != nil {
+		return sendChunkErr(s, err)
+	}
 
 	result, err := finishSend(s)
 	if err != nil {
@@ -691,6 +694,15 @@ func (k *sourceBlocks) save(f *os.File, blocks [][32]byte) {
 	}
 }
 
+// flushData pushes any buffered bytes of the data stream (striped QUIC)
+// onto the wire before the sender waits for the receiver's acknowledgement.
+func flushData(w io.Writer) error {
+	if f, ok := w.(interface{ Flush() error }); ok {
+		return f.Flush()
+	}
+	return nil
+}
+
 // sendChunkErr surfaces a receiver-posted reason (e.g. write failure) instead
 // of the bare stream error, which would misclassify as a network drop.
 func sendChunkErr(s *Streams, err error) error {
@@ -712,26 +724,64 @@ func sendStream(ctx context.Context, s *Streams, opts SendOptions) error {
 	root := newFileHasher(s)
 	defer root.discard()
 	var sent uint64
-	rbuf := make([]byte, 256*1024)
+	b := getBlock()
+	fill := 0
 	for {
 		if err := ctx.Err(); err != nil {
+			putBlock(b)
 			return err
 		}
-		n, rerr := opts.Stream.Read(rbuf)
+		// Fill a whole pooled block before handing it on. Full blocks take
+		// the same zero-copy path as files (one chunk each, shared with
+		// the hasher); the final short one is packed and hashed in place.
+		n, rerr := opts.Stream.Read(b[fill:])
 		if n > 0 {
-			_, _ = root.Write(rbuf[:n])
-			if err := packer.appendBytes(0, rbuf[:n]); err != nil {
-				return sendChunkErr(s, err)
-			}
+			fill += n
 			sent += conv.Uint64(int64(n))
 			if opts.ProgressFn != nil {
 				opts.ProgressFn(0, sent)
 			}
 		}
-		if rerr == io.EOF {
-			break
+		if fill == hashBlockSize {
+			hashed, adopted, err := packer.adoptBlock(0, b)
+			if err != nil {
+				if adopted {
+					hashed()
+				} else {
+					putBlock(b)
+				}
+				return sendChunkErr(s, err)
+			}
+			if adopted {
+				root.addShared(b, hashed)
+			} else {
+				if err := packer.appendBytes(0, b); err != nil {
+					putBlock(b)
+					return sendChunkErr(s, err)
+				}
+				root.addBlock(b)
+			}
+			b = getBlock()
+			fill = 0
+			if rerr == io.EOF {
+				putBlock(b)
+				break
+			}
 		}
 		if rerr != nil {
+			if rerr == io.EOF {
+				if fill > 0 {
+					if err := packer.appendBytes(0, b[:fill]); err != nil {
+						putBlock(b)
+						return sendChunkErr(s, err)
+					}
+					root.addShared(b[:fill], putWhenHashed(b))
+				} else {
+					putBlock(b)
+				}
+				break
+			}
+			putBlock(b)
 			return fmt.Errorf("%w: read stream: %v", fserrors.ErrReadFailed, rerr)
 		}
 	}
@@ -745,6 +795,9 @@ func sendStream(ctx context.Context, s *Streams, opts SendOptions) error {
 		return sendChunkErr(s, err)
 	}
 	if err := packer.Close(); err != nil {
+		return sendChunkErr(s, err)
+	}
+	if err := flushData(s.Data); err != nil {
 		return sendChunkErr(s, err)
 	}
 	if opts.OnStreamingEOF != nil {

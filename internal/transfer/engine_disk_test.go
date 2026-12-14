@@ -16,6 +16,36 @@ import (
 	"github.com/polius/fsend/internal/wire"
 )
 
+// A file past the periodic-sync threshold exercises the background fsync:
+// the transfer stays correct and waits for it before committing.
+func TestEngine_LargeSparseFileBackgroundSync(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	sp := filepath.Join(src, "large.sparse")
+	f, err := os.Create(sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const size = periodicSync + hashBlockSize/2
+	if err := f.Truncate(size); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	se, re := fileTransfer(t, []string{sp}, dst, nil)
+	if se != nil || re != nil {
+		t.Fatalf("send=%v recv=%v", se, re)
+	}
+	st, err := os.Stat(filepath.Join(dst, "large.sparse"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Size() != size {
+		t.Fatalf("received size = %d, want %d", st.Size(), size)
+	}
+}
+
 // Two names this filesystem treats as one (NFC/NFD, or case) must never
 // silently overwrite each other: the first lands, the second is skipped and
 // reported. Classified with explicit semantics so every rule runs on any host.

@@ -676,6 +676,44 @@ func (c *countingConn) SetDeadline(time.Time) error      { return nil }
 func (c *countingConn) SetReadDeadline(time.Time) error  { return nil }
 func (c *countingConn) SetWriteDeadline(time.Time) error { return nil }
 
+// WriteTo must not allocate a framing buffer per datagram: at relay speed
+// that is hundreds of MB/s of garbage.
+func TestClient_WriteToDoesNotAllocate(t *testing.T) {
+	c := NewClient(newCountingConn(), &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}, Token{})
+	payload := make([]byte, 1200)
+	var werr error
+	if _, err := c.WriteTo(payload, nil); err != nil {
+		t.Fatalf("warm-up WriteTo: %v", err)
+	}
+	allocs := testing.AllocsPerRun(100, func() {
+		_, werr = c.WriteTo(payload, nil)
+	})
+	if werr != nil {
+		t.Fatalf("WriteTo: %v", werr)
+	}
+	if allocs != 0 {
+		t.Fatalf("WriteTo allocated %.1f objects/call, want 0", allocs)
+	}
+}
+
+// SyscallConn exposes the real UDP socket so quic-go can set DF and run
+// DPLPMTUD on the relay path; a non-UDP link has no erroring implementation.
+func TestClient_SyscallConn(t *testing.T) {
+	udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = udp.Close() }()
+	raw, err := NewClient(udp, udp.LocalAddr(), Token{}).SyscallConn()
+	if err != nil || raw == nil {
+		t.Fatalf("UDP SyscallConn = %v, %v", raw, err)
+	}
+	raw, err = NewClient(newCountingConn(), &net.UDPAddr{Port: 1}, Token{}).SyscallConn()
+	if err != nil || raw == nil {
+		t.Fatalf("non-UDP SyscallConn = %v, %v", raw, err)
+	}
+}
+
 // Anonymous STUN traffic that spends the whole reply budget (spoofed from
 // many networks) must not stop a peer holding a live token from
 // registering over UDP: challenges have their own, per-allocation budget.
