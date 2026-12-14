@@ -8,6 +8,7 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -215,17 +216,33 @@ func (c *Conn) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
 	}
 }
 
+// relayBufPool recycles the framing buffers of WriteTo: one allocation per
+// datagram was ~170 MB/s of garbage at relay speed.
+var relayBufPool = sync.Pool{New: func() any {
+	b := make([]byte, 0, MaxDatagram)
+	return &b
+}}
+
 // WriteTo frames the payload and forwards it to the relay.
 //
 // The `addr` argument is ignored — we always write to the relay. This
 // matches quic-go's expectation that PacketConn semantics are stable.
 func (c *Conn) WriteTo(p []byte, _ net.Addr) (int, error) {
-	if len(p)+HeaderSize > MaxDatagram {
+	need := HeaderSize + len(p)
+	if need > MaxDatagram {
 		return 0, fmt.Errorf("relay: payload too large")
 	}
-	out := make([]byte, HeaderSize+len(p))
-	Frame(out, c.token, p)
-	n, err := c.underlying.WriteTo(out, c.relayAddr)
+	bp := relayBufPool.Get().(*[]byte)
+	buf := *bp
+	if cap(buf) < need {
+		buf = make([]byte, need)
+	} else {
+		buf = buf[:need]
+	}
+	Frame(buf, c.token, p)
+	n, err := c.underlying.WriteTo(buf, c.relayAddr)
+	*bp = buf[:0]
+	relayBufPool.Put(bp)
 	if err != nil {
 		return 0, err
 	}
@@ -235,3 +252,26 @@ func (c *Conn) WriteTo(p []byte, _ net.Addr) (int, error) {
 	}
 	return n - HeaderSize, nil
 }
+
+// SyscallConn exposes the underlying UDP socket to quic-go.
+//
+// Without it, quic-go cannot set Don't Fragment and therefore never runs
+// DPLPMTUD on the relay path: packets stay at the 1280-byte initial size
+// instead of growing to the ~1452-byte QUIC maximum. LocalAddr is the
+// underlying *net.UDPAddr for UDP links, which is what makes quic-go set DF;
+// the WebSocket fallback has no UDP socket and returns a no-op RawConn (its
+// LocalAddr is not a *net.UDPAddr, so quic-go skips setDF).
+func (c *Conn) SyscallConn() (syscall.RawConn, error) {
+	if sc, ok := c.underlying.(interface {
+		SyscallConn() (syscall.RawConn, error)
+	}); ok {
+		return sc.SyscallConn()
+	}
+	return noopRawConn{}, nil
+}
+
+type noopRawConn struct{}
+
+func (noopRawConn) Control(func(uintptr)) error    { return nil }
+func (noopRawConn) Read(func(uintptr) bool) error  { return nil }
+func (noopRawConn) Write(func(uintptr) bool) error { return nil }

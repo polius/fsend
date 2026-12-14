@@ -326,6 +326,7 @@ func (n bufferedNet) ListenUDP(network string, laddr *net.UDPAddr) (transport.UD
 	c, err := n.Net.ListenUDP(network, laddr)
 	if err == nil {
 		sizeBuffers(c)
+		setSocketDF(c)
 	}
 	return c, err
 }
@@ -334,6 +335,7 @@ func (n bufferedNet) ListenPacket(network, address string) (net.PacketConn, erro
 	c, err := n.Net.ListenPacket(network, address)
 	if err == nil {
 		sizeBuffers(c)
+		setSocketDF(c)
 	}
 	return c, err
 }

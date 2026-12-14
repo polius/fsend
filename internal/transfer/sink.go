@@ -226,7 +226,7 @@ func streamTar(ctx context.Context, s *Streams, entries []wire.ListingEntry, nam
 				if _, err := tw.Write(data); err != nil {
 					return sinkErr(err)
 				}
-				_, _ = h.Write(data)
+				h.addChunk(data, seg.EOF, c.hold)
 				written += uint64(len(data))
 				if opts.ProgressFn != nil {
 					opts.ProgressFn(seg.FileIndex, written)

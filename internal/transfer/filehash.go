@@ -179,6 +179,20 @@ func (h *fileHasher) addShared(b []byte, done func()) {
 // then be handed over (addShared) instead of written.
 func (h *fileHasher) aligned() bool { return h.cur == nil }
 
+// addChunk hashes one segment of a chunk. When the segment is a whole block
+// or the file's last bytes, aligned, and its buffer can be held past the
+// caller's release, it hashes in place instead of copying into the hasher.
+func (h *fileHasher) addChunk(data []byte, last bool, hold func() func()) {
+	if len(data) == 0 {
+		return
+	}
+	if hold != nil && h.aligned() && (len(data) == hashBlockSize || last && len(data) < hashBlockSize) {
+		h.addShared(data, hold())
+		return
+	}
+	_, _ = h.Write(data)
+}
+
 func (h *fileHasher) dispatch(b []byte, done func()) {
 	out := new([32]byte)
 	h.results = append(h.results, out)

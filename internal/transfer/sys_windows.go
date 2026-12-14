@@ -5,6 +5,7 @@ package transfer
 import (
 	"errors"
 	"os"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -28,3 +29,5 @@ func fsyncData(f *os.File) error { return f.Sync() }
 func syncBarrier(*os.File) error { return nil }
 
 func isCrossDevice(err error) bool { return errors.Is(err, windows.ERROR_NOT_SAME_DEVICE) }
+
+func setFileMtime(_ *os.File, path string, t time.Time) { _ = os.Chtimes(path, t, t) }

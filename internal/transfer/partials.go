@@ -37,6 +37,9 @@ type partialStore struct {
 	// either, and lookups and removals are skipped (a re-send of 500,000
 	// unchanged files otherwise Lstats and unlinks twice per file).
 	absent bool
+	// ready caches that the state folder has been checked/created, so the
+	// per-file create path doesn't Lstat it again for every small file.
+	ready bool
 }
 
 func newPartialStore(targetDir string) *partialStore {
@@ -62,9 +65,13 @@ func (ps *partialStore) paths(rel string) (data, meta string) {
 // ensure creates the state dir (owner-only) and fails closed if something
 // other than a real directory sits there.
 func (ps *partialStore) ensure() error {
+	if ps.ready {
+		return nil
+	}
 	st, err := os.Lstat(ps.dir)
 	switch {
 	case err == nil && st.IsDir():
+		ps.ready, ps.absent = true, false
 		return nil
 	case err == nil:
 		return fmt.Errorf("%s exists and is not a folder", stateDirName)
@@ -74,7 +81,7 @@ func (ps *partialStore) ensure() error {
 	if err := os.Mkdir(ps.dir, 0o700); err != nil && !os.IsExist(err) {
 		return err
 	}
-	ps.absent = false
+	ps.ready, ps.absent = true, false
 	return nil
 }
 
@@ -189,6 +196,7 @@ func (ps *partialStore) sweep() {
 		return
 	}
 	ps.absent = false
+	ps.ready = true
 	now := time.Now()
 	for _, e := range ents {
 		name := e.Name()

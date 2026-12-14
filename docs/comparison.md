@@ -129,7 +129,7 @@ implementation assurance.
 
 ## Speed
 
-Both ends on one machine (Apple M2 Pro), so the network is out of the
+Both ends on one machine (Apple M5 Pro), so the network is out of the
 picture: what's left is each tool's own overhead. Time from starting the
 sender to the receiver finishing, with every byte written and checked.
 Median of 3 or more runs.
@@ -137,11 +137,11 @@ Median of 3 or more runs.
 | | **fsend** | **croc** | **magic-wormhole** | **sendme** | **LocalSend** |
 |---|---:|---:|---:|---:|---:|
 | **One 1 GiB file** (random data) | | | | | |
-| Local network | 0.9 s<br>~1,200 MB/s | 1.9 s<br>~580 MB/s | 21 s<br>~52 MB/s | 25 s<br>~43 MB/s¹ | **0.7 s**<br>~1,500 MB/s⁵ |
-| Direct between networks | **19 s**<br>~57 MB/s | 34 s<br>~32 MB/s² | 21 s<br>~52 MB/s³ | 25 s<br>~43 MB/s⁴ | local network only |
+| Local network | 0.65 s<br>~1,650 MB/s | 1.08 s<br>~990 MB/s | 16.3 s<br>~66 MB/s | 11.9 s<br>~90 MB/s¹ | **0.63 s**<br>~1,700 MB/s⁵ |
+| Direct between networks | 12.2 s<br>~88 MB/s | 21.3 s<br>~50 MB/s² | 16.3 s<br>~66 MB/s³ | **11.9 s**<br>~90 MB/s⁴ | local network only |
 | **A folder of 5,000 files of 20 KiB** (102 MB) | | | | | |
-| Local network | **1.6 s**<br>~63 MB/s | 9.1 s<br>~11 MB/s | 5.8 s<br>~18 MB/s | 35 s<br>~3 MB/s | 2.3 s<br>~45 MB/s⁵ |
-| Direct between networks | **2.7 s**<br>~38 MB/s | 9.8 s<br>~10 MB/s, relayed² | 5.8 s<br>~18 MB/s³ | 35 s<br>~3 MB/s⁴ | local network only |
+| Local network | **1.08 s**<br>~95 MB/s | 7.19 s<br>~14 MB/s | 4.80 s<br>~21 MB/s | 38.3 s<br>~3 MB/s | 1.61 s<br>~64 MB/s⁵ |
+| Direct between networks | **2.29 s**<br>~45 MB/s | 7.09 s<br>~14 MB/s, relayed² | 4.80 s<br>~21 MB/s³ | 38.3 s<br>~3 MB/s⁴ | local network only |
 
 
 - **Local network:** fsend, croc and magic-wormhole use TCP, LocalSend
@@ -151,34 +151,36 @@ Median of 3 or more runs.
 - Random data, so compression doesn't help anyone.
 - Between two real machines, the network and disks add to these times.
 
-¹ Median of 7 runs. 3 were much slower (22, 9, 9 MB/s), probably through
-iroh's relay.
+¹ Median of 3 runs; no relay fallback was observed.
 ² croc sends files of 128 MiB or more over Tailscale's WireGuard
-(`--transport derp`; every run reported `path=direct`), and smaller
-transfers through its relay (measured with a relay on the same machine).
+(`--transport derp --no-local`), and smaller transfers through its
+relay (measured with a relay on the same machine, `--transport relay --no-local`).
 ³ Same connection as on the local network. magic-wormhole can't punch
 through NAT: between networks it's direct only if one side accepts
 incoming connections.
 ⁴ Same QUIC path as on the local network.
 ⁵ `localsend-cli`, driven through a pty. Its time starts when the device
 is picked, so it leaves out the startup and discovery the others
-include. The folder went as 5,000 files.
+include. The CLI flattens a folder's files into the destination folder,
+so the folder went as its 5,000 files.
 
-Measured on 16 November 2026: croc v11.6.5, magic-wormhole 0.24.0,
-sendme v0.37.1, LocalSend CLI v1.18.2. fsend re-measured on 21 November
-2026 with this repository's code. croc
-v11.5.5 failed 2 of 3 runs, so the table uses v11.6.5.
+All rows re-measured on 14 December 2026 on an Apple M5 Pro with the
+latest releases: fsend from this repository, croc v11.7.2,
+magic-wormhole 0.25.0, sendme v0.37.3 and LocalSend CLI v1.19.1. fsend
+and croc's local network paired through a server or relay on the same
+machine; magic-wormhole through its public mailbox; sendme by ticket.
 
 ## Emulated networks
 
 On one machine there is no network to slow anything down. To see how
-the tools behave on a real one, the Mac's loopback is shaped with pf and
-dummynet ([`scripts/bench/shape.sh`](../scripts/bench/shape.sh)): its
-MTU is set to 1,500 bytes, and only the benchmark's own traffic is
-delayed, rate-limited and dropped. Each run is timed from starting the
-sender to the receiver finishing, every byte checked;
-[`scripts/bench/transfer.sh`](../scripts/bench/transfer.sh) reproduces
-one run and reports both sides' peak memory.
+the tools behave on a real one, loopback is shaped: the earlier Mac run
+used pf and dummynet ([`scripts/bench/shape.sh`](../scripts/bench/shape.sh)),
+and the 14 December 2026 re-measurement below shaped a Linux arm64
+container's loopback with tc netem at the same settings (MTU 1,500
+bytes; only benchmark traffic delayed, rate-limited and dropped). Each
+run is timed from starting the sender to the receiver finishing, every
+byte checked; [`scripts/bench/transfer.sh`](../scripts/bench/transfer.sh)
+reproduces one run and reports both sides' peak memory.
 
 - **LAN:** 1 Gbit/s, no added delay. The shaper caps it at about
   540 Mbit/s of real throughput.
@@ -192,30 +194,33 @@ on the same machine, each leg shaped with half the delay. With its
 public relay, croc sends 128 MiB or more over Tailscale's WireGuard
 instead (see footnote ² above), which this setup doesn't reproduce.
 
-Median of 3 runs, peak memory as sender / receiver. Measured on
-20 November 2026 on the same Mac as above, with fsend from this
-repository and croc v11.6.5.
+Median of 3 runs, peak memory as sender / receiver. Both tools were
+re-measured on 14 December 2026 on an Apple M5 Pro in a Linux arm64
+container using tc netem (540 Mbit/s effective LAN; 100 Mbit/s, 30 ms
+RTT, with 0.1% loss or none; croc ran through a local relay with each
+leg shaped at half the delay), using freshly generated 657 MB source
+tree and 10,939-file (139 MB) tree corpora. fsend is from this
+repository; croc is v11.7.2.
 
 **LAN:**
 
 | | **fsend** | **croc** |
 |---|---:|---:|
-| One 1 GiB file (random) | **16.4 s**, **34 / 31 MiB** | 37.6 s, 37 / 34 MiB |
-| 657 MB of source code | **2.3 s**, 50 / 31 MiB | 15.1 s, 40 / 34 MiB |
-| 10,939 files (139 MB) | **3.5 s**, 63 / 50 MiB | 37.5 s, 57 / 55 MiB |
+| One 1 GiB file (random) | **16.9 s**, **34 / 28 MiB** | 34.0 s, 50 / 45 MiB |
+| 657 MB of source code | **2.9 s**, 77 / 36 MiB | 15.2 s, 51 / 46 MiB |
+| 10,939 files (139 MB) | **0.80 s**, 67 / 44 MiB | 5.27 s, 68 / 64 MiB |
 
 fsend's sender uses more memory on compressible data. It adds
 compressors, up to four, for as long as the network waits on
 them, which is where its speed on text comes from.
 
-**Internet, 0.1% loss** (re-measured on 21 November 2026 with eight
-connections, mean of 2 runs, both tools in the same session):
+**Internet, 0.1% loss:**
 
 | | **fsend** | **croc** |
 |---|---:|---:|
-| One 256 MiB file (random) | **24.7 s**, 45 / 36 MiB | 30.4 s, **34 / 33 MiB** |
-| 657 MB of source code | **12.9 s**, 55 / 40 MiB | 46.5 s, **35 / 34 MiB** |
-| 10,939 files (139 MB) | **4.8 s**, 64 / 65 MiB | 45.1 s, **56 / 56 MiB** |
+| One 256 MiB file (random) | **24.4 s**, 46 / 33 MiB | 24.7 s, **28 / 28 MiB** |
+| 657 MB of source code | **17.3 s**, 62 / 42 MiB | 46.8 s, **35 / 38 MiB** |
+| 10,939 files (139 MB) | **5.3 s**, 63 / 48 MiB | 15.1 s, 58 / 60 MiB |
 
 A single loss-based connection is capped by packet loss: at 0.1% loss
 and a 30 ms round trip, one connection gets about 1.7 MB/s however fast
@@ -227,18 +232,19 @@ croc opens four TCP connections.
 
 | | **fsend** | **croc** |
 |---|---:|---:|
-| One 256 MiB file (random) | **25.0 s**, 44 / 35 MiB | 27.4 s, **33 / 32 MiB** |
-| 657 MB of source code | **12.9 s**, 50 / 38 MiB | 42.8 s, **36 / 34 MiB** |
-| 10,939 files (139 MB) | **4.5 s**, 64 / 63 MiB | 42.2 s, **55 / 56 MiB** |
+| One 256 MiB file (random) | 24.4 s, 46 / 36 MiB | **23.4 s**, **29 / 30 MiB** |
+| 657 MB of source code | **17.1 s**, 66 / 42 MiB | 43.1 s, **37 / 38 MiB** |
+| 10,939 files (139 MB) | **5.2 s**, 59 / 43 MiB | 12.7 s, 52 / 59 MiB |
 
 ## Memory
 
 Peak resident memory while sending one 1 GiB file, both ends on one
-machine, median of 5 runs (`/usr/bin/time -l`):
+machine, median of 3–5 runs (`/usr/bin/time -l`), re-measured on
+14 December 2026 on an Apple M5 Pro:
 
 | | **fsend** | **croc** | **magic-wormhole** | **sendme** |
 |---|:---:|:---:|:---:|:---:|
-| Sender / receiver | 34 / 35 MiB | 37 / 34 MiB | 65 / 65 MiB¹ | **20 / 18 MiB** |
+| Sender / receiver | 35 / 31 MiB | 41 / 37 MiB | 72 / 71 MiB¹ | **20 / 19 MiB** |
 
 ¹ Including the Python 3.14 interpreter.
 

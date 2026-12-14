@@ -41,14 +41,17 @@ const stripeHeader = 12
 const endSeq = math.MaxUint64
 
 // reorderWindow is how many stripes past the next one in order the
-// receiver holds (2 MiB). A lane whose next stripe is further ahead
+// receiver holds (8 MiB). A lane whose next stripe is further ahead
 // waits, and stops reading: its flow control then holds the sender back.
-const reorderWindow = 32
+// 32 stripes (2 MiB) capped a stream at ~20 MB/s per 100 ms of RTT when a
+// retransmit was outstanding; 128 keeps fast high-BDP paths fed while
+// staying far below a typical memory budget.
+const reorderWindow = 128
 
 // stripeQueue is how many full stripes wait for a lane on the sender.
-const stripeQueue = 2
+const stripeQueue = 8
 
-var stripeFree = make(chan []byte, 64)
+var stripeFree = make(chan []byte, reorderWindow+16)
 
 func getStripe() []byte {
 	select {
@@ -148,8 +151,10 @@ func (o *stripeOut) fail(err error) {
 
 func (o *stripeOut) Read([]byte) (int, error) { return 0, io.EOF }
 
-// Write cuts p into stripes and queues them, waiting while every lane is
-// busy (the network's pace).
+// Write cuts p into stripes and queues full ones. A partial stripe stays
+// buffered: the data stream is a continuous byte stream, so a chunk header
+// can share a stripe with its payload and the next chunk. Flush pushes the
+// tail before the sender waits for a peer response; Close flushes it too.
 func (o *stripeOut) Write(p []byte) (int, error) {
 	o.wmu.Lock()
 	defer o.wmu.Unlock()
@@ -174,15 +179,23 @@ func (o *stripeOut) Write(p []byte) (int, error) {
 			}
 		}
 	}
-	// What is left goes now, as a short stripe: the engine writes whole
-	// frames (a chunk's header, its payload) and may not write again until
-	// the receiver has answered them, so nothing may wait for more bytes.
-	if o.cur != nil && o.fill > stripeHeader {
-		if err := o.push(); err != nil {
-			return n, err
-		}
-	}
 	return n, nil
+}
+
+// Flush queues the current partial stripe. The transfer engine calls it
+// after writing all data, before it waits on control for the receiver's
+// acknowledgement; without it a final short chunk would sit in the buffer
+// while the receiver waits for it.
+func (o *stripeOut) Flush() error {
+	o.wmu.Lock()
+	defer o.wmu.Unlock()
+	if err := o.failed(); err != nil {
+		return err
+	}
+	if o.isClosed() || o.cur == nil || o.fill <= stripeHeader {
+		return nil
+	}
+	return o.push()
 }
 
 // push numbers the current stripe and queues it for a lane.
