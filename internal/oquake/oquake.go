@@ -41,7 +41,6 @@ var ErrSize = errors.New("oquake: wrong message size")
 // State is the initiator's state between Init and Finish.
 type State struct {
 	eprs          []byte
-	sk            []byte
 	dk            *mlkem.DecapsulationKey1024
 	pk            []byte
 	rho           []byte
@@ -53,8 +52,10 @@ type State struct {
 
 // Destroy clears the secret fields. It is safe to call more than once.
 func (s *State) Destroy() {
+	if s == nil {
+		return
+	}
 	clear(s.eprs)
-	clear(s.sk)
 	clear(s.s)
 	s.dk = nil
 }
@@ -75,6 +76,7 @@ func Init(dst, prs, publicContext, secretContext []byte, rnd io.Reader) (*State,
 	if _, err := io.ReadFull(rnd, r); err != nil {
 		return nil, nil, err
 	}
+	defer clear(r)
 	return initWith(dst, prs, publicContext, secretContext, r, kp)
 }
 
@@ -85,6 +87,7 @@ func initWith(dst, prs, publicContext, secretContext, r []byte, kp *mlbuaskem.Ke
 	eprs := effectivePRS(dst, prs, publicContext, secretContext)
 	dk := kp.DecapsulationKey()
 	if dk == nil {
+		clear(eprs)
 		return nil, nil, ErrSize
 	}
 	ut, rho, err := mlbuaskem.Split(kp.Upk)
@@ -95,11 +98,15 @@ func initWith(dst, prs, publicContext, secretContext, r []byte, kp *mlbuaskem.Ke
 	t := xor(ut, tPad)
 	sPad := pqkdf.Expand(pqkdf.Extract(eprs, pqkdf.Concat(dst, []byte("OQUAKE"), rho, t)), pqkdf.Concat(dst, []byte("s_pad")), Nr)
 	s := xor(r, sPad)
+	defer func() {
+		clear(eprs)
+		clear(tPad)
+		clear(sPad)
+	}()
 
 	msg := pqkdf.Concat(s, t, rho)
 	st := &State{
 		eprs:          clone(eprs),
-		sk:            clone(kp.SK),
 		dk:            dk,
 		pk:            clone(kp.Upk),
 		rho:           clone(rho),
@@ -136,20 +143,28 @@ func respond(dst, prs, publicContext, secretContext, initMsg []byte, encaps Enca
 	rho := initMsg[Nr+mlbuaskem.SplitSize:]
 
 	eprs := effectivePRS(dst, prs, publicContext, secretContext)
+	defer clear(eprs)
 	sPad := pqkdf.Expand(pqkdf.Extract(eprs, pqkdf.Concat(dst, []byte("OQUAKE"), rho, t)), pqkdf.Concat(dst, []byte("s_pad")), Nr)
+	defer clear(sPad)
 	r := xor(s, sPad)
+	defer clear(r)
 	tPad := pqkdf.Expand(pqkdf.Extract(eprs, pqkdf.Concat(dst, []byte("OQUAKE"), rho, r)), pqkdf.Concat(dst, []byte("T_pad")), mlbuaskem.SplitSize)
+	defer clear(tPad)
 	ut := xor(t, tPad)
+	defer clear(ut)
 	pk, err := mlbuaskem.Combine(ut, rho)
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	defer clear(pk)
 	k, ct, err := encaps(pk)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	prk := pqkdf.Extract(eprs, pqkdf.Concat(dst, []byte("OQUAKE"), s, t, rho, pk, ct, k))
+	defer clear(prk)
 	h := pqkdf.Expand(prk, pqkdf.Concat(dst, []byte("confirm")), Nkc)
+	defer clear(h)
 	key = pqkdf.Expand(prk, pqkdf.Concat(dst, []byte("key")), Nkey)
 	th = pqkdf.TH(dst, "OQUAKE", publicContext, s, t, rho, ct, h)
 	return pqkdf.Concat(ct, h), key, th, nil
@@ -172,8 +187,11 @@ func Finish(st *State, respMsg []byte) (key, th []byte, ok bool, err error) {
 		key, err = randomKey()
 		return key, th, false, err
 	}
+	defer clear(k)
 	prk := pqkdf.Extract(st.eprs, pqkdf.Concat(st.dst, []byte("OQUAKE"), st.s, st.t, st.rho, st.pk, ct, k))
+	defer clear(prk)
 	hExpected := pqkdf.Expand(prk, pqkdf.Concat(st.dst, []byte("confirm")), Nkc)
+	defer clear(hExpected)
 	if subtle.ConstantTimeCompare(h, hExpected) != 1 {
 		key, err = randomKey()
 		return key, th, false, err

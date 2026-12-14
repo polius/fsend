@@ -174,8 +174,8 @@ try {
     Remove-Item $bundle
     $env:PATH = (Join-Path $work 'cosign-ok') + $sep + $savedPath
     $out = Invoke-Installer @('-Version', $ver, '-Prefix', (Join-Path $work 'bin-unsigned'), '-NoModifyPath')
-    Check "unsigned release flagged" (($LASTEXITCODE -eq 0) -and
-        ($null -ne ($out | Where-Object { $_ -like '*publishes no signature*' })))
+    Check "unsigned release refused when cosign present" (($LASTEXITCODE -ne 0) -and
+        -not (Test-Path (Join-Path $work 'bin-unsigned/fsend.exe')))
     $env:PATH = $savedPath
 
     # 8. the documented one-liner, `irm <url> | iex`, runs in the caller's

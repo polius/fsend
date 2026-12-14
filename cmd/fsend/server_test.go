@@ -194,12 +194,12 @@ func TestServerLoadConfigDefaults(t *testing.T) {
 	if cfg.udpAddr != ":443" {
 		t.Errorf("udpAddr: got %q, want :443", cfg.udpAddr)
 	}
-	// The three caps default to 0 = unlimited when unset.
-	if cfg.maxSessionsPerIP != 0 {
-		t.Errorf("maxSessionsPerIP: got %d, want 0 (unlimited)", cfg.maxSessionsPerIP)
+	// Session caps default to sane finite values; relay byte caps stay opt-in.
+	if cfg.maxSessionsPerIP != 5 {
+		t.Errorf("maxSessionsPerIP: got %d, want 5", cfg.maxSessionsPerIP)
 	}
-	if cfg.maxNewSessionsPerMin != 0 {
-		t.Errorf("maxNewSessionsPerMin: got %d, want 0 (unlimited)", cfg.maxNewSessionsPerMin)
+	if cfg.maxNewSessionsPerMin != 30 {
+		t.Errorf("maxNewSessionsPerMin: got %d, want 30", cfg.maxNewSessionsPerMin)
 	}
 	if cfg.maxBytesPerSession != 0 {
 		t.Errorf("maxBytesPerSession: got %d, want 0 (unlimited)", cfg.maxBytesPerSession)
@@ -323,7 +323,7 @@ func TestLogServerOverrides_AllDefaults(t *testing.T) {
 func TestLogServerOverrides_Changed(t *testing.T) {
 	cfg := defaultServerConfig()
 	cfg.serverPassword = "hunter2-do-not-leak"
-	cfg.maxSessionsPerIP = 10 // a finite cap differs from the unlimited default
+	cfg.maxSessionsPerIP = 11 // differs from the default of 5
 	cfg.enableRelay = false
 
 	var buf bytes.Buffer
@@ -339,7 +339,7 @@ func TestLogServerOverrides_Changed(t *testing.T) {
 		"FSEND_SERVER_PASSWORD",
 		"value=(set)",
 		envMaxSessionsPerIP,
-		"value=10",
+		"value=11",
 		envRelayEnabled,
 		"value=false",
 	} {

@@ -692,13 +692,29 @@ func establishInternetDataPath(ctx context.Context, f *flags, client *signaling.
 // server advertised, else (old servers that don't) an allocation's address.
 // On error ICE runs host-only, as when no relay exists.
 func stunAddrForICE(ctx context.Context, client *signaling.Client, advertised, sessionID, roleToken string) string {
+	host := client.ServerHost()
 	if advertised != "" {
-		return advertised
+		return validatedSTUNAddr(advertised, host)
 	}
 	if alloc, err := client.AllocateRelay(ctx, sessionID, roleToken); err == nil {
-		return alloc.RelayAddr
+		return validatedSTUNAddr(alloc.RelayAddr, host)
 	}
 	return ""
+}
+
+// validatedSTUNAddr applies the same server-address policy as dialRelayUDP to
+// the STUN/relay address the signaling server chose. That address is not a
+// peer candidate, so a hostile server must not be able to aim ICE's STUN
+// gathering at loopback, private, link-local, multicast, or metadata hosts.
+// An unsafe address is dropped (host-only ICE) rather than dialed.
+func validatedSTUNAddr(addr, serverHost string) string {
+	if addr == "" {
+		return ""
+	}
+	if err := validateRelayAddr(addr, serverHost); err != nil {
+		return ""
+	}
+	return addr
 }
 
 // allocAndDialRelay performs the relay allocation + dial steps. Shared

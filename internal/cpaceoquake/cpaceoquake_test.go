@@ -248,10 +248,12 @@ func TestWrongPasswordAndTamper(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InitiatorFinish: %v", err)
 	}
-	if _, _, ok, err := ResponderFinish(server, msg3); err != nil {
+	if key, _, ok, err := ResponderFinish(server, msg3); err != nil {
 		t.Fatalf("ResponderFinish(wrong): %v", err)
 	} else if ok {
 		t.Fatal("ResponderFinish accepted the wrong password")
+	} else if key != nil {
+		t.Fatal("ResponderFinish returned a key on failure")
 	}
 
 	client2, msg1b, err := Init(dst, prs, publicContext, nil, crand.Reader)
@@ -270,10 +272,12 @@ func TestWrongPasswordAndTamper(t *testing.T) {
 	}
 	bad := append([]byte(nil), msg3b...)
 	bad[len(bad)-1] ^= 1
-	if _, _, ok, err := ResponderFinish(server2, bad); err != nil {
+	if key, _, ok, err := ResponderFinish(server2, bad); err != nil {
 		t.Fatalf("ResponderFinish(tampered): %v", err)
 	} else if ok {
 		t.Fatal("ResponderFinish accepted a tampered confirmation")
+	} else if key != nil {
+		t.Fatal("ResponderFinish returned a key on tampered confirmation")
 	}
 }
 

@@ -413,7 +413,16 @@ func receiveOver(ctx context.Context, f *flags, rs *recvSession, ui *receiverUI,
 	if sink {
 		opts.Attempts = 1
 	}
-	isTransient := func(err error) bool { return !errors.Is(err, errRouteGone) && retry.IsTransient(err) }
+	isTransient := func(err error) bool {
+		// A PAKE that reached the confirmation exchange may have given
+		// the peer one test of the code. Never hand the same peer another
+		// one through the retry loop: an unconfirmed tag is terminal, as
+		// is any failed peer authentication.
+		if errors.Is(err, quicconn.ErrUnconfirmed) || errors.Is(err, fserrors.ErrPeerAuthFailed) {
+			return false
+		}
+		return !errors.Is(err, errRouteGone) && retry.IsTransient(err)
+	}
 	err := retry.WithBackoff(ctx, opts, isTransient, func(attempt int) error {
 		if attempt > 1 {
 			ui.resetAttemptCounts()
@@ -423,7 +432,7 @@ func receiveOver(ctx context.Context, f *flags, rs *recvSession, ui *receiverUI,
 		if res == nil {
 			var err error
 			if res, err = link.dial(ctx, rs.key.secret); err != nil {
-				if canRediscover && rs.resumed && retry.IsTransient(err) {
+				if canRediscover && rs.resumed && isTransient(err) {
 					return fmt.Errorf("%w: %w: dialing sender: %v", fserrors.ErrTransientFailure, errRouteGone, err)
 				}
 				return fmt.Errorf("dialing sender: %w", err)

@@ -366,10 +366,10 @@ grep -q "signature verification failed" "$WORK/out12b" || fail "scenario12: no s
 rm -f "$BUNDLE"
 SMOKE_PATH="$WORK/cosign-ok:/usr/bin:/bin"
 run_installer "$H12" -p "$H12/unsigned" -v "$VER" >"$WORK/out12c" 2>&1 \
-    || { cat "$WORK/out12c" >&2; fail "scenario12: unsigned release refused"; }
-grep -q "publishes no signature" "$WORK/out12c" || fail "scenario12: unsigned release not flagged"
+    && { cat "$WORK/out12c" >&2; fail "scenario12: unsigned release installed despite cosign"; }
+grep -q "has no signature bundle" "$WORK/out12c" || fail "scenario12: unsigned release not refused"
 SMOKE_PATH=/usr/bin:/bin
-pass "cosign: good signature reported, bad refused, unsigned flagged"
+pass "cosign: good signature reported, bad refused, unsigned refused when cosign present"
 
 # 10. a corrupted archive is rejected by the checksum. Runs after every
 # scenario that installs: it poisons the shared fixture archive.

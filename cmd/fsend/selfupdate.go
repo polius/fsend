@@ -28,10 +28,11 @@ var (
 
 // runUpdate replaces the running binary with the latest release by
 // running that release's own installer (runInstaller, per-OS) pinned to
-// the version and to the directory the binary lives in. fsend verifies
-// the installer against the release checksums (and their signature when
-// cosign is installed) before running it; the installer then verifies
-// the archive, so the update path can never drift from a fresh install.
+// the version and to the directory the binary lives in. fsend requires
+// cosign, verifies the release signature over checksums.txt, and checks
+// the installer against those checksums before running it; the installer
+// then verifies the archive, so the update path can never drift from a
+// fresh install.
 //
 // check reports instead of installing: it shares the lookup and the
 // wording, and stops before anything is written.
@@ -101,12 +102,10 @@ func runUpdate(check bool) error {
 	if err != nil {
 		return fmt.Errorf("%w: verifying the installer: %v", fserrors.ErrUpdateFailed, err)
 	}
-	if signed {
-		uxlog.Status(uxlog.Check(), "Release signature verified")
-	} else {
-		uxlog.Status(uxlog.Check(), "Installer checksum verified")
-		uxlog.Note("Install cosign to also check the release signature")
+	if !signed {
+		return fmt.Errorf("%w: the installer was not signature-verified", fserrors.ErrUpdateFailed)
 	}
+	uxlog.Status(uxlog.Check(), "Release signature verified")
 	if err := execInstaller(binPath, script, latest); err != nil {
 		return fmt.Errorf("%w: %s", fserrors.ErrUpdateFailed, installerFailureDetail(err))
 	}

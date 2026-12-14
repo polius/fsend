@@ -45,27 +45,23 @@ func sumLine(body, name string) string {
 	return hex.EncodeToString(h[:]) + "  " + name + "\n"
 }
 
-func TestFetchInstaller_ChecksumOnly(t *testing.T) {
+func TestFetchInstaller_RequiresCosign(t *testing.T) {
 	stubCosign(t, "", errors.New("not found"))
 	serveRelease(t, map[string]string{
 		"checksums.txt": sumLine("archive", "fsend_1.2.3_linux_amd64.tar.gz") + sumLine(testScript, "install.sh"),
 		"install.sh":    testScript,
 	})
-	dir := t.TempDir()
-	path, signed, err := FetchInstaller(context.Background(), "1.2.3", "install.sh", dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if signed {
-		t.Error("signed = true without cosign")
-	}
-	if got, _ := os.ReadFile(path); string(got) != testScript || filepath.Dir(path) != dir {
-		t.Errorf("wrote %q to %s", got, path)
+	_, _, err := FetchInstaller(context.Background(), "1.2.3", "install.sh", t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "cosign is required") {
+		t.Fatalf("err = %v, want missing-cosign refusal", err)
 	}
 }
 
 func TestFetchInstaller_Rejects(t *testing.T) {
-	stubCosign(t, "", errors.New("not found"))
+	orig := verifyReleaseSignature
+	verifyReleaseSignature = func(context.Context, string, string, []byte, string) error { return nil }
+	t.Cleanup(func() { verifyReleaseSignature = orig })
+	stubCosign(t, "/bin/true", nil)
 	for _, tc := range []struct {
 		name   string
 		assets map[string]string

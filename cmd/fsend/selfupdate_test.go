@@ -72,34 +72,37 @@ func stubUpdate(t *testing.T, current, latest string, signed bool) (dir string, 
 // here), not lines behind a "›" of their own; the verification is an
 // outcome and takes the tick; the installer's steps follow in column 2.
 func TestRunUpdate_Narration(t *testing.T) {
-	for _, c := range []struct {
-		name   string
-		signed bool
-		verify string
-	}{
-		{"checksum only", false, "[OK] Installer checksum verified\n  Install cosign to also check the release signature\n"},
-		{"signed", true, "[OK] Release signature verified\n"},
-	} {
-		dir, ran := stubUpdate(t, "1.0.0", "1.1.0", c.signed)
-		var err error
-		got := captureStderr(t, func() { err = runUpdate(false) })
-		if err != nil {
-			t.Fatalf("%s: runUpdate: %v", c.name, err)
-		}
-		want := "[i] Checking the latest release...\n" +
-			"[i] Updating fsend 1.0.0 → 1.1.0 in " + dir + "\n" +
-			"  what's new: https://github.com/polius/fsend/releases/tag/v1.1.0\n" +
-			c.verify +
-			"  installing fsend v1.1.0\n"
-		if got != want {
-			t.Errorf("%s: --update printed\n%s\nwant\n%s", c.name, got, want)
-		}
-		if strings.ContainsAny(got, "›>") {
-			t.Errorf("%s: a step marker is back:\n%s", c.name, got)
-		}
-		if len(*ran) != 3 || filepath.Dir((*ran)[0]) != dir || (*ran)[1] != installerAsset || (*ran)[2] != "1.1.0" {
-			t.Errorf("%s: installer run with %q", c.name, *ran)
-		}
+	dir, ran := stubUpdate(t, "1.0.0", "1.1.0", true)
+	var err error
+	got := captureStderr(t, func() { err = runUpdate(false) })
+	if err != nil {
+		t.Fatalf("runUpdate: %v", err)
+	}
+	want := "[i] Checking the latest release...\n" +
+		"[i] Updating fsend 1.0.0 → 1.1.0 in " + dir + "\n" +
+		"  what's new: https://github.com/polius/fsend/releases/tag/v1.1.0\n" +
+		"[OK] Release signature verified\n" +
+		"  installing fsend v1.1.0\n"
+	if got != want {
+		t.Errorf("--update printed\n%s\nwant\n%s", got, want)
+	}
+	if strings.ContainsAny(got, "›>") {
+		t.Errorf("a step marker is back:\n%s", got)
+	}
+	if len(*ran) != 3 || filepath.Dir((*ran)[0]) != dir || (*ran)[1] != installerAsset || (*ran)[2] != "1.1.0" {
+		t.Errorf("installer run with %q", *ran)
+	}
+}
+
+// An installer that did not pass the signature gate must never run.
+func TestRunUpdate_UnsignedRefused(t *testing.T) {
+	_, ran := stubUpdate(t, "1.0.0", "1.1.0", false)
+	err := runUpdate(false)
+	if !errors.Is(err, fserrors.ErrUpdateFailed) {
+		t.Fatalf("got %v, want ErrUpdateFailed", err)
+	}
+	if *ran != nil {
+		t.Errorf("unsigned installer ran: %q", *ran)
 	}
 }
 

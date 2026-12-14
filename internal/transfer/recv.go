@@ -1647,9 +1647,17 @@ func recvStream(ctx context.Context, s *Streams, hello *wire.SenderHello, opts R
 }
 
 // streamPayload reads chunks for a single file/stream and writes their bytes
-// to w, verifying the tree root on the EOF segment. Used for sink and stream
-// receives, where no partial/resume applies.
+// to w, verifying the tree root on the EOF segment. Used for an unknown-length
+// stream and by streamPayloadSized for a listed single file.
 func streamPayload(ctx context.Context, s *Streams, w io.Writer, progress func(uint64)) error {
+	return streamPayloadSized(ctx, s, w, 0, progress)
+}
+
+// streamPayloadSized is streamPayload with a declared size to enforce when
+// expected > 0: it rejects both extra bytes and a short EOF. A listed file
+// sent to --out - must match the size the user consented to, just as a file
+// received onto disk does.
+func streamPayloadSized(ctx context.Context, s *Streams, w io.Writer, expected uint64, progress func(uint64)) error {
 	verifier := newFileHasher(s)
 	defer verifier.discard()
 	var written uint64
@@ -1703,6 +1711,11 @@ func streamPayload(ctx context.Context, s *Streams, w io.Writer, progress func(u
 				return fmt.Errorf("%w: the sender could not read the file", fserrors.ErrReadFailed)
 			}
 			if len(data) > 0 {
+				if expected > 0 && (written > expected || uint64(len(data)) > expected-written) {
+					_ = s.Data.Close()
+					declineTransfer(s, wire.ErrCodeProtocolError, "received bytes exceed declared size")
+					return fmt.Errorf("%w: received bytes exceed declared size %d", fserrors.ErrProtocolError, expected)
+				}
 				if _, err := w.Write(data); err != nil {
 					_ = s.Data.Close()
 					code := wire.ErrCodeWriteFailed
@@ -1719,6 +1732,10 @@ func streamPayload(ctx context.Context, s *Streams, w io.Writer, progress func(u
 				}
 			}
 			if seg.EOF {
+				if expected > 0 && written != expected {
+					declineTransfer(s, wire.ErrCodeProtocolError, "EOF before declared size reached")
+					return fmt.Errorf("%w: got %d of %d declared bytes", fserrors.ErrProtocolError, written, expected)
+				}
 				if verifier.Sum() != seg.RootHash {
 					declineTransfer(s, wire.ErrCodeFileHashMismatch, "root hash mismatch")
 					return fserrors.ErrHashMismatch

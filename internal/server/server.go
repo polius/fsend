@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base32"
 	"encoding/json"
@@ -34,8 +35,8 @@ type Config struct {
 	AbandonedTTL         time.Duration // default 5m
 	PairedTTL            time.Duration // default 600s
 	LongPollTimeout      time.Duration // default 25s
-	MaxSessionsPerIP     int           // 0 = unlimited (the default; the caps are opt-in)
-	MaxNewSessionsPerMin int           // 0 = unlimited (the default; the caps are opt-in)
+	MaxSessionsPerIP     int           // 0 = unlimited; the CLI defaults to 5
+	MaxNewSessionsPerMin int           // 0 = unlimited; the CLI defaults to 30
 	Logger               *slog.Logger
 
 	// ServerPassword, when non-empty, gates every endpoint except
@@ -86,9 +87,9 @@ func (c *Config) Default() {
 		c.LongPollTimeout = 25 * time.Second
 	}
 	// MaxSessionsPerIP / MaxNewSessionsPerMin are not defaulted here: 0
-	// means unlimited, which is also what the env layer passes for an
-	// unset var — the caps are opt-in (see docs/self-hosting.md). Mapping
-	// 0→a positive default here would make "unlimited" unreachable.
+	// means unlimited, and mapping 0→a positive default here would make
+	// "unlimited" unreachable for direct callers. The CLI/config layer
+	// supplies the operator defaults (5 open, 30 new/min per IP).
 	if c.Logger == nil {
 		c.Logger = slog.Default()
 	}
@@ -381,15 +382,18 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 // endpoints (/health, /healthz, /readyz) and / pass through so Docker
 // HEALTHCHECK and monitoring don't need to share the secret.
 func (s *Server) withServerAuth(inner http.Handler) http.Handler {
-	want := []byte(s.cfg.ServerPassword)
+	// Compare fixed-length digests: ConstantTimeCompare short-circuits on
+	// unequal lengths, which would otherwise reveal the password length.
+	want := sha256.Sum256([]byte(s.cfg.ServerPassword))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/health", "/healthz", "/readyz", "/":
 			inner.ServeHTTP(w, r)
 			return
 		}
-		got := r.Header.Get(AuthHeader)
-		if got == "" || subtle.ConstantTimeCompare(want, []byte(got)) != 1 {
+		gotHeader := r.Header.Get(AuthHeader)
+		got := sha256.Sum256([]byte(gotHeader))
+		if gotHeader == "" || subtle.ConstantTimeCompare(want[:], got[:]) != 1 {
 			s.met.rejAuth.Add(1)
 			w.Header().Set("WWW-Authenticate", `X-Fsend-Auth realm="fsend"`)
 			writeJSONError(w, http.StatusUnauthorized, "server password required")

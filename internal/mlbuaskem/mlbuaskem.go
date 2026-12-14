@@ -70,6 +70,9 @@ func NewKey(seed, coins []byte) (*KeyPair, error) {
 // Destroy clears the seed and drops the expanded key reference. The
 // expanded key cannot be zeroized through the standard library.
 func (kp *KeyPair) Destroy() {
+	if kp == nil {
+		return
+	}
 	clear(kp.SK)
 	kp.SK = nil
 	kp.dk = nil
@@ -110,10 +113,12 @@ func GenerateKey(r io.Reader) (*KeyPair, error) {
 	if _, err := io.ReadFull(r, seed); err != nil {
 		return nil, err
 	}
+	defer clear(seed)
 	coins := make([]byte, CoinsSize)
 	if _, err := io.ReadFull(r, coins); err != nil {
 		return nil, err
 	}
+	defer clear(coins)
 	return NewKey(seed, coins)
 }
 

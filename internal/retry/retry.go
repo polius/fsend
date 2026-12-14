@@ -276,6 +276,7 @@ var terminalSentinels = []error{
 	fserrors.ErrReadFailed,         // peer's (or our) source unreadable; retrying won't fix it
 	fserrors.ErrDiskFull,
 	fserrors.ErrPeerCancelled,       // peer hit Ctrl-C; it isn't coming back
+	fserrors.ErrPeerAuthFailed,      // wrong code / failed PAKE: retrying spends another guess
 	fserrors.ErrIncompatibleVersion, // version mismatch; only an update fixes it
 	context.Canceled,                // user hit Ctrl-C
 }

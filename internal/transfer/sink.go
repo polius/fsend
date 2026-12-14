@@ -77,7 +77,7 @@ func recvFilesToSink(ctx context.Context, s *Streams, hello *wire.SenderHello, e
 		// waiting on streamPayload would hang until the idle timeout.
 		verified := uint32(0)
 		if entries[0].Size > 0 {
-			if err := streamPayload(ctx, s, opts.Sink, func(n uint64) {
+			if err := streamPayloadSized(ctx, s, opts.Sink, entries[0].Size, func(n uint64) {
 				if opts.ProgressFn != nil {
 					opts.ProgressFn(0, n)
 				}
@@ -122,7 +122,7 @@ func streamTar(ctx context.Context, s *Streams, entries []wire.ListingEntry, nam
 	next := 0 // first entry whose header isn't written yet
 	header := func(i int) error {
 		e := entries[i]
-		h := &tar.Header{Name: names[i], Mode: int64(e.Mode & 0o7777), ModTime: time.Unix(e.ModTimeSec, 0),
+		h := &tar.Header{Name: names[i], Mode: int64(e.Mode & 0o777), ModTime: time.Unix(e.ModTimeSec, 0),
 			Typeflag: tar.TypeReg, Size: conv.Int64(e.Size), Format: tar.FormatPAX}
 		if e.Type == wire.EntryDir {
 			h.Typeflag, h.Name, h.Size = tar.TypeDir, names[i]+"/", 0

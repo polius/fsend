@@ -1,7 +1,7 @@
 # Pinned by digest; Dependabot (docker ecosystem) keeps tag and digest current.
 # Builds on the runner's native platform and cross-compiles, so multi-arch
 # images don't run the Go toolchain under QEMU.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS builder
 ARG TARGETOS
 ARG TARGETARCH
 # Injected by docker.yml so released images don't report "fsend dev".

@@ -69,13 +69,23 @@ type State struct {
 // Destroy clears the secret fields it owns. The CPace private scalar is
 // held by crypto/ecdh and cannot be wiped through this API.
 func (s *State) Destroy() {
+	if s == nil {
+		return
+	}
 	if s.oq != nil {
 		s.oq.Destroy()
 		s.oq = nil
 	}
+	if s.cp != nil {
+		s.cp.Destroy()
+		s.cp = nil
+	}
 	clear(s.prs)
+	clear(s.publicContext)
+	clear(s.dst)
+	clear(s.ya)
 	clear(s.key1)
-	s.cp = nil
+	s.prs, s.publicContext, s.dst, s.ya, s.key1 = nil, nil, nil, nil, nil
 }
 
 // Init starts CPace on the client (receiver) side and returns msg1.
@@ -127,11 +137,13 @@ func Respond(dst, prs, publicContext, secretContext, msg1 []byte, rnd io.Reader)
 	if err != nil {
 		return nil, nil, err
 	}
+	defer cp.Destroy()
 	yb := cp.Share()
 	key1, err := cp.Finish(ya, nil)
 	if err != nil {
 		return nil, nil, err
 	}
+	defer clear(key1)
 	th1 := pqkdf.TH(dst, "CPace", publicContext, ya, yb)
 	oq, oqInit, err := oquake.Init(dst, prs, th1, key1, rnd)
 	if err != nil {
@@ -168,18 +180,22 @@ func initiatorFinish(st *State, msg2 []byte, respond oquakeRespondFunc) (key, ms
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	defer clear(key1)
 	th1 := pqkdf.TH(st.dst, "CPace", st.publicContext, st.ya, yb)
 	msg3, key2, th, err := respond(st.dst, st.prs, th1, key1, oqInit)
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	defer clear(key2)
 	prk := pqkdf.Extract(key2, pqkdf.Concat(st.dst, []byte("CPaceOQUAKE"), th, key1))
+	defer clear(prk)
 	key = pqkdf.Expand(prk, pqkdf.Concat(st.dst, []byte("key")), Nkey)
 	return key, msg3, th, nil
 }
 
 // ResponderFinish finishes OQUAKE and derives the server key. ok is false
-// when the confirmation tag did not match; the key is then unrelated.
+// when the confirmation tag did not match; key is nil in that case so a
+// caller cannot accidentally use an unconfirmed key.
 func ResponderFinish(st *State, msg3 []byte) (key, th []byte, ok bool, err error) {
 	if st == nil || st.oq == nil || len(msg3) != Msg3Size {
 		return nil, nil, false, ErrSize
@@ -188,9 +204,14 @@ func ResponderFinish(st *State, msg3 []byte) (key, th []byte, ok bool, err error
 	if err != nil {
 		return nil, nil, false, err
 	}
+	defer clear(key2)
+	if !ok {
+		return nil, th, false, nil
+	}
 	prk := pqkdf.Extract(key2, pqkdf.Concat(st.dst, []byte("CPaceOQUAKE"), th, st.key1))
+	defer clear(prk)
 	key = pqkdf.Expand(prk, pqkdf.Concat(st.dst, []byte("key")), Nkey)
-	return key, th, ok, nil
+	return key, th, true, nil
 }
 
 type oquakeRespondFunc func(dst, prs, publicContext, secretContext, initMsg []byte) (respMsg, key, th []byte, err error)
