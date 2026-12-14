@@ -77,6 +77,32 @@ func Available(ctx context.Context, current string) (latest string, ok bool) {
 	return latest, true
 }
 
+// Cached reports the newest cached release version when it is newer than
+// current, without touching the network. Use Refresh to update the cache.
+func Cached(current string) (latest string, ok bool) {
+	if current == "" || current == "dev" {
+		return "", false
+	}
+	if v := os.Getenv("FSEND_NO_UPDATE_CHECK"); v != "" && v != "0" && v != "false" {
+		return "", false
+	}
+	c, ok := readCache(cachePath())
+	if !ok || c.Latest == "" || !Newer(c.Latest, current) {
+		return "", false
+	}
+	return c.Latest, true
+}
+
+// Refresh updates the daily release cache without blocking the caller for
+// more than noticeTimeout. It is safe to run in the background: cache
+// writes are atomic and every failure is silent.
+func Refresh(ctx context.Context) {
+	if v := os.Getenv("FSEND_NO_UPDATE_CHECK"); v != "" && v != "0" && v != "false" {
+		return
+	}
+	_ = latestVersion(ctx)
+}
+
 // ReleaseURL is the GitHub release page for a version (leading "v"
 // optional), where the user can read what changed before updating.
 func ReleaseURL(v string) string {

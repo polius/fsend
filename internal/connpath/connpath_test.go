@@ -73,7 +73,7 @@ func TestFromRelay(t *testing.T) {
 	}
 	// Headline collapses to the compact Tag() form; the address still
 	// appears so operators can see which relay.
-	wantHead := "relay via fsend.alzina.dev:443"
+	wantHead := "relay over internet via fsend.alzina.dev:443"
 	if got.Headline() != wantHead {
 		t.Errorf("Headline() = %q, want %q", got.Headline(), wantHead)
 	}
@@ -86,11 +86,11 @@ func TestTag_CompactForms(t *testing.T) {
 	if got := (Info{Kind: KindLocal}).Tag(); got != "local network" {
 		t.Errorf("Local Tag() = %q, want %q", got, "local network")
 	}
-	if got := (Info{Kind: KindDirectNAT}).Tag(); got != "direct" {
-		t.Errorf("DirectNAT Tag() = %q, want %q", got, "direct")
+	if got := (Info{Kind: KindDirectNAT}).Tag(); got != "direct over internet" {
+		t.Errorf("DirectNAT Tag() = %q, want %q", got, "direct over internet")
 	}
-	if got := (Info{Kind: KindRelay}).Tag(); got != "relay" {
-		t.Errorf("Relay (no addr) Tag() = %q, want %q", got, "relay")
+	if got := (Info{Kind: KindRelay}).Tag(); got != "relay over internet" {
+		t.Errorf("Relay (no addr) Tag() = %q, want %q", got, "relay over internet")
 	}
 }
 
@@ -100,9 +100,9 @@ func TestChip_MidLineForms(t *testing.T) {
 		want string
 	}{
 		{Info{Kind: KindLocal}, "local network"},
-		{Info{Kind: KindDirectNAT}, "direct"},
-		{FromRelay("relay.example.com:443"), "relay via relay.example.com:443"},
-		{Info{Kind: KindRelay}, "relay"},
+		{Info{Kind: KindDirectNAT}, "direct over internet"},
+		{FromRelay("relay.example.com:443"), "relay over internet via relay.example.com:443"},
+		{Info{Kind: KindRelay}, "relay over internet"},
 	}
 	for _, c := range cases {
 		if got := c.info.Chip(); got != c.want {

@@ -65,17 +65,33 @@ func main() {
 	// into a silent exit 141.
 	signal.Ignore(syscall.SIGPIPE)
 
+	// Settle the background theme before any prompt, help render, or
+	// spinner. SIGINT/SIGTERM are ignored only for this bounded probe so a
+	// Ctrl-C during the terminal's termios switch cannot kill the process
+	// before the switch is restored. Resetting restores the default
+	// disposition; signalContext installs its own handler later.
+	signal.Ignore(os.Interrupt, syscall.SIGTERM)
+	uxlog.DetectTheme()
+	signal.Reset(os.Interrupt, syscall.SIGTERM)
+
 	// A paused terminal (Ctrl-S) must not stall the transfer: every
 	// stderr write holds one lock, so a blocked write would hold up the
 	// protocol goroutines that print. Restored on every exit below and on
 	// a force-quit (signalContext).
 	uxlog.StopFlowControl()
 
-	root := rootCmd()
-	args, err := resolveSubcommandCollision(root.Flags(), os.Args, stdinIsTTY, stdinReader)
-	if err == nil {
-		os.Args = args
-		err = root.Execute()
+	var err error
+	if jsonEnabled() && (argsHaveFlag("--help") || argsHaveFlag("-h") || argsHaveFlag("--version") || argsHaveFlag("-v")) {
+		err = fmt.Errorf("%w: --json cannot be combined with --help or --version", fserrors.ErrUsage)
+	} else {
+		root := rootCmd()
+		args, resolveErr := resolveSubcommandCollision(root.Flags(), os.Args, stdinIsTTY, stdinReader)
+		if resolveErr == nil {
+			os.Args = args
+			err = root.Execute()
+		} else {
+			err = resolveErr
+		}
 	}
 	code := 0
 	if err != nil {
@@ -181,7 +197,11 @@ func renderError(err error, debug bool) int {
 	}
 	if known && (errors.Is(err, fserrors.ErrUsage) ||
 		errors.Is(err, fserrors.ErrSourceNotFound) ||
+		errors.Is(err, fserrors.ErrCodeNotFound) ||
+		errors.Is(err, fserrors.ErrReadFailed) ||
+		errors.Is(err, fserrors.ErrWriteFailed) ||
 		errors.Is(err, fserrors.ErrUnsendableSymlink) ||
+		errors.Is(err, fserrors.ErrConnectFailed) ||
 		errors.Is(err, fserrors.ErrRelayCapHit) ||
 		errors.Is(err, fserrors.ErrRelayIdleTimeout) ||
 		errors.Is(err, fserrors.ErrUDPBlocked) ||
@@ -189,10 +209,15 @@ func renderError(err error, debug bool) int {
 		errors.Is(err, fserrors.ErrUpdateFailed) ||
 		errors.Is(err, fserrors.ErrUninstallFailed) ||
 		errors.Is(err, fserrors.ErrHomebrewManaged) ||
-		errors.Is(err, fserrors.ErrManifestWriteFailed)) {
+		errors.Is(err, fserrors.ErrManifestWriteFailed) ||
+		errors.Is(err, fserrors.ErrTooManyEntries) ||
+		errors.Is(err, fserrors.ErrConfigWriteFailed)) {
 		if extra := extractDetail(err.Error()); extra != "" {
 			detail = extra
 		}
+	}
+	if detail != "" {
+		detail = sanitizeForDisplay(strings.ReplaceAll(detail, "\n", " "), 512)
 	}
 
 	// Pick the leading glyph based on severity: warnings (Exit==0, e.g.
@@ -288,6 +313,12 @@ func renderError(err error, debug bool) int {
 		if entry.Action != "" {
 			add(uxlog.Row(entry.Action))
 		}
+	case detail != "" && errors.Is(err, fserrors.ErrCodeNotFound) && strings.Contains(detail, "--local"):
+		// Under --local the generic "check the code / update" advice hides
+		// the real constraint; say what --local can and cannot find.
+		add(entry.Message)
+		add(uxlog.Row(withCommandAccent(detail)))
+		add(uxlog.Row("Only local-network discovery is enabled with --local; check both devices are on the same network and run: fsend doctor"))
 	case detail != "" && errors.Is(err, fserrors.ErrUnsendableSymlink):
 		// Inline the offending link into the message (period stripped, as
 		// for E025) — "Cannot follow this symlink: broken link foo →

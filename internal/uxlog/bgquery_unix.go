@@ -27,6 +27,12 @@ const bgQuerySilence = 3
 // terminal that stays silent — is themeUnknown, which renders in the
 // terminal's own ANSI colours.
 func queryBackground() theme {
+	// The query reads and writes the controlling terminal. Only query when
+	// stdin is that same interactive terminal; otherwise typed input has no
+	// business being touched.
+	if !IsTTY(os.Stdin) {
+		return themeUnknown
+	}
 	f, err := os.OpenFile("/dev/tty", os.O_RDWR|unix.O_NOCTTY, 0)
 	if err != nil {
 		return themeUnknown
@@ -36,6 +42,10 @@ func queryBackground() theme {
 	// Only the foreground job may change terminal modes; a background job
 	// that tried would be stopped by SIGTTOU.
 	if pgrp, err := unix.IoctlGetInt(fd, unix.TIOCGPGRP); err != nil || pgrp != unix.Getpgrp() {
+		return themeUnknown
+	}
+	// Never touch the terminal when the user already has input queued.
+	if n, err := unix.IoctlGetInt(fd, ioctlBytesAvailable); err == nil && n > 0 {
 		return themeUnknown
 	}
 	old, err := unix.IoctlGetTermios(fd, ioctlGetTermios)
@@ -54,7 +64,7 @@ func queryBackground() theme {
 		return themeUnknown
 	}
 	var reply []byte
-	buf := make([]byte, 256)
+	buf := make([]byte, 64)
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) && len(reply) < 4096 {
 		n, err := unix.Read(fd, buf)
@@ -64,8 +74,19 @@ func queryBackground() theme {
 		if n <= 0 {
 			break // silence: the terminal has said all it will
 		}
-		reply = append(reply, buf[:n]...)
-		if daReplied(reply) {
+		chunk := buf[:n]
+		if len(reply) == 0 && chunk[0] != 0x1b {
+			// User input, not a terminal reply: keep every byte for the
+			// next prompt and stop asking.
+			stashPendingInput(append([]byte(nil), chunk...))
+			return themeUnknown
+		}
+		reply = append(reply, chunk...)
+		if end, ok := daReplyEnd(reply); ok {
+			if end < len(reply) {
+				stashPendingInput(append([]byte(nil), reply[end:]...))
+				reply = reply[:end]
+			}
 			break
 		}
 	}
@@ -75,9 +96,14 @@ func queryBackground() theme {
 	return themeUnknown
 }
 
-// daReplied reports whether reply holds a complete DA1 answer
-// ("ESC [ ? … c").
-func daReplied(reply []byte) bool {
+// daReplyEnd returns the byte offset just past a complete DA1 answer.
+func daReplyEnd(reply []byte) (int, bool) {
 	i := bytes.Index(reply, []byte("\x1b[?"))
-	return i >= 0 && bytes.IndexByte(reply[i:], 'c') > 0
+	if i < 0 {
+		return 0, false
+	}
+	if j := bytes.IndexByte(reply[i:], 'c'); j > 0 {
+		return i + j + 1, true
+	}
+	return 0, false
 }

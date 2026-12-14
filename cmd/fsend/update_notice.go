@@ -27,7 +27,9 @@ var stderrIsTTY = func() bool { return term.IsTerminal(int(os.Stderr.Fd())) }
 // The seams below keep offerUpdate testable without a network, a
 // terminal, or a package manager.
 var (
-	updateAvailable = update.Available
+	updateAvailable = func(_ context.Context, current string) (string, bool) {
+		return update.Cached(current)
+	}
 	readUpdateLine  = readLineCtx
 	detectInstaller = installedBy
 )
@@ -45,6 +47,9 @@ func promptUpdate(ctx context.Context, f *flags, action string) error {
 	if !updatePromptEnabled(f) {
 		return nil
 	}
+	// Refresh the daily cache in the background, never before showing the
+	// share code or prompt: offerUpdate only reads what is already cached.
+	go update.Refresh(context.Background())
 	return offerUpdate(ctx, action)
 }
 
@@ -127,7 +132,7 @@ func applyUpdateChoice(latest string) error {
 		uxlog.Line("Install the new one from: " + uxlog.Link(update.ReleaseURL(latest)))
 		return errUpdateDone
 	}
-	if err := runUpdate(false); err != nil {
+	if err := runUpdateQuiet(false, false); err != nil {
 		return err
 	}
 	uxlog.Status(uxlog.Check(), "Updated fsend — run fsend again to transfer.")

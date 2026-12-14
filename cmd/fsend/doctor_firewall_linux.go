@@ -103,7 +103,7 @@ func firewallCheck(ip net.IP, _ bool) (doctorCheck, bool) {
 	case os.Geteuid() == 0:
 		return netfilterUnreadable("nftables/iptables rules could not be read", "", probe), true
 	}
-	return netfilterUnreadable("nftables/iptables rules need root to read", "`sudo fsend doctor` reads them. ", probe), true
+	return netfilterUnreadable("nftables/iptables rules need root to read", "sudo fsend doctor reads them. ", probe), true
 }
 
 var (

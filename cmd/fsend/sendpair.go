@@ -671,12 +671,12 @@ func establishInternetDataPath(ctx context.Context, f *flags, client *signaling.
 		RemoteUfrag: waitResp.PeerIceCredentials.Ufrag,
 		RemotePwd:   waitResp.PeerIceCredentials.Pwd,
 		STUNAddr:    stunAddr,
-	}, true /* controlling */, f != nil && f.debug)
+	}, true /* controlling */, f != nil && f.debug && !f.quiet)
 	if iceErr == nil {
 		prep.discard()
 		return iceConn, icePath, nil
 	}
-	if f != nil && f.debug {
+	if f != nil && f.debug && !f.quiet {
 		uxlog.Debug(fmt.Sprintf("ICE failed: %v", iceErr))
 	}
 	if f != nil && f.mode == modeDirect {
@@ -792,8 +792,8 @@ func runSendParallel(ctx context.Context, f *flags, plan *sendPlan, code string,
 			(errors.Is(err, fserrors.ErrWrongPassword) || errors.Is(err, fserrors.ErrPasswordRequired)) {
 			pwMisses++
 			if !f.quiet {
-				uxlog.Status(uxlog.Warn(), passwordMissNotice(err)+" — still waiting\n"+
-					uxlog.Detail("They can rerun with the right password: ")+uxlog.Code("fsend "+code))
+				uxlog.Status(uxlog.Warn(), passwordMissNotice(err)+" — still waiting")
+				uxlog.LineCommand("They can rerun with the right password:", "fsend "+code)
 			}
 			waitSpin = startWaitSpinner(f, "Waiting for receiver")
 			continue
@@ -817,7 +817,9 @@ func runSendParallel(ctx context.Context, f *flags, plan *sendPlan, code string,
 			// as exhausted retries; the receiver may still recover on its
 			// own (network change) or be rerun on the same device. The code
 			// box has long scrolled away, so the line repeats the code.
-			uxlog.Status(uxlog.Info(), dropNotice(isReceiverClose(err), code))
+			headline, label := dropNotice(isReceiverClose(err))
+			uxlog.Status(uxlog.Info(), headline)
+			uxlog.LineCommand(label, "fsend "+code)
 		}
 		waitSpin = startWaitSpinner(f, "Waiting for receiver")
 	}
@@ -948,7 +950,7 @@ func runSendOnce(ctx context.Context, f *flags, plan *sendPlan, sess *sendSessio
 	// would be misleading. No E-coded line here: if the LAN path also
 	// fails, the final renderError prints the catalog entry.
 	noticeServerDown := func(err error) {
-		if f.debug {
+		if f.debug && !f.quiet {
 			uxlog.Debug(fmt.Sprintf("server pairing failed: %v", err))
 		}
 		if serverDownErr != nil || f.quiet || lanDisabled {
@@ -1250,7 +1252,7 @@ func runSenderTransferLoop(ctx context.Context, f *flags, plan *sendPlan, pathIn
 		spin.Stop()
 		onSkip(fi, kept)
 	}
-	unreadable, onUnreadable, onChanged := sourceIssueHooks(f, plan)
+	unreadable, unreadableCount, onUnreadable, onChanged := sourceIssueHooks(f, plan)
 	refused, onRefused, onRefusedMore := refusalHooks(plan)
 	current := firstRes
 	notice := retryNoticeFor(f)
@@ -1377,7 +1379,8 @@ func runSenderTransferLoop(ctx context.Context, f *flags, plan *sendPlan, pathIn
 		ev.BytesTotal = ptr64(conv.Int64(plan.totalBytes))
 	}
 	if plan.mode == wire.ModeFiles {
-		ev.FilesSent = ptrInt(plan.totalFiles - s.skippedFiles - len(refusedRows) - refusedMore)
+		sent := plan.totalFiles - s.skippedFiles - len(refusedRows) - refusedMore - unreadableCount()
+		ev.FilesSent = ptrInt(max(0, sent))
 		ev.FilesSkipped = ptrInt(s.skippedFiles - s.keptFiles)
 		ev.FilesKept = ptrInt(s.keptFiles)
 	}

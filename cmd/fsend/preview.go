@@ -66,20 +66,62 @@ func renderPreview(w io.Writer, items []previewItem) {
 		}
 	}
 	// On a terminal the row also fits its width: the name column gives way
-	// (never below a readable minimum) and a longer name is clipped.
+	// and long notes are clipped so the row never runs past the pane.
+	cols := 0
 	if w == os.Stderr {
-		if cols := uxlog.Columns(); cols > 0 {
-			nameWidth = min(nameWidth, max(12, cols-1-len(uxlog.ItemRow(""))-len(uxlog.Gap)-sizeWidth-noteWidth))
+		cols = uxlog.Columns()
+	}
+	avail := 0
+	if cols > 0 {
+		avail = cols - 1 - len(uxlog.ItemRow(""))
+		gapW := len(uxlog.Gap)
+		if avail >= 1+gapW+sizeWidth {
+			budget := avail - gapW - sizeWidth
+			if noteWidth > 0 {
+				if budget-gapW-noteWidth < min(nameWidth, 12) {
+					// Long notes share the row with the name rather than
+					// pushing it off the pane.
+					content := max(2, budget-gapW)
+					nameWidth = min(nameWidth, max(1, content*2/3))
+				} else {
+					nameWidth = min(nameWidth, budget-gapW-noteWidth)
+				}
+			} else {
+				nameWidth = min(nameWidth, budget)
+			}
 		}
 	}
 	for _, it := range items[:shown] {
 		name := rowName(it)
-		if uxlog.Width(name) > nameWidth && w == os.Stderr {
+		size := sizeCell(it)
+		plain := func() string {
+			row := name + uxlog.Gap + size
+			if it.note != "" {
+				row += uxlog.Gap + it.note
+			}
+			return row
+		}
+		if cols > 0 && (avail < 1+len(uxlog.Gap)+sizeWidth || nameWidth < 1) {
+			// Extremely cramped pane: keep the information as one clipped row.
+			out.Item(uxlog.Clip(plain(), max(1, avail)))
+			continue
+		}
+		if cols > 0 && uxlog.Width(name) > nameWidth {
 			name = uxlog.Clip(name, nameWidth)
 		}
-		line := uxlog.Path(uxlog.PadRight(name, nameWidth)) + uxlog.Gap + uxlog.Muted(fmt.Sprintf("%*s", sizeWidth, sizeCell(it)))
+		line := uxlog.Path(uxlog.PadRight(name, nameWidth)) + uxlog.Gap + uxlog.Muted(fmt.Sprintf("%*s", sizeWidth, size))
 		if it.note != "" {
-			line += uxlog.Gap + noteText(it.note)
+			note := it.note
+			if cols > 0 {
+				budget := avail - nameWidth - len(uxlog.Gap) - sizeWidth - len(uxlog.Gap)
+				if budget < 1 {
+					continue
+				}
+				if uxlog.Width(note) > budget {
+					note = uxlog.Clip(note, budget)
+				}
+			}
+			line += uxlog.Gap + noteText(note)
 		}
 		out.Item(line)
 	}
@@ -88,7 +130,11 @@ func renderPreview(w io.Writer, items []previewItem) {
 		for _, it := range items[shown:] {
 			rest += it.size
 		}
-		out.Item(uxlog.Muted(fmt.Sprintf("… and %d more (%s)", more, uxlog.HumanBytes(conv.Int64(rest)))))
+		moreLine := fmt.Sprintf("… and %d more (%s)", more, uxlog.HumanBytes(conv.Int64(rest)))
+		if cols > 0 {
+			moreLine = uxlog.Clip(moreLine, max(1, avail))
+		}
+		out.Item(uxlog.Muted(moreLine))
 	}
 }
 

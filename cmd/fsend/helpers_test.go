@@ -1304,7 +1304,7 @@ func TestPrintPath_DebugOnly(t *testing.T) {
 		t.Errorf("non-debug should print nothing, got %q", got)
 	}
 	got := captureStderr(t, func() { printPath(&flags{debug: true}, relay) })
-	if !strings.Contains(got, "relay via relay.example.com:443") {
+	if !strings.Contains(got, "relay over internet via relay.example.com:443") {
 		t.Errorf("debug headline missing:\n%s", got)
 	}
 	got = captureStderr(t, func() { printPath(&flags{debug: true}, connpath.FromICE("srflx", "host")) })
@@ -1320,8 +1320,8 @@ func TestPromptAccept_PathChipShown(t *testing.T) {
 		want string
 	}{
 		{connpath.FromLAN(), "local network"},
-		{connpath.FromICE("srflx", "host"), "direct"},
-		{connpath.FromRelay("relay.example.com:443"), "relay via relay.example.com:443"},
+		{connpath.FromICE("srflx", "host"), "direct over internet"},
+		{connpath.FromRelay("relay.example.com:443"), "relay over internet via relay.example.com:443"},
 	}
 	for _, c := range cases {
 		got := captureStderr(t, func() {

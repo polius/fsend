@@ -115,8 +115,9 @@ no password.
 ## Day to day
 
 - **Update:** `docker compose pull && docker compose up -d`. To pin a
-  version, set `FSEND_VERSION=1.17.0` before running it. Waiting codes
-  survive the restart.
+  version, set `FSEND_VERSION=1.17.0` before running it. Codes live in
+  memory: a restart drops them and waiting senders re-create them
+  automatically. `FSEND_STATE_FILE` is no longer used and is ignored.
 - **Logs:** `docker compose logs -f fsend`. By default the server logs no
   IP addresses or codes. `FSEND_LOG_LEVEL=debug` adds IP addresses.
 - **Backups:** nothing to back up. Keep the `caddy_data` volume, so

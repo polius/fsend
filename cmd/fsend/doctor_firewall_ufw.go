@@ -154,12 +154,12 @@ func ufwCheck(policy, rules string, readable bool, lan lanNet, probe udpProbe) d
 		}
 		return unreadCheck("ufw", "ufw is on and "+byDefault+"; its rules can't be read without root",
 			"its rules, and whether TCP gets through, can't be read without root", probe).with(
-			"`sudo ufw status` lists them. fsend listens on UDP and TCP " + lanPorts + "; to open them:").run(ufwFix)
+			"sudo ufw status lists them. fsend listens on UDP and TCP " + lanPorts + "; to open them:").run(ufwFix)
 	}
 	udp, tcp, denied := ufwPorts(rules, policy, lan)
 	if denied {
 		// An allow added now would come after the rule that denies.
-		return portsCheck("ufw", udp, tcp, probe, detailLine{text: "a ufw rule denies them: `sudo ufw status numbered` lists the rules, `sudo ufw delete <number>` removes one"})
+		return portsCheck("ufw", udp, tcp, probe, detailLine{text: "a ufw rule denies them: sudo ufw status numbered lists the rules, sudo ufw delete <number> removes one"})
 	}
 	return portsCheck("ufw", udp, tcp, probe, detailLine{text: "to open them:"}, detailLine{text: ufwFix, cmd: true})
 }

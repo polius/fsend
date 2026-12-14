@@ -2,10 +2,14 @@ package uxlog
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/vbauerster/mpb/v8"
+	"github.com/vbauerster/mpb/v8/decor"
 )
 
 // silenceStderr redirects os.Stderr to /dev/null for the duration of the
@@ -428,4 +432,43 @@ func TestRateChip_WaitsBeforeItStalls(t *testing.T) {
 func TestProgress_DropNilSafe(t *testing.T) {
 	var p *Progress
 	p.Drop()
+}
+
+// The track's requested width follows the live layout on every frame: zero
+// hides it, and a wider pane grows it for the next refresh.
+func TestLiveBarFillerFollowsLayout(t *testing.T) {
+	widths := []int{0, 10, 40}
+	call := 0
+	var got int
+	base := mpb.BarFillerFunc(func(w io.Writer, st decor.Statistics) error {
+		got = st.RequestedWidth
+		_, err := io.WriteString(w, "bar")
+		return err
+	})
+	f := liveBarFiller(func() barLayout {
+		w := widths[min(call, len(widths)-1)]
+		call++
+		return barLayout{bar: w}
+	}, base)
+	var buf bytes.Buffer
+	if err := f.Fill(&buf, decor.Statistics{RequestedWidth: 99}); err != nil {
+		t.Fatal(err)
+	}
+	if buf.Len() != 0 || got != 0 {
+		t.Errorf("bar 0: wrote %q, requested %d; want nothing drawn", buf.String(), got)
+	}
+	buf.Reset()
+	if err := f.Fill(&buf, decor.Statistics{RequestedWidth: 99}); err != nil {
+		t.Fatal(err)
+	}
+	if buf.String() != "bar" || got != 10 {
+		t.Errorf("bar 10: wrote %q, requested %d", buf.String(), got)
+	}
+	buf.Reset()
+	if err := f.Fill(&buf, decor.Statistics{RequestedWidth: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if buf.String() != "bar" || got != 40 {
+		t.Errorf("bar 40: wrote %q, requested %d", buf.String(), got)
+	}
 }

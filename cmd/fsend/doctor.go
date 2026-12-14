@@ -12,10 +12,8 @@ import (
 	"os"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 
 	codepkg "github.com/polius/fsend/internal/code"
 	"github.com/polius/fsend/internal/config"
@@ -56,7 +54,7 @@ func doctorCmd() *cobra.Command {
 		},
 	}
 	c.Flags().StringVar(&server, "server", "", "check this server instead of the saved one (or FSEND_SERVER)")
-	dht := boldHelpHeaders(doctorHelpTemplate)
+	dht := boldHelpHeaders(uxlog.PlainText(doctorHelpTemplate))
 	c.SetHelpTemplate(dht)
 	c.SetUsageTemplate(dht)
 	return c
@@ -66,17 +64,6 @@ func doctorCmd() *cobra.Command {
 // falls outside the share-code alphabet ('o' is never generated), so the
 // derived mDNS name can't collide with a real transfer's.
 const doctorCode = "doctor-check"
-
-// doctorTitle is the heading line. Bold is unconditional in uxlog, so the
-// gate lives here: stderr is where doctor writes, and ColorFor(stderr) is
-// the matching probe.
-func doctorTitle() string {
-	const title = "fsend doctor"
-	if uxlog.ColorFor(os.Stderr) {
-		return uxlog.Bold(title)
-	}
-	return title
-}
 
 // doctorCheck is one report row: a pass (✓), a problem (!, which fails the
 // run), or a note. A note is for what doctor could not find out — a
@@ -146,16 +133,21 @@ func printDoctorRow(w io.Writer, c doctorCheck) {
 	}
 	col := width + 1 + doctorLabelWidth + 1
 	pad := strings.Repeat(" ", col)
-	avail := doctorTextWidth(col)
-	msg := doctorWrap(c.msg, avail)
+	wrap := func(text string) []string {
+		if cols := uxlog.Columns(); cols > 0 {
+			return uxlog.Wrap(text, col, cols)
+		}
+		return []string{uxlog.PlainText(text)}
+	}
+	msg := wrap(c.msg)
 	_, _ = fmt.Fprintf(w, "%s %-*s %s\n", glyph, doctorLabelWidth, c.label, msg[0])
 	for _, line := range msg[1:] {
 		_, _ = fmt.Fprintln(w, pad+line)
 	}
 	for _, d := range c.detail {
-		lines := []string{d.text}
+		lines := []string{uxlog.PlainText(d.text)}
 		if !d.cmd {
-			lines = doctorWrap(d.text, avail)
+			lines = wrap(d.text)
 		}
 		for _, line := range lines {
 			_, _ = fmt.Fprintln(w, pad+uxlog.Muted(line))
@@ -163,37 +155,18 @@ func printDoctorRow(w io.Writer, c doctorCheck) {
 	}
 }
 
-// doctorTextWidth is how many columns a row's text may take when it
-// starts in column col: up to the terminal's last column but one, and
-// never under 20. Off a terminal there is no limit.
-func doctorTextWidth(col int) int {
-	width, _, err := term.GetSize(int(os.Stderr.Fd())) //nolint:gosec // G115: a file descriptor
-	if err != nil || width <= 0 {
-		return 1 << 16
-	}
-	return max(20, width-1-col)
-}
-
-// doctorWrap breaks text at spaces into lines of at most width columns;
-// a longer word stays whole on a line of its own. It always returns at
-// least one line.
-func doctorWrap(text string, width int) []string {
-	var lines []string
-	line, used := "", 0
-	for _, word := range strings.Fields(text) {
-		n := utf8.RuneCountInString(word)
-		switch {
-		case line == "":
-			line, used = word, n
-		case used+1+n > width:
-			lines = append(lines, line)
-			line, used = word, n
-		default:
-			line += " " + word
-			used += 1 + n
+// doctorHeading prints the report title, wrapped to the terminal and
+// transliterated in plain mode.
+func doctorHeading(w io.Writer) {
+	const title = "fsend doctor — checking what a transfer depends on"
+	lines := uxlog.Wrap(title, 0, uxlog.Columns())
+	for _, line := range lines {
+		if uxlog.ColorFor(w) {
+			line = uxlog.Bold(line)
 		}
+		_, _ = fmt.Fprintln(w, line)
 	}
-	return append(lines, line)
+	_, _ = fmt.Fprintln(w)
 }
 
 // runDoctor prints the report and returns how many checks failed.
@@ -213,7 +186,7 @@ func runDoctor(serverFlag string) (failed int) {
 		say(doctorCheck{ok: ok, label: label, msg: fmt.Sprintf(format, args...)})
 	}
 
-	fmt.Fprintf(os.Stderr, "%s — checking what a transfer depends on\n\n", doctorTitle())
+	doctorHeading(os.Stderr)
 	// The success verdict closes the report on every path — including the
 	// early returns below. A failure is reported by the caller (E043).
 	defer func() {

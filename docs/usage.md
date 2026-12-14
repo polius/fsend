@@ -61,8 +61,10 @@ lasts an hour; in its last ten minutes the waiting line counts down
   2.4 MB · 8 ms · local network
 ```
 
-The last line names the route: `local network`, `direct` or
-`relay via <server>`.
+The last line names the route: `local network`, `direct over internet` or
+`relay over internet via <server>`. The route also appears on the
+sender's connected line, in the incoming-transfer line, and on plain
+progress lines.
 
 ## Sending
 
@@ -83,7 +85,7 @@ fsend [file|dir]... [flags]
 | `-p, --password[=<pw>]` | Requires a password. Bare `-p`/`--password` suggests a 256-bit default; press Enter to use it. The receiver uses the same value. Also `FSEND_PASSWORD`. |
 | `--exclude <glob,…>` | Skips matching entries in a folder: `--exclude 'node_modules,*.log'`. |
 | `--as <name>` | Name for a piped stream: `pg_dump db \| fsend --as db.sql`. |
-| `--preview` | Lists what would be sent (CSV: `path,size`) and exits. |
+| `--preview` | Lists what would be sent (CSV: `path,size`) and exits. Cells starting with spreadsheet formula characters get a leading apostrophe, like `--manifest`. |
 
 **Files that can't be sent:**
 
@@ -119,7 +121,7 @@ To keep the code out of the process list, use
 | `--overwrite` | Replaces existing files that differ. |
 | `--rename` | Keeps both, saving the new one as `name (1).ext`. |
 | `--checksum` | Compares file contents instead of size and date. Slower, but catches every change. |
-| `--manifest <file>` | Writes a CSV of what happened to each file, with its SHA-256. |
+| `--manifest <file>` | Writes a CSV of what happened to each file, with its SHA-256. Cells that begin with `=`, `+`, `-`, `@`, tab or CR are prefixed with `'` so spreadsheets do not run them as formulas. Choose a path that is not one of the received files; the manifest is written after the transfer. |
 | `-p, --password=<pw>` | The sender's password. Also `FSEND_PASSWORD`. |
 
 fsend checks for free space before writing (`E008` if there isn't
@@ -191,7 +193,10 @@ untouched for 7 days are deleted.
 ## Scripting
 
 With `--quiet`, the sender prints only the code on stdout. Everything
-else goes to stderr. The receiver needs `--yes` with it.
+else goes to stderr. The receiver needs `--yes` with it; `--uninstall`
+also needs `--yes` when `--quiet` is used. `--connect` and `--update`
+suppress their status narration under `--quiet` (`--connect` still prints
+the current server on stdout).
 
 ```sh
 fsend file.txt --quiet > code.txt
@@ -231,13 +236,16 @@ stderr, and exit codes don't change.
 | `files_sent`, `files_skipped`, `files_kept` | Sender counts. |
 | `files_saved`, `files_up_to_date`, `files_kept` | Receiver counts. |
 | `files_verified` | Files checked against the sender's BLAKE3 roots, on either side. |
-| `duration_ms`, `route` | Time from the first byte; `local`, `direct` or `relay`. |
+| `duration_ms`, `route` | Time from the first byte; human routes are `local network`, `direct over internet`, `relay over internet`; JSON uses stable `local`, `direct`, `relay`. |
 | `dir` | Receiver: the folder files were saved in. |
 | `text` | Receiver: the text of a `--text` send. |
 
 An early failure carries only `ok`, `error` and `exit`. New fields may
-be added; `v` changes only on a breaking change. `--json` can't be
-combined with `--preview` or `--out -`.
+be added; `v` changes only on a breaking change. `--json` applies to
+send/receive runs: it can't be combined with `--preview`, `--out -`,
+`--connect`, `--update`, `--uninstall`, `--help`, `--version`, or the
+`doctor`, `server` and `completion` subcommands. Running `--json` with no
+transfer or command is a usage error.
 
 ## Chaining through a middle machine
 
@@ -286,8 +294,8 @@ To run your own server, see [Self-hosting](self-hosting.md).
 | `--device-name <name>` | The name the other side sees. Default: the hostname. |
 | `--server <host>` | Uses this server for one run. Also `FSEND_SERVER`. |
 | `--local` | Local network only. No pairing server, relay, or update check. |
-| `-q`, `--quiet` | Errors only. The sender still prints the code. |
-| `--debug` | Detailed logs on stderr. Also `FSEND_DEBUG=1`. |
+| `-q`, `--quiet` | Errors only. The sender still prints the code. For `--uninstall`, requires `--yes`. |
+| `--debug` | Detailed logs on stderr. Also `FSEND_DEBUG=1`; accepted by `fsend doctor` too. |
 | `--update` | Updates fsend (requires `cosign`). `--update --check` only reports. |
 | `--uninstall` | Removes fsend and its config folder. `--yes` skips the question. |
 | `-h`, `--help` / `-v`, `--version` | Help and version. |
@@ -316,9 +324,13 @@ Flags win over variables.
 | `FSEND_DEBUG=1` | Same as `--debug`. |
 | `NO_COLOR`, `FORCE_COLOR`, `TERM=dumb` | The usual color switches. |
 
-Once a day, fsend checks for a new release in the background. If there
-is one, it prints a short notice with the right update command for your
-install. It never checks when output isn't a terminal or with `--quiet`.
+In an interactive send or receive (not `--quiet`, `--json`, `--yes`,
+`--local`, or a non-terminal), fsend refreshes its cached release info in
+the background once a day without delaying the code or prompts. If the
+cache shows a newer release, the next interactive send or receive offers
+to update before starting (`Update before sending? [y/N]`); declining
+continues and prints the update command for your install. Set
+`FSEND_NO_UPDATE_CHECK=1` to disable both the check and the offer.
 
 ## `fsend doctor`
 
@@ -366,6 +378,9 @@ count as a failure.
 | `listener` | fsend's local listener answers. See [below](#the-listener-check). |
 | `firewall` | Your firewall lets other devices reach it. See [below](#the-firewall-check). |
 | `mDNS` | Local discovery works on this machine and on the network. |
+
+Add `--debug` (or `FSEND_DEBUG=1`) to append the raw network error to
+failed rows.
 
 ### The listener check
 
@@ -450,7 +465,7 @@ declining a transfer. A prompt that gets no input at all (cron, CI,
 | `21` | `E021` Wrong transfer password. |
 | `22` | `E022` Couldn't verify the other side. |
 | `23` | `E023` The server's size limit was reached. |
-| `24` | `E024` Invalid usage. Also a receive with no input to answer the accept prompt and no `--yes`; the sender keeps waiting. |
+| `24` | `E024` Invalid usage. Also a receive or uninstall with no input to answer its prompt (the sender keeps waiting on a receive). |
 | `25` | `E025` File or folder not found. |
 | `27` | `E027` Couldn't open the local-network port. |
 | `28` | `E028` The server needs a password. |
@@ -474,6 +489,7 @@ declining a transfer. A prompt that gets no input at all (cron, CI,
 | `51` | `E051` More than 4,000,000 files and folders. |
 | `60` | `E060` This fsend is too old for the server. |
 | `61` | `E061` `fsend server` stopped: its relay socket failed. |
+| `62` | `E062` Could not save the config file. |
 | `99` | `E099` Unexpected error. Run with `--debug` and open an issue. |
 | `130` | `E026` Cancelled (Ctrl-C). |
 | `141` | The output pipe closed early (e.g. `\| head`). |

@@ -54,6 +54,8 @@ var (
 	ErrProtocolError = errors.New("protocol error")
 	// E016 — warning only, no exit
 	ErrConfigCorrupted = errors.New("config corrupted")
+	// E062 — writing the config file failed (permissions, disk, etc.).
+	ErrConfigWriteFailed = errors.New("config write failed")
 	// E017
 	ErrRateLimited = errors.New("rate limited")
 	// E018
@@ -253,8 +255,8 @@ var catalog = map[error]Entry{
 		Code: "E002", Exit: 2,
 		Message: "No sender is waiting on that code.",
 		Action: "Double-check the code with the sender and make sure their fsend is\n" +
-			"  still running. fsend 1.17 and older can't reach 1.18 and later:\n" +
-			"  if one side is older, run fsend --update there.",
+			"  still running. Both sides must run compatible fsend versions; if one\n" +
+			"  side is older, run fsend --update there.",
 	},
 	ErrCodeAlreadyClaimed: {
 		Code: "E003", Exit: 3,
@@ -329,7 +331,7 @@ var catalog = map[error]Entry{
 			"    - The other side's fsend stopped or lost network.\n" +
 			"    - A firewall on either end blocks outbound traffic.\n" +
 			"    - The server is unreachable from your network.\n" +
-			"  Try a different server (`fsend --connect <host:port>`)\n" +
+			"  Try a different server (fsend --connect <host:port>)\n" +
 			"  or re-run with --debug for details.",
 	},
 	ErrProtocolError: {
@@ -341,6 +343,11 @@ var catalog = map[error]Entry{
 		Code: "E016", Exit: 0, // warning, not fatal
 		Message: "Your config file could not be used. Falling back to defaults.",
 		Action:  "To reset:  fsend --connect default",
+	},
+	ErrConfigWriteFailed: {
+		Code: "E062", Exit: 62,
+		Message: "Could not save your config.",
+		Action:  "Check that the config folder is writable, then try again.",
 	},
 	ErrRateLimited: {
 		Code: "E017", Exit: 17,
@@ -414,7 +421,7 @@ var catalog = map[error]Entry{
 	ErrUsage: {
 		Code: "E024", Exit: 24,
 		Message: "Invalid usage.",
-		Action:  "Run `fsend --help` for the full command surface.",
+		Action:  "Run fsend --help for the full command surface.",
 	},
 	ErrSourceNotFound: {
 		Code: "E025", Exit: 25,
@@ -549,7 +556,7 @@ var catalog = map[error]Entry{
 		Code: "E042", Exit: 42,
 		Message: "This network seems to block the UDP traffic fsend uses.",
 		Action: "Try another network (a phone hotspot works), or ask the network admin\n" +
-			"  to allow outbound UDP port 443. `fsend doctor` checks both paths.",
+			"  to allow outbound UDP port 443. fsend doctor checks both paths.",
 	},
 	ErrDoctorFailed: {
 		Code: "E043", Exit: 43,

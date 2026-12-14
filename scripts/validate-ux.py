@@ -186,12 +186,13 @@ def plain_screen(text):
 
 
 def unbreakable(line):
-    """A command to copy or a path, in a list row, is never broken: a copy
-    of half of it would not work. Such a row may run past the edge."""
-    if not line.startswith('    '):
+    """A copyable command line is never broken: half a command would not
+    work. Only command rows (from column 6, or doctor's command detail
+    lines) get this exception — list rows never do."""
+    if not line.startswith('      '):
         return False
     body = line.strip()
-    return body.startswith(('curl ', 'iex ', 'fsend ')) or any(len(t) > 20 and '/' in t for t in body.split())
+    return body.startswith(('curl ', 'iex ', 'fsend ', 'sudo ', 'netsh ', 'firewall-cmd '))
 
 
 # Every PtyRun of the scenario that is running, for the width check.
@@ -755,6 +756,8 @@ def s1_single_file():
     glob_ok(s, 'no grey 244', '38;5;244' not in sp and '38;5;244' not in rv)
     # What the user reads: who connected, what went where.
     has_text(s, 'sender names who accepted', sp, ' accepted')
+    has_text(s, 'sender connected line names the route', sp, 'Receiver connected · local network')
+    has_text(s, 'receiver incoming line names the route', rv, '· local network')
     has_text(s, 'sender summary names subject + peer', sp, 'Sent small.txt to ')
     glob_ok(s, 'receiver names the saved file where it is',
             any(re.search(r'Saved [~/]\S*recv_out/small\.txt', pl) for pl, _ in screen_lines(rv)))
@@ -880,6 +883,9 @@ def s4_password():
         snd.stop()
         has_text(s, f'{cols} cols: wrong-password headline', snd.text, 'still waiting')
         has_text(s, f'{cols} cols: the rerun on a faint line', snd.text, 'They can rerun')
+        if cols == 40:
+            has_text(s, '40 cols: rerun command intact on its own row', snd.text,
+                     '      fsend ' + code_m.group(1))
         grid_ok(s, snd.text, f'wrong password at {cols}')
 
 
@@ -1001,6 +1007,16 @@ def s9_help():
     glob_ok(s, 'everyday help fits ~35 lines', n <= 36, f'{n} lines')
     adv = H.run_client(['help', 'advanced'], capture_output=True)
     glob_ok(s, 'help advanced lists the environment', b'FSEND_CODE' in adv.stdout and adv.returncode == 0)
+    plain_env = dict(os.environ, **H.client_env(FSEND_PLAIN='1'))
+    for label, args in (('--help', ['--help']),
+                        ('help advanced', ['help', 'advanced']),
+                        ('help doctor', ['help', 'doctor']),
+                        ('help server', ['help', 'server'])):
+        plain = subprocess.run([H.bin] + args, cwd=d, env=plain_env,
+                               capture_output=True, stdin=subprocess.DEVNULL)
+        glob_ok(s, f'plain {label} is ASCII with no escapes',
+                plain.returncode == 0 and all(b < 128 for b in plain.stdout)
+                and b'\x1b' not in plain.stdout, repr(plain.stdout[:80]))
     ansi_only(s, t)
 
 
@@ -1157,6 +1173,8 @@ def s17_plain():
         glob_ok(s, f'{tag}: no escape sequences', '\x1b[' not in p.text)
         glob_ok(s, f'{tag}: ASCII markers, one line per state',
                 '[*] Waiting for receiver' in p.text and '⠋' not in p.text)
+        bad = sorted({c for c in p.text if ord(c) > 127 and c not in '\r\n'})
+        glob_ok(s, f'{tag}: byte-ASCII output', not bad, repr(bad[:8]))
 
 
 def s18_spinner_width():
@@ -1731,13 +1749,186 @@ def s28_paused_terminal():
     glob_ok(s, 'IXON restored on exit', re.search(r'(?<![-\w])ixon\b', tty.text) is not None, tty.text[-200:])
 
 
+def s30_narrow_lists():
+    """Long names in conflict/skipped lists at 40 and 30 columns stay inside
+    the pane; the consent prompt and preview remain readable."""
+    s = 'S30 narrow lists and prompts'
+    for cols in (40, 30):
+        d = fresh(f's30-{cols}')
+        proj = os.path.join(d, 'proj')
+        os.makedirs(proj)
+        long_name = 'this_is_a_very_long_file_name_that_will_overflow_forty_columns_easily.txt'
+        with open(os.path.join(proj, long_name), 'w') as f:
+            f.write('Theirs')
+        with open(os.path.join(proj, 'other.txt'), 'w') as f:
+            f.write('new')
+        os.makedirs(os.path.join(d, 'recv_out', 'proj'))
+        with open(os.path.join(d, 'recv_out', 'proj', long_name), 'w') as f:
+            f.write('mine diff')
+        snd, rcv = pair(s, d, ['proj'], ['--out', 'recv_out'], [(4.0, b'n\n')], cols=cols)
+        rv = rcv.text if rcv else ''
+        has_text(s, f'{cols} cols: conflict facts shown', rv, '9 B → 6 B')
+        has_text(s, f'{cols} cols: conflict asks once', rv, 'already exists')
+        grid_ok(s, rv, f'conflict {cols}')
+    if os.geteuid() == 0:
+        RESULTS.append((s, 'skipped narrow (root reads every file)', 'n/a', True))
+    else:
+        d = fresh('s30-skip')
+        locked = os.path.join(d, 'locked')
+        os.makedirs(locked)
+        long_name = 'this_is_a_very_long_unreadable_file_name_that_overflows_forty_columns.txt'
+        path = os.path.join(locked, long_name)
+        with open(path, 'w') as f:
+            f.write('secret')
+        os.chmod(path, 0)
+        snd, rcv = pair(s, d, ['locked'], ['--out', 'recv_out', '--yes'], [], cols=40)
+        sp = snd.text if snd else ''
+        has_text(s, '40 cols: skipped path named', sp, 'this_is_a_very_long')
+        has_text(s, '40 cols: skip reason kept', sp, 'permission denied')
+        grid_ok(s, sp, 'skipped narrow')
+        os.chmod(path, 0o600)
+
+
+def s31_doctor():
+    """Doctor wraps its title and rows inside 40 and 30 columns, and its
+    --debug flag appends the raw network error."""
+    s = 'S31 doctor narrow and debug'
+    d = fresh('s31')
+    for cols in (40, 30):
+        p = PtyRun([H.bin, 'doctor', '--debug', '--server', 'http://127.0.0.1:9'],
+                   d, runtime=25, cols=cols)
+        p.start(); p.join()
+        has_text(s, f'{cols} cols: title present', p.text, 'fsend doctor')
+        glob_ok(s, f'{cols} cols: debug detail present',
+                'connection' in p.text and 'refused' in p.text and '/health' in p.text,
+                repr(p.text[-300:]))
+        glob_ok(s, f'{cols} cols: degraded exits 43', p.status == 43, f'exit {p.status}')
+
+
+def s32_cli_contracts():
+    """Quiet is silent on maintenance commands; uninstall EOF is E024 with one
+    message; preview never asks for a password; --json rejects help/version
+    and bare no-arg runs with a JSON done event; a quiet transfer is silent."""
+    s = 'S32 quiet, maintenance, JSON scope'
+    d = fresh('s32')
+    h = os.path.join(H.tmp, 's32home')
+    os.makedirs(h)
+    env = dict(os.environ, **H.client_env(HOME=h, XDG_CONFIG_HOME=os.path.join(h, '.config')))
+    env['FSEND_NO_UPDATE_CHECK'] = '1'
+    p = subprocess.run([H.bin, '--connect', 'http://127.0.0.1:9', '--quiet'], cwd=d,
+                       env=env, capture_output=True, stdin=subprocess.DEVNULL)
+    glob_ok(s, '--connect set is silent under --quiet',
+            p.returncode == 0 and p.stderr == b'' and p.stdout == b'',
+            (p.returncode, p.stderr[:100], p.stdout[:100]))
+    p = subprocess.run([H.bin, '--connect', '--quiet'], cwd=d, env=env,
+                       capture_output=True, stdin=subprocess.DEVNULL)
+    glob_ok(s, '--connect show keeps stdout and drops guidance under --quiet',
+            p.returncode == 0 and b'Current server' in p.stdout and p.stderr == b'',
+            (p.returncode, p.stdout[:100], p.stderr[:100]))
+    # A copied binary is uninstalled so the harness binary survives.
+    bin2 = os.path.join(h, 'bin', 'fsend')
+    os.makedirs(os.path.dirname(bin2))
+    shutil.copy2(H.bin, bin2)
+    p = subprocess.run([bin2, '--uninstall', '--quiet'], cwd=d, env=env,
+                       capture_output=True, stdin=subprocess.DEVNULL)
+    glob_ok(s, '--quiet uninstall without --yes is a usage error',
+            p.returncode == 24 and b'requires --yes' in p.stderr,
+            (p.returncode, p.stderr[:120]))
+    p = subprocess.run([bin2, '--uninstall'], cwd=d, env=env,
+                       capture_output=True, stdin=subprocess.DEVNULL)
+    glob_ok(s, 'uninstall EOF exits 24 with one message',
+            p.returncode == 24 and b'no input to answer the uninstall prompt' in p.stderr.lower()
+            and b'cancelled' not in p.stderr.lower() and os.path.exists(bin2),
+            (p.returncode, p.stderr[-160:]))
+    p = subprocess.run([bin2, '--uninstall', '--yes', '--quiet'], cwd=d, env=env,
+                       capture_output=True, stdin=subprocess.DEVNULL)
+    glob_ok(s, '--quiet --uninstall --yes is silent and removes the binary',
+            p.returncode == 0 and p.stdout == b'' and p.stderr == b'' and not os.path.exists(bin2),
+            (p.returncode, p.stdout[:80], p.stderr[:80], os.path.exists(bin2)))
+    p = subprocess.run([H.bin, '--password', '--preview', 'small.txt'], cwd=d, env=env,
+                       capture_output=True, stdin=subprocess.DEVNULL)
+    glob_ok(s, '--preview ignores bare --password',
+            p.returncode == 0 and p.stdout.startswith(b'path,size') and b'small.txt' in p.stdout
+            and p.stderr == b'', (p.returncode, p.stdout[:80], p.stderr[:120]))
+    p = subprocess.run([H.bin, '--password', '--send', 'missing.txt'], cwd=d, env=env,
+                       capture_output=True, stdin=subprocess.DEVNULL)
+    glob_ok(s, 'missing source is reported before a password prompt',
+            p.returncode == 25 and b'No such file' in p.stderr and b'bare --password' not in p.stderr,
+            (p.returncode, p.stderr[:160]))
+    for args in (['--json', '--version'], ['--json', '--help'], ['--json']):
+        p = subprocess.run([H.bin] + args, cwd=d, env=env, capture_output=True,
+                           stdin=subprocess.DEVNULL)
+        lines = p.stdout.decode('utf-8', 'replace').splitlines()
+        try:
+            ev = json.loads(lines[0]) if lines else {}
+        except ValueError:
+            ev = {}
+        glob_ok(s, f'--json {args[1] if len(args) > 1 else "bare"}: one JSON done event',
+                len(lines) == 1 and ev.get('event') == 'done' and ev.get('error') == 'E024'
+                and ev.get('exit') == 24 and p.returncode == 24,
+                (p.returncode, lines[:1]))
+    snd = subprocess.Popen([H.bin, '--quiet', 'small.txt'], cwd=d, env=env,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+    code = snd.stdout.readline().decode().strip()
+    rcv = subprocess.run([H.bin, code, '--yes', '--quiet', '--out', 'quiet_out'], cwd=d,
+                         env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=20)
+    try:
+        snd.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        snd.kill()
+        snd.wait()
+    rest = snd.stdout.read()
+    glob_ok(s, 'quiet sender prints only the code to stdout',
+            re.fullmatch(r'[a-z]{3}-[a-z]{4}-[a-z]{3}', code) is not None
+            and rest == b'' and snd.stderr.read() == b'',
+            (code, rest[:80]))
+    glob_ok(s, 'quiet receiver is silent and saves the file',
+            rcv.returncode == 0 and rcv.stdout == b'' and rcv.stderr == b''
+            and os.path.exists(os.path.join(d, 'quiet_out', 'small.txt')),
+            (rcv.returncode, rcv.stdout[:80], rcv.stderr[:120]))
+
+
+def s33_sanitized_input():
+    """Terminal control bytes in local filenames never reach the screen, and
+    input typed during the startup theme query survives into the prompt."""
+    s = 'S33 control-safe names and typeahead'
+    d = fresh('s33')
+    bad = 'bad\x1b]0;pwned\x07.txt'
+    with open(os.path.join(d, bad), 'w') as f:
+        f.write('x')
+    p = PtyRun([H.bin, '--local', bad], d, runtime=4, feed=[(1.5, b'\x03')])
+    p.start(); p.join(); p.stop()
+    glob_ok(s, 'filename cannot inject OSC', '\x1b]0;' not in p.text and 'pwned' in p.text,
+            repr(p.text[:200]))
+    glob_ok(s, 'filename cannot inject BEL', '\x07' not in p.text, repr(p.text[:200]))
+    nl = 'line1\nline2.txt'
+    with open(os.path.join(d, nl), 'w') as f:
+        f.write('x')
+    p = PtyRun([H.bin, '--local', nl], d, runtime=4, feed=[(1.5, b'\x03')])
+    p.start(); p.join(); p.stop()
+    has_text(s, 'newline in filename is flattened for display', p.text, 'line1line2.txt')
+    grid_ok(s, p.text, 'sanitized filename')
+    t = os.path.join(H.tmp, 's33-typeahead')
+    os.makedirs(t, exist_ok=True)
+    p = PtyRun([H.bin, 'abc-defg-jkm', '--password', '--out', 'out',
+                '--server', 'http://127.0.0.1:9'], t, runtime=8,
+               feed=[(0.05, b'hunter2\n')])
+    p.start()
+    m = p.wait_for(r'Could not reach the server', timeout=5)
+    p.join(); p.stop()
+    glob_ok(s, 'typeahead survives the theme query and hidden prompt', m is not None,
+            repr(p.text[-300:]))
+    lacks_text(s, 'hidden password is not echoed', p.text, 'hunter2')
+
+
 SCENARIOS = (s1_single_file, s2_folder, s3_conflict, s4_password, s5_decline,
              s6_text, s7_errors, s8_no_color, s9_help, s10_piped, s11_themes,
              s12_narrow, s13_cancel, s14_late_arriver, s15_completion, s16_notify,
              s17_plain, s18_spinner_width, s19_detected_background, s20_visual_system,
              s21_cancel_resume, s22_clipboard, s23_prompts, s24_wide_names,
              s25_skipped_lists, s26_install_hint, s27_update_notice,
-             s28_paused_terminal, s29_server_down)
+             s28_paused_terminal, s29_server_down, s30_narrow_lists,
+             s31_doctor, s32_cli_contracts, s33_sanitized_input)
 
 
 def main():

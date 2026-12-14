@@ -73,7 +73,7 @@ func serverCmd() *cobra.Command {
 	c.Flags().BoolVar(&healthCheckFlag, "health-check", false,
 		"probe /health and exit 0 if healthy (for Docker)")
 
-	sht := boldHelpHeaders(serverHelpTemplate)
+	sht := boldHelpHeaders(uxlog.PlainText(serverHelpTemplate))
 	c.SetHelpTemplate(sht)
 	c.SetUsageTemplate(sht)
 
@@ -234,7 +234,7 @@ func runServer() error {
 		metricsAddr = metricsLn.Addr().String()
 	}
 	probeServerListeners(httpAddr, udpAddr, metricsAddr, logger)
-	logServerReady(version.Version, udpAddr, logger)
+	logServerReady(version.Version, httpAddr, udpAddr, logger)
 
 	var exitErr error
 	select {
@@ -380,10 +380,11 @@ func probeAddr(addr string) string {
 // directly. It makes no reachability claim — the proxy, firewall and cloud
 // rules are outside this process — so the footer points at doctor for an
 // end-to-end check.
-func logServerReady(version, udpAddr string, logger *slog.Logger) {
+func logServerReady(version, httpAddr, udpAddr string, logger *slog.Logger) {
 	logger.Info("fsend server ready",
 		"version", version,
 		"pairing", "TCP 443",
+		"pairing_listen", httpAddr,
 		"relay", "UDP "+portOf(udpAddr))
 	logger.Info("to check the server from another device, run",
 		"command", "fsend doctor --server <host>")
@@ -898,12 +899,12 @@ CONFIGURATION (environment variables — all optional)
                                       none: forwarded headers are ignored.
     FSEND_SERVER_MAX_SESSIONS_PER_IP  How many sessions one IP may have
                                       alive at once (concurrency cap; gates
-                                      relay access too). Default 0 =
-                                      unlimited; set a positive value to cap.
+                                      relay access too). Default 5; 0 =
+                                      unlimited.
     FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE
                                       How many new sessions one IP may create
-                                      per minute (rate cap). Default 0 =
-                                      unlimited; set a positive value to cap.
+                                      per minute (rate cap). Default 30; 0 =
+                                      unlimited.
     FSEND_MIN_CLIENT_VERSION          Refuse fsend releases below this
                                       version (e.g. 1.15.0) with E060.
                                       Clients on an older wire protocol are

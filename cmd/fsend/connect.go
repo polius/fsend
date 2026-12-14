@@ -107,8 +107,8 @@ func runConnect(f *flags) error {
 	}
 
 	if len(args) == 0 {
-		warnIfConfigCorrupted(loadErr, false)
-		printCurrentServer(cfg)
+		warnIfConfigCorrupted(loadErr, f.quiet)
+		printCurrentServer(cfg, f.quiet)
 		return nil
 	}
 
@@ -125,15 +125,19 @@ func runConnect(f *flags) error {
 		// and this command is E016's suggested fix — it must rewrite the
 		// file, or the warning recurs forever.
 		if cfg.IsDefault() && loadErr == nil {
-			uxlog.Status(uxlog.Info(), "Already on the default server: "+config.DefaultServer)
+			if !f.quiet {
+				uxlog.Status(uxlog.Info(), "Already on the default server: "+config.DefaultServer)
+			}
 			return nil
 		}
 		cfg.Server = ""
 		cfg.ServerPassword = ""
 		if err := config.Save(cfg); err != nil {
-			return fmt.Errorf("saving config: %w", err)
+			return fmt.Errorf("%w: %v", fserrors.ErrConfigWriteFailed, err)
 		}
-		uxlog.Status(uxlog.Check(), "Reverted to default server: "+config.DefaultServer)
+		if !f.quiet {
+			uxlog.Status(uxlog.Check(), "Reverted to default server: "+config.DefaultServer)
+		}
 		return nil
 	default:
 		if len(args) > 2 {
@@ -150,14 +154,16 @@ func runConnect(f *flags) error {
 		cfg.Server = server
 		cfg.ServerPassword = password
 		if err := config.Save(cfg); err != nil {
-			return fmt.Errorf("saving config: %w", err)
+			return fmt.Errorf("%w: %v", fserrors.ErrConfigWriteFailed, err)
 		}
-		msg := "Server set to " + server
-		if password != "" {
-			msg += " (password set)"
+		if !f.quiet {
+			msg := "Server set to " + server
+			if password != "" {
+				msg += " (password set)"
+			}
+			uxlog.Status(uxlog.Check(), msg)
+			warnIfUnresolvable(server)
 		}
-		uxlog.Status(uxlog.Check(), msg)
-		warnIfUnresolvable(server)
 		return nil
 	}
 }
@@ -291,13 +297,18 @@ func defaultPortFor(scheme, host string) string {
 // lines go to stdout (the result of a query, greppable — same
 // convention as `git config` / `gh`); the surrounding guidance stays on
 // stderr so `fsend --connect | grep` sees only the data.
-func printCurrentServer(cfg *config.Config) {
+func printCurrentServer(cfg *config.Config, quiet ...bool) {
+	q := len(quiet) > 0 && quiet[0]
 	answer := uxlog.On(os.Stdout)
-	uxlog.Blank()
+	if !q {
+		uxlog.Blank()
+	}
 	if cfg.IsDefault() {
 		answer.Line("Current server: " + config.DefaultServer + " (default)")
-		uxlog.Blank()
-		uxlog.Line("Set a custom server:  fsend --connect <host[:port]>[,<password>]")
+		if !q {
+			uxlog.Blank()
+			uxlog.Line("Set a custom server:  fsend --connect <host[:port]>[,<password>]")
+		}
 	} else {
 		tag := "custom"
 		if cfg.ServerPassword != "" {
@@ -305,17 +316,21 @@ func printCurrentServer(cfg *config.Config) {
 		}
 		answer.Line(fmt.Sprintf("Current server: %s  (%s)", cfg.Server, tag))
 		answer.Line("Default server: " + config.DefaultServer)
+		if !q {
+			uxlog.Blank()
+			uxlog.Line("Revert to the default:  fsend --connect default")
+			uxlog.Line("Set a new server:       fsend --connect <host[:port]>[,<password>]")
+		}
+	}
+	if !q {
+		if p, err := config.Path(); err == nil {
+			uxlog.Line("Config file: " + p)
+		}
+		if v := os.Getenv("FSEND_SERVER"); v != "" {
+			// A neutral notice like any other: its marker belongs in the
+			// gutter, its text in column 2.
+			uxlog.Status(uxlog.Info(), fmt.Sprintf("FSEND_SERVER=%s overrides this for every run in this shell.", v))
+		}
 		uxlog.Blank()
-		uxlog.Line("Revert to the default:  fsend --connect default")
-		uxlog.Line("Set a new server:       fsend --connect <host[:port]>[,<password>]")
 	}
-	if p, err := config.Path(); err == nil {
-		uxlog.Line("Config file: " + p)
-	}
-	if v := os.Getenv("FSEND_SERVER"); v != "" {
-		// A neutral notice like any other: its marker belongs in the
-		// gutter, its text in column 2.
-		uxlog.Status(uxlog.Info(), fmt.Sprintf("FSEND_SERVER=%s overrides this for every run in this shell.", v))
-	}
-	uxlog.Blank()
 }
