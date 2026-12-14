@@ -49,7 +49,7 @@ func promptUpdate(ctx context.Context, f *flags, action string) error {
 	}
 	// Refresh the daily cache in the background, never before showing the
 	// share code or prompt: offerUpdate only reads what is already cached.
-	go update.Refresh(context.Background())
+	go update.Refresh(ctx)
 	return offerUpdate(ctx, action)
 }
 
