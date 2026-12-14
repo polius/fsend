@@ -45,27 +45,9 @@ func sumLine(body, name string) string {
 	return hex.EncodeToString(h[:]) + "  " + name + "\n"
 }
 
-func TestFetchInstaller_RequiresCosign(t *testing.T) {
-	orig := allowUnsignedFallback
-	allowUnsignedFallback = false
-	t.Cleanup(func() { allowUnsignedFallback = orig })
-	stubCosign(t, "", errors.New("not found"))
-	serveRelease(t, map[string]string{
-		"checksums.txt": sumLine("archive", "fsend_1.2.3_linux_amd64.tar.gz") + sumLine(testScript, "install.sh"),
-		"install.sh":    testScript,
-	})
-	_, _, err := FetchInstaller(context.Background(), "1.2.3", "install.sh", t.TempDir())
-	if err == nil || !strings.Contains(err.Error(), "cosign is required") {
-		t.Fatalf("err = %v, want missing-cosign refusal", err)
-	}
-}
-
-// On Windows a missing cosign falls back to checksum verification only,
+// A missing cosign falls back to checksum verification only on every OS,
 // reporting signed=false so the caller can warn.
 func TestFetchInstaller_CosignFallback(t *testing.T) {
-	orig := allowUnsignedFallback
-	allowUnsignedFallback = true
-	t.Cleanup(func() { allowUnsignedFallback = orig })
 	stubCosign(t, "", errors.New("not found"))
 	serveRelease(t, map[string]string{
 		"checksums.txt": sumLine("archive", "fsend_1.2.3_windows_amd64.zip") + sumLine(testScript, "install.ps1"),

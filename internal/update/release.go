@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 )
@@ -37,12 +36,6 @@ const (
 // lookCosign finds cosign on PATH; a var so tests can stub it.
 var lookCosign = func() (string, error) { return exec.LookPath("cosign") }
 
-// allowUnsignedFallback lets the update proceed with checksum-only
-// verification when cosign is not installed. Windows usually has no cosign;
-// every other platform keeps the hard signature requirement. A var so tests
-// can exercise both paths.
-var allowUnsignedFallback = runtime.GOOS == "windows"
-
 // downloadClient refuses redirects that change scheme, so an https asset
 // can never be served over plain http.
 var downloadClient = &http.Client{
@@ -62,20 +55,17 @@ var downloadClient = &http.Client{
 var verifyReleaseSignature = verifySignature
 
 // FetchInstaller downloads the install script name published with release
-// version into dir and verifies it against that release's checksums.txt and
-// its Sigstore signature. cosign is required on Unix: a release without a
-// verified signature is an error, never a silent checksum-only downgrade.
-// On Windows a missing cosign is allowed: checksum verification still runs
-// and signed is false so the caller can warn.
+// version into dir and verifies it against that release's checksums.txt and,
+// when cosign is installed, its Sigstore signature. If cosign is missing,
+// checksum verification still runs and signed is false so the caller can
+// warn; a present cosign is always enforced, so a bad or missing signature
+// aborts instead of downgrading to checksum-only.
 func FetchInstaller(ctx context.Context, version, name, dir string) (path string, signed bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, downloadTimeout)
 	defer cancel()
 	tag := "v" + strings.TrimPrefix(strings.TrimSpace(version), "v")
 
 	cosign, lerr := lookCosign()
-	if lerr != nil && !allowUnsignedFallback {
-		return "", false, fmt.Errorf("cosign is required to verify the release signature: %w", lerr)
-	}
 	sums, err := fetchAsset(ctx, tag, checksumsAsset)
 	if err != nil {
 		return "", false, err

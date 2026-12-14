@@ -94,28 +94,9 @@ func TestRunUpdate_Narration(t *testing.T) {
 	}
 }
 
-// An installer that did not pass the signature gate must never run where
-// cosign is required.
-func TestRunUpdate_UnsignedRefused(t *testing.T) {
-	orig := unsignedUpdateAllowed
-	unsignedUpdateAllowed = false
-	t.Cleanup(func() { unsignedUpdateAllowed = orig })
-	_, ran := stubUpdate(t, "1.0.0", "1.1.0", false)
-	err := runUpdate(false)
-	if !errors.Is(err, fserrors.ErrUpdateFailed) {
-		t.Fatalf("got %v, want ErrUpdateFailed", err)
-	}
-	if *ran != nil {
-		t.Errorf("unsigned installer ran: %q", *ran)
-	}
-}
-
-// On Windows a missing cosign warns but still runs the checksum-verified
+// A missing cosign warns on every OS but still runs the checksum-verified
 // installer.
 func TestRunUpdate_UnsignedWarnsAndProceeds(t *testing.T) {
-	orig := unsignedUpdateAllowed
-	unsignedUpdateAllowed = true
-	t.Cleanup(func() { unsignedUpdateAllowed = orig })
 	dir, ran := stubUpdate(t, "1.0.0", "1.1.0", false)
 	var err error
 	got := captureStderr(t, func() { err = runUpdate(false) })

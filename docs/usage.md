@@ -296,7 +296,7 @@ To run your own server, see [Self-hosting](self-hosting.md).
 | `--local` | Local network only. No pairing server, relay, or update check. |
 | `-q`, `--quiet` | Errors only. The sender still prints the code. For `--uninstall`, requires `--yes`. |
 | `--debug` | Detailed logs on stderr. Also `FSEND_DEBUG=1`; accepted by `fsend doctor` too. |
-| `--update` | Updates fsend (verifies the signature with `cosign`; on Windows, warns and continues with checksum verification if `cosign` is missing). `--update --check` only reports. |
+| `--update` | Updates fsend (verifies the signature with `cosign`; if `cosign` is missing, warns and continues with checksum verification). `--update --check` only reports. |
 | `--uninstall` | Removes fsend and its config folder. `--yes` skips the question. |
 | `-h`, `--help` / `-v`, `--version` | Help and version. |
 
