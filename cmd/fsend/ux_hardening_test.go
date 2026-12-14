@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/polius/fsend/internal/config"
 	"github.com/polius/fsend/internal/fserrors"
@@ -67,6 +68,15 @@ func TestConflictLines_Narrow(t *testing.T) {
 			if n := uxlog.Width(uxlog.ItemRow(r)); n > cols-1 {
 				t.Errorf("%d cols: row is %d columns: %q", cols, n, r)
 			}
+		}
+	}
+}
+
+func TestSummaryDetail_OmitsRoute(t *testing.T) {
+	line := summaryDetail(52, 52, "sent", time.Second)
+	for _, route := range []string{"local network", "direct over internet", "relay over internet"} {
+		if strings.Contains(line, route) {
+			t.Errorf("summary repeated the route %q: %q", route, line)
 		}
 	}
 }

@@ -169,8 +169,9 @@ The link is broken, unreadable or loops. Fix it, or skip it with
 
 ## Performance
 
-The progress line ends with the route (`local network`, `direct over
-internet`, or `relay over internet`).
+The route is named once before the transfer starts (`local network`,
+`direct over internet`, or `relay over internet via <server>`), on the
+sender's connected line and in the receiver's incoming block.
 
 - **`relay over internet`:** the data goes through the server, so its
   bandwidth is the limit. It's used only when no direct path exists.

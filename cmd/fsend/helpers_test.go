@@ -1257,7 +1257,7 @@ func TestSummaryDetail_ResumeShowsMovedAndHonestRate(t *testing.T) {
 	// 200 MB total, 50 MB moved in 1s → size annotated with the moved
 	// clause and the rate computed from moved, not total.
 	total, moved := int64(200_000_000), int64(50_000_000)
-	line := summaryDetail(total, moved, "sent", time.Second, mustLANInfo())
+	line := summaryDetail(total, moved, "sent", time.Second)
 	if !strings.Contains(line, "50 MB of 200 MB sent") {
 		t.Errorf("missing moved clause: %s", line)
 	}
@@ -1265,7 +1265,7 @@ func TestSummaryDetail_ResumeShowsMovedAndHonestRate(t *testing.T) {
 		t.Errorf("rate must derive from moved bytes: %s", line)
 	}
 	// Non-resumed: no annotation, rate from the full size.
-	line = summaryDetail(total, total, "sent", time.Second, mustLANInfo())
+	line = summaryDetail(total, total, "sent", time.Second)
 	if strings.Contains(line, "sent") || !strings.Contains(line, "200.0 MB/s") {
 		t.Errorf("non-resumed summary changed shape: %s", line)
 	}
@@ -1379,7 +1379,7 @@ func TestResolveOutDir(t *testing.T) {
 // wall time, not a transfer duration — it must not render. The moved
 // clause is likewise noise at 0 B ("(0 B sent)" after "Sent").
 func TestSummaryDetail_ZeroMovedOmitsDuration(t *testing.T) {
-	line := summaryDetail(4096, 0, "sent", 5800*time.Millisecond, mustLANInfo())
+	line := summaryDetail(4096, 0, "sent", 5800*time.Millisecond)
 	if strings.Contains(line, "5.8 s") {
 		t.Errorf("0 B moved must not show a duration: %s", line)
 	}
@@ -1396,7 +1396,7 @@ func TestSummaryDetail_ZeroMovedOmitsDuration(t *testing.T) {
 // "Sent · (0 B sent)". Kept files still win over the up-to-date headline.
 func TestPrintSendSummary_AllSkippedReadsUpToDate(t *testing.T) {
 	got := captureStderr(t, func() {
-		printSendSummary(&flags{}, "f.txt", 4096, senderStats{skippedFiles: 1}, time.Millisecond, mustLANInfo())
+		printSendSummary(&flags{}, "f.txt", 4096, senderStats{skippedFiles: 1}, time.Millisecond)
 	})
 	if !strings.Contains(got, "Already up to date") || strings.Contains(got, "unchanged") {
 		t.Errorf("all-skipped summary must read up to date, and say it once: %q", got)
@@ -1407,7 +1407,7 @@ func TestPrintSendSummary_AllSkippedReadsUpToDate(t *testing.T) {
 
 	// Kept files: still the "Nothing sent" warning path.
 	got = captureStderr(t, func() {
-		printSendSummary(&flags{}, "f.txt", 4096, senderStats{skippedFiles: 1, keptFiles: 1}, time.Millisecond, mustLANInfo())
+		printSendSummary(&flags{}, "f.txt", 4096, senderStats{skippedFiles: 1, keptFiles: 1}, time.Millisecond)
 	})
 	if !strings.Contains(got, "Nothing sent") || !strings.Contains(got, "1 kept by the receiver") {
 		t.Errorf("kept-file summary changed shape: %q", got)
@@ -1421,7 +1421,7 @@ func TestPrintRecvSummary_KeptCarriesNoFlagAdvice(t *testing.T) {
 	keptReported = false
 	t.Cleanup(func() { keptReported = false })
 	autoKept := captureStderr(t, func() {
-		printRecvSummary(&flags{}, "", 0, 0, 0, false, 1, 0, false, time.Second, mustLANInfo())
+		printRecvSummary(&flags{}, "", 0, 0, 0, false, 1, 0, false, time.Second)
 	})
 	if strings.Count(autoKept, "--overwrite") != 1 || strings.Count(autoKept, "[E013]") != 1 {
 		t.Errorf("auto-kept summary must give the remedy and E013 once: %q", autoKept)
@@ -1434,7 +1434,7 @@ func TestPrintRecvSummary_KeptCarriesNoFlagAdvice(t *testing.T) {
 	}
 
 	byChoice := captureStderr(t, func() {
-		printRecvSummary(&flags{}, "Saved 0 of 1 file to /tmp", 0, 0, 0, false, 1, 0, true, time.Second, mustLANInfo())
+		printRecvSummary(&flags{}, "Saved 0 of 1 file to /tmp", 0, 0, 0, false, 1, 0, true, time.Second)
 	})
 	if strings.Contains(byChoice, "--overwrite") || !strings.Contains(byChoice, uxlog.Info()) {
 		t.Errorf("kept-by-choice must render as the user's decision: %q", byChoice)
@@ -1448,7 +1448,7 @@ func TestPrintRecvSummary_KeptCarriesNoFlagAdvice(t *testing.T) {
 // A stream's total is 0 until EOF; the summary must report the moved
 // bytes as the size, not "0 B".
 func TestSummaryDetail_UnknownTotalUsesMoved(t *testing.T) {
-	line := summaryDetail(0, 15_000_000, "sent", 3*time.Second, mustLANInfo())
+	line := summaryDetail(0, 15_000_000, "sent", 3*time.Second)
 	if !strings.Contains(line, "15 MB") || strings.Contains(line, "0 B") {
 		t.Errorf("stream summary should carry the moved size: %s", line)
 	}
@@ -1465,11 +1465,11 @@ func TestPrintSendSummary_TwoShortLines(t *testing.T) {
 	sendState.setPeer("Pols-MacBook-Pro")
 	got := captureStderr(t, func() {
 		printSendSummary(&flags{}, "backup.zip", 300_000_000,
-			senderStats{moved: 299_990_000, skippedFiles: 11, keptFiles: 3}, 4900*time.Millisecond, mustLANInfo())
+			senderStats{moved: 299_990_000, skippedFiles: 11, keptFiles: 3}, 4900*time.Millisecond)
 	})
 	want := []string{
 		"[OK] Sent backup.zip to Pols-MacBook-Pro",
-		"  300 MB · 4.9 s · 61.2 MB/s · local network",
+		"  300 MB · 4.9 s · 61.2 MB/s",
 		"  8 already there · 3 kept by the receiver",
 	}
 	lines := strings.Split(strings.TrimRight(got, "\n"), "\n")
@@ -1491,14 +1491,14 @@ func TestPrintSendSummary_TwoShortLines(t *testing.T) {
 func TestSummaries_ReportVerifiedFiles(t *testing.T) {
 	sent := captureStderr(t, func() {
 		printSendSummary(&flags{}, "f.txt", 4096,
-			senderStats{moved: 4096, verified: 1, allTransferred: true}, time.Second, mustLANInfo())
+			senderStats{moved: 4096, verified: 1, allTransferred: true}, time.Second)
 	})
 	if !strings.Contains(sent, "All files transferred · 1 file verified (BLAKE3)") {
 		t.Errorf("sender summary missing the all-files confirmation: %q", sent)
 	}
 
 	received := captureStderr(t, func() {
-		printRecvSummary(&flags{}, "Saved f.txt to ./out", 4096, 4096, 1, true, 0, 0, false, time.Second, mustLANInfo())
+		printRecvSummary(&flags{}, "Saved f.txt to ./out", 4096, 4096, 1, true, 0, 0, false, time.Second)
 	})
 	if !strings.Contains(received, "All files received · 1 file verified (BLAKE3)") {
 		t.Errorf("receiver summary missing the all-files confirmation: %q", received)
@@ -1507,7 +1507,7 @@ func TestSummaries_ReportVerifiedFiles(t *testing.T) {
 	// Partial transfer: the count is still there, but no "all files" claim.
 	partial := captureStderr(t, func() {
 		printSendSummary(&flags{}, "f.txt", 4096,
-			senderStats{moved: 4096, verified: 1, skippedFiles: 2}, time.Second, mustLANInfo())
+			senderStats{moved: 4096, verified: 1, skippedFiles: 2}, time.Second)
 	})
 	if strings.Contains(partial, "All files transferred") || !strings.Contains(partial, "1 file verified (BLAKE3)") {
 		t.Errorf("partial summary must count without claiming all: %q", partial)
@@ -1516,7 +1516,7 @@ func TestSummaries_ReportVerifiedFiles(t *testing.T) {
 	// No count from an old receiver: say nothing rather than "0 files
 	// verified", which would read like a failure.
 	old := captureStderr(t, func() {
-		printSendSummary(&flags{}, "f.txt", 4096, senderStats{moved: 4096}, time.Second, mustLANInfo())
+		printSendSummary(&flags{}, "f.txt", 4096, senderStats{moved: 4096}, time.Second)
 	})
 	if strings.Contains(old, "verified") {
 		t.Errorf("summary invented a verification line without a count: %q", old)

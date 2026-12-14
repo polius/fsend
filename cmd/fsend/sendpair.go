@@ -1176,7 +1176,7 @@ func runSenderTransferOverInternet(ctx context.Context, f *flags, plan *sendPlan
 // both paths in this helper keeps the two transfer entry points purely
 // declarative.
 func runSenderTransferLoop(ctx context.Context, f *flags, plan *sendPlan, pathInfo connpath.Info, firstRes *quicconn.AcceptResult, reaccept func(context.Context) (*quicconn.AcceptResult, error)) error {
-	closeProg, progressFn, onResume, onSkip, stats, onStreamingEOF, resetCounts := newSenderProgress(f, plan, pathInfo)
+	closeProg, progressFn, onResume, onSkip, stats, onStreamingEOF, resetCounts := newSenderProgress(f, plan)
 	defer closeProg()
 
 	// The receiver may sit at its accept prompt for a while; the spinner
@@ -1367,7 +1367,7 @@ func runSenderTransferLoop(ctx context.Context, f *flags, plan *sendPlan, pathIn
 	s.allTransferred = plan.mode == wire.ModeFiles && s.verified > 0 &&
 		s.skippedFiles == 0 && s.keptFiles == 0 &&
 		len(refusedRows)+refusedMore == 0 && len(unreadable()) == 0
-	printSendSummary(f, sendSubject(plan), conv.Int64(plan.totalBytes), s, elapsed, pathInfo)
+	printSendSummary(f, sendSubject(plan), conv.Int64(plan.totalBytes), s, elapsed)
 	ev := jsonDoneEvent{Ok: true, Role: "sender",
 		BytesMoved: ptr64(s.moved), DurationMS: msPtr(elapsed), Route: jsonRoute(pathInfo.Kind)}
 	if s.verified > 0 {

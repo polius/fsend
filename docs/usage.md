@@ -58,13 +58,13 @@ lasts an hour; in its last ten minutes the waiting line counts down
 
 ? Save to ~/Downloads/  [Y/n] y
 ✓ Saved ~/Downloads/report.pdf
-  2.4 MB · 8 ms · local network
+  2.4 MB · 8 ms
 ```
 
-The last line names the route: `local network`, `direct over internet` or
-`relay over internet via <server>`. The route also appears on the
-sender's connected line, in the incoming-transfer line, and on plain
-progress lines.
+The route is named once per side before the transfer starts: in the
+receiver's incoming block and on the sender's connected line. The labels
+are `local network`, `direct over internet` and
+`relay over internet via <server>`.
 
 ## Sending
 

@@ -758,6 +758,10 @@ def s1_single_file():
     has_text(s, 'sender names who accepted', sp, ' accepted')
     has_text(s, 'sender connected line names the route', sp, 'Receiver connected · local network')
     has_text(s, 'receiver incoming line names the route', rv, '· local network')
+    glob_ok(s, 'sender shows the route exactly once',
+            sum(pl.count('· local network') for pl, _ in screen_lines(sp)) == 1)
+    glob_ok(s, 'receiver shows the route exactly once',
+            sum(pl.count('· local network') for pl, _ in screen_lines(rv)) == 1)
     has_text(s, 'sender summary names subject + peer', sp, 'Sent small.txt to ')
     glob_ok(s, 'receiver names the saved file where it is',
             any(re.search(r'Saved [~/]\S*recv_out/small\.txt', pl) for pl, _ in screen_lines(rv)))
@@ -1261,7 +1265,10 @@ def s20_visual_system():
                 block = [block[0]] + [l for l in block[1:] if l.startswith('  ') and not l.startswith('   ')]
                 wide = [l for l in block if cols_of(l) > cols - 1]
                 glob_ok(s, f'{tag} {side}: summary fits', not wide, repr(wide[:1]) if wide else None)
-            check(s, f'{tag}: route faint in the summary', sp, 'B ·', 'local network', DEFAULT, False, True)
+            glob_ok(s, f'{tag}: sender shows the route exactly once',
+                    sum(pl.count('· local network') for pl, _ in screen_lines(sp)) == 1)
+            glob_ok(s, f'{tag}: receiver shows the route exactly once',
+                    sum(pl.count('· local network') for pl, _ in screen_lines(rv)) == 1)
             check(s, f'{tag}: listing "differs" needs a decision', rv, 'README.md', 'differs', tokens(theme)[3])
             check(s, f'{tag}: listing "up to date"-free row size faint', rv, 'video1.bin', '20 MB', DEFAULT, False, True)
             has_text(s, f'{tag}: sender names the receiver', sp, 'Sent myproj/ to ' + DEV_RCV)

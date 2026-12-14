@@ -215,8 +215,8 @@ works:
 | **Direct over internet** | Different networks | NAT hole punching, then peer to peer over QUIC. |
 | **Relay over internet** | No direct path | The server forwards encrypted data it can't read. |
 
-The path used is shown when the receiver connects, in the incoming-transfer
-line, in the summary, and on plain progress lines.
+The path used is shown once per side before the transfer starts: on the
+sender's connected line and in the receiver's incoming-transfer line.
 
 The default server, `fsend.alzina.dev`, is free and best effort. The same
 binary lets you [run your own](docs/self-hosting.md).

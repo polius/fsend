@@ -60,7 +60,6 @@ type plainProgress struct {
 	label    string // current-file chip, "" when unset
 	fileI    int    // 1-based current file, 0 when unset
 	fileN    int    // total files, 0 when unset
-	route    string // connection tag chip, "" when unknown
 	win      rateWindow
 }
 
@@ -89,9 +88,6 @@ func (p *plainProgress) add(n int64) {
 				line += Sep + etaLabel(left) + " left"
 			}
 		}
-		if p.route != "" {
-			line += Sep + p.route
-		}
 		if p.label != "" {
 			line += Sep + p.label
 		}
@@ -107,9 +103,6 @@ func (p *plainProgress) add(n int64) {
 	line := HumanBytes(p.current)
 	if r := HumanRate(p.current, time.Since(p.start)); r != "" {
 		line += Sep + r
-	}
-	if p.route != "" {
-		line += Sep + p.route
 	}
 	_, _ = fmt.Fprintln(p.w, PlainText(Row(line)))
 }
@@ -385,17 +378,16 @@ func liveBarFiller(lay func() barLayout, base mpb.BarFiller) mpb.BarFiller {
 // pass true only for multi-file transfers — a single file's name is
 // already in the pre-transfer block, so the columns go to the bar instead.
 //
-// route is the connection tag ("local network"/"direct"/"relay"), always
-// known before the first byte — data only flows on an established path.
-// Rendered as a dim chip so a long transfer stays honest about which
-// path it rides.
-func New(totalBytes int64, showNames bool, route string) *Progress {
+// The connection route is not rendered here: it was shown once when the
+// connection was established, so both the bar and plain progress lines
+// stay focused on bytes, rate and time.
+func New(totalBytes int64, showNames bool) *Progress {
 	// Plain mode for pipes/CI, and for terminals that report a 0×0
 	// window (some pty wrappers) — mpb discards every row at height 0.
 	width := terminalWidth(0)
 	if !renderTTY(os.Stderr) || width <= 0 {
 		return &Progress{plain: &plainProgress{
-			w: os.Stderr, total: totalBytes, lastLine: time.Now(), start: time.Now(), route: route,
+			w: os.Stderr, total: totalBytes, lastLine: time.Now(), start: time.Now(),
 		}}
 	}
 	// Every element — chips and the bar itself — re-derives from the live

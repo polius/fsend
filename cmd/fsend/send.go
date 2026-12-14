@@ -448,8 +448,7 @@ type senderStats struct {
 // bar. Returns close, progress, onResume, onSkip, a stats getter, and
 // onStreamingEOF (latches the bar total once a stream EOFs). All callbacks
 // run on the single send-loop goroutine, so the counters need no locking.
-// pathInfo feeds the bar's route chip ("local network"/"direct"/"relay").
-func newSenderProgress(f *flags, plan *sendPlan, pathInfo connpath.Info) (closeFn func(), progressFn func(uint32, uint64), onResume func(uint32, uint64, uint64), onSkip func(uint32, bool), stats func() senderStats, onStreamingEOF func(uint32, uint64), resetCounts func()) {
+func newSenderProgress(f *flags, plan *sendPlan) (closeFn func(), progressFn func(uint32, uint64), onResume func(uint32, uint64, uint64), onSkip func(uint32, bool), stats func() senderStats, onStreamingEOF func(uint32, uint64), resetCounts func()) {
 	prev := make(map[uint32]uint64)
 	var s senderStats
 	var bar *uxlog.Progress
@@ -490,7 +489,7 @@ func newSenderProgress(f *flags, plan *sendPlan, pathInfo connpath.Info) (closeF
 	}
 	ensureBar := func() {
 		if bar == nil && !f.quiet && wantsBar(conv.Int64(plan.totalBytes), plan.mode == wire.ModeStream && !plan.isText) {
-			bar = uxlog.New(conv.Int64(plan.totalBytes), names != nil, pathInfo.BarTag())
+			bar = uxlog.New(conv.Int64(plan.totalBytes), names != nil)
 		}
 	}
 	// pos is the bar's position (resumed prefixes included), for the
@@ -570,7 +569,7 @@ func resumeNotice(offset, total uint64) string {
 // enough for 60 columns whatever the device name —
 //
 //	✓ Sent report.pdf to bobs-laptop
-//	  2.4 MB · 0.3 s · 7.0 MB/s · local network
+//	  2.4 MB · 0.3 s · 7.0 MB/s
 //	  8 already there · 3 kept by the receiver
 //
 // subject names what was sent when there is a single path (plan.label), so
@@ -579,7 +578,7 @@ func resumeNotice(offset, total uint64) string {
 // when anything arrived, and "Nothing sent" carries no glyph at all.
 // Partial skips without the kept flag stay neutral: an old receiver
 // doesn't report the distinction (wire.Decision.Kept).
-func printSendSummary(f *flags, subject string, total int64, s senderStats, elapsed time.Duration, path connpath.Info) {
+func printSendSummary(f *flags, subject string, total int64, s senderStats, elapsed time.Duration) {
 	if f.quiet {
 		return
 	}
@@ -604,7 +603,7 @@ func printSendSummary(f *flags, subject string, total int64, s senderStats, elap
 		glyph, headline = uxlog.Info(), "Nothing sent"
 	}
 	uxlog.Status(glyph, headline)
-	uxlog.Note(summaryDetail(total, s.moved, "sent", elapsed, path))
+	uxlog.Note(summaryDetail(total, s.moved, "sent", elapsed))
 	var exceptions []string
 	if s.verified > 0 && !s.allTransferred {
 		exceptions = append(exceptions, uxlog.CountNoun(s.verified, "file")+" verified (BLAKE3)")
@@ -770,10 +769,12 @@ func dropNotice(deliberate bool) (headline, label string) {
 }
 
 // summaryDetail renders the numbers line shared by both summaries:
-// "209.7 MB · 4.5 s · 46.1 MB/s · local network". moved below total says
-// so ("50 MB of 200 MB sent") and bases the rate on moved alone — unless
-// the two round to the same figure, where the clause would only repeat it.
-func summaryDetail(total, moved int64, verb string, elapsed time.Duration, path connpath.Info) string {
+// "209.7 MB · 4.5 s · 46.1 MB/s". The route is not repeated here: it was
+// already named when the connection was established. moved below total
+// says so ("50 MB of 200 MB sent") and bases the rate on moved alone —
+// unless the two round to the same figure, where the clause would only
+// repeat it.
+func summaryDetail(total, moved int64, verb string, elapsed time.Duration) string {
 	// A stream's total is unknown up front (0); by summary time the moved
 	// count is the size — "0 B" for a 15 MB pipe would be a lie.
 	if moved > total {
@@ -790,7 +791,7 @@ func summaryDetail(total, moved int64, verb string, elapsed time.Duration, path 
 	if moved > 0 {
 		dur = uxlog.HumanDuration(elapsed)
 	}
-	return uxlog.Join(size, dur, uxlog.HumanRate(moved, elapsed), path.Tag())
+	return uxlog.Join(size, dur, uxlog.HumanRate(moved, elapsed))
 }
 
 // displayPath renders an absolute path as short as it stays unambiguous:

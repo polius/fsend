@@ -35,7 +35,7 @@ func silenceStderr(t *testing.T) {
 // final Done() must return cleanly even when the bar reached 100 %.
 func TestProgress_KnownTotalLifecycle(t *testing.T) {
 	silenceStderr(t)
-	p := New(1000, false, "LAN")
+	p := New(1000, false)
 	p.Add(400)
 	p.Add(600)
 	p.Done()
@@ -47,7 +47,7 @@ func TestProgress_KnownTotalLifecycle(t *testing.T) {
 // than waiting forever for an Increment that will never come.
 func TestProgress_AbortBeforeComplete(t *testing.T) {
 	silenceStderr(t)
-	p := New(1000, false, "LAN")
+	p := New(1000, false)
 	p.Add(250) // partial — bar at 25 %
 	p.Done()   // must not hang
 }
@@ -59,7 +59,7 @@ func TestProgress_AbortBeforeComplete(t *testing.T) {
 // for the streaming-stdin work.
 func TestProgress_StreamingSetTotal(t *testing.T) {
 	silenceStderr(t)
-	p := New(0, false, "relay")
+	p := New(0, false)
 	p.Add(123)
 	p.Add(456)
 	p.SetTotal(579, true)
@@ -92,7 +92,7 @@ func TestProgress_PlainModeNoEscapes(t *testing.T) {
 	os.Stderr = f
 	t.Cleanup(func() { os.Stderr = orig; _ = f.Close() })
 
-	p := New(1000, false, "LAN")
+	p := New(1000, false)
 	p.Add(400)
 	p.Add(600)
 	p.Done()
@@ -120,7 +120,7 @@ func TestProgress_PlainModePartialSilent(t *testing.T) {
 	os.Stderr = f
 	t.Cleanup(func() { os.Stderr = orig; _ = f.Close() })
 
-	p := New(1000, false, "LAN")
+	p := New(1000, false)
 	p.Add(250)
 	p.Done()
 
@@ -176,18 +176,17 @@ func TestProgress_PlainModeLabelInLine(t *testing.T) {
 	}
 }
 
-// Plain mode carries the connection-route chip the same way — one line
-// per print, zero ANSI.
-func TestProgress_PlainModeRouteInLine(t *testing.T) {
+// Plain progress lines must not repeat the connection route: it was named
+// once in the pre-transfer line.
+func TestProgress_PlainModeNoRoute(t *testing.T) {
 	var buf bytes.Buffer
-	p := &plainProgress{w: &buf, total: 1000, start: time.Now().Add(-2 * time.Second), lastLine: time.Now().Add(-2 * time.Second), route: "relay"}
+	p := &plainProgress{w: &buf, total: 1000, start: time.Now().Add(-2 * time.Second), lastLine: time.Now().Add(-2 * time.Second)}
 	p.add(400)
 	out := buf.String()
-	if !strings.Contains(out, " · relay") {
-		t.Errorf("plain line missing route chip: %q", out)
-	}
-	if bytes.ContainsRune(buf.Bytes(), 0x1b) {
-		t.Errorf("plain line with route emitted ANSI escapes: %q", out)
+	for _, route := range []string{"local network", "direct over internet", "relay over internet"} {
+		if strings.Contains(out, route) {
+			t.Errorf("plain progress repeated route %q: %q", route, out)
+		}
 	}
 }
 
@@ -262,7 +261,7 @@ func TestProgress_PlainModePercentClampedLow(t *testing.T) {
 	}
 }
 
-// Priority is % > ETA > rate > counter > name > bar > route: a narrow row
+// Priority is % > ETA > rate > counter > name > bar: a narrow row
 // drops whole elements from the low end instead of letting mpb cut a number
 // mid-digit, and spare columns grow the bar, then the name.
 func TestLayout(t *testing.T) {

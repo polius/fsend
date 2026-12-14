@@ -548,7 +548,7 @@ func (ui *receiverUI) ensureBar() {
 	}
 	stream := ui.hello != nil && ui.hello.Mode == wire.ModeStream && !ui.hello.IsText
 	if wantsBar(ui.bytesHint, stream) {
-		ui.bar = uxlog.New(ui.bytesHint, ui.names != nil, ui.pathInfo.BarTag())
+		ui.bar = uxlog.New(ui.bytesHint, ui.names != nil)
 	}
 }
 
@@ -811,7 +811,7 @@ func finishReceive(f *flags, ui *receiverUI, elapsed time.Duration) error {
 				return err
 			}
 		}
-		printRecvSummary(f, "Received text", total, moved, verified, allTransferred, kept, 0, keptByChoice, elapsed, ui.pathInfo)
+		printRecvSummary(f, "Received text", total, moved, verified, allTransferred, kept, 0, keptByChoice, elapsed)
 	} else {
 		headline := ui.headline(h, files)
 		// With kept-back or skipped files the peer-supplied display name ("2
@@ -824,7 +824,7 @@ func finishReceive(f *flags, ui *receiverUI, elapsed time.Duration) error {
 			headline = fmt.Sprintf("Saved %d of %s to %s",
 				len(files), uxlog.CountNoun(len(files)+skippedSame+kept+len(skipped), "file"), sanitizeForDisplay(saveTargetLabel(ui.outDir), 200))
 		}
-		printRecvSummary(f, headline, total, moved, verified, allTransferred, kept, skippedSame, keptByChoice, elapsed, ui.pathInfo)
+		printRecvSummary(f, headline, total, moved, verified, allTransferred, kept, skippedSame, keptByChoice, elapsed)
 		printSkippedList(f, "", skipped, 0)
 		if !f.quiet {
 			for _, c := range changed {
@@ -994,7 +994,7 @@ func (ui *receiverUI) headline(h *wire.SenderHello, files []string) string {
 // unless the user chose to keep them at the prompt, which is their
 // decision, not a warning (no glyph, matching renderError's
 // errKeptByChoice).
-func printRecvSummary(f *flags, headline string, total, moved int64, verified int, allTransferred bool, kept, skippedSame int, keptByChoice bool, elapsed time.Duration, path connpath.Info) {
+func printRecvSummary(f *flags, headline string, total, moved int64, verified int, allTransferred bool, kept, skippedSame int, keptByChoice bool, elapsed time.Duration) {
 	if f.quiet {
 		return
 	}
@@ -1035,11 +1035,11 @@ func printRecvSummary(f *flags, headline string, total, moved int64, verified in
 		uxlog.Status(glyph, uxlog.Join("Kept "+yours, upToDate, "nothing saved"))
 	case autoKept:
 		uxlog.Status(glyph, headline)
-		uxlog.Note(summaryDetail(total, moved, "received", elapsed, path))
+		uxlog.Note(summaryDetail(total, moved, "received", elapsed))
 		uxlog.Note(uxlog.Join(verifiedClause, "kept "+yours, upToDate))
 	default:
 		uxlog.Status(glyph, headline)
-		uxlog.Note(summaryDetail(total, moved, "received", elapsed, path))
+		uxlog.Note(summaryDetail(total, moved, "received", elapsed))
 		var exceptions []string
 		if verifiedClause != "" {
 			exceptions = append(exceptions, verifiedClause)

@@ -94,8 +94,8 @@ time, and uses whichever connects first.
 | `direct over internet` | Different networks, connected peer to peer. |
 | `relay over internet via <server>` | No direct path. The server forwards the encrypted data. |
 
-The route is shown on the sender's connected line, in the incoming line,
-in both summaries, and on plain progress lines.
+The route is shown once per side before the transfer starts: on the
+sender's connected line and in the receiver's incoming block.
 
 Details: [How it works](architecture.md).
 
