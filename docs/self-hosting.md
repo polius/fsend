@@ -143,13 +143,13 @@ Every setting is optional. Set them under `environment:` in
 `docker-compose.yml`, then run `docker compose up -d`. At startup the
 server logs one line for each setting you changed from its default.
 
-**Limits** (session caps default to the public server's values; `0`
-disables a cap):
+**Limits** (recommended on a public server; the compose file has them
+commented out):
 
 | Variable | Default | What it does |
 |---|---|---|
-| `FSEND_SERVER_MAX_SESSIONS_PER_IP` | 5 | Codes one IP address can have open at once. `0` = unlimited. |
-| `FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE` | 30 | New codes one IP address can open per minute. `0` = unlimited. |
+| `FSEND_SERVER_MAX_SESSIONS_PER_IP` | unlimited | Codes one IP address can have open at once. |
+| `FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE` | unlimited | New codes one IP address can open per minute. |
 | `FSEND_RELAY_MAX_BYTES_PER_SESSION` | unlimited | Most data one relayed transfer may use, e.g. `50GB`. |
 | `FSEND_RELAY_MAX_BYTES_PER_DAY` | unlimited | Most data the relay forwards per UTC day, e.g. `1TB`. Caps your bandwidth bill. |
 | `FSEND_MIN_CLIENT_VERSION` | none | Refuses older fsend versions, e.g. `1.15.0`. They get `E060`. |

@@ -194,12 +194,12 @@ func TestServerLoadConfigDefaults(t *testing.T) {
 	if cfg.udpAddr != ":443" {
 		t.Errorf("udpAddr: got %q, want :443", cfg.udpAddr)
 	}
-	// Session caps default to sane finite values; relay byte caps stay opt-in.
-	if cfg.maxSessionsPerIP != 5 {
-		t.Errorf("maxSessionsPerIP: got %d, want 5", cfg.maxSessionsPerIP)
+	// The three caps default to 0 = unlimited when unset.
+	if cfg.maxSessionsPerIP != 0 {
+		t.Errorf("maxSessionsPerIP: got %d, want 0 (unlimited)", cfg.maxSessionsPerIP)
 	}
-	if cfg.maxNewSessionsPerMin != 30 {
-		t.Errorf("maxNewSessionsPerMin: got %d, want 30", cfg.maxNewSessionsPerMin)
+	if cfg.maxNewSessionsPerMin != 0 {
+		t.Errorf("maxNewSessionsPerMin: got %d, want 0 (unlimited)", cfg.maxNewSessionsPerMin)
 	}
 	if cfg.maxBytesPerSession != 0 {
 		t.Errorf("maxBytesPerSession: got %d, want 0 (unlimited)", cfg.maxBytesPerSession)
@@ -323,7 +323,7 @@ func TestLogServerOverrides_AllDefaults(t *testing.T) {
 func TestLogServerOverrides_Changed(t *testing.T) {
 	cfg := defaultServerConfig()
 	cfg.serverPassword = "hunter2-do-not-leak"
-	cfg.maxSessionsPerIP = 11 // differs from the default of 5
+	cfg.maxSessionsPerIP = 10 // a finite cap differs from the unlimited default
 	cfg.enableRelay = false
 
 	var buf bytes.Buffer
@@ -339,7 +339,7 @@ func TestLogServerOverrides_Changed(t *testing.T) {
 		"FSEND_SERVER_PASSWORD",
 		"value=(set)",
 		envMaxSessionsPerIP,
-		"value=11",
+		"value=10",
 		envRelayEnabled,
 		"value=false",
 	} {
@@ -356,12 +356,12 @@ func TestLogServerOverrides_Changed(t *testing.T) {
 	}
 }
 
-// The server help page must state the real default caps, not a stale "0 =
-// unlimited" that would contradict the startup config and self-hosting docs.
+// The server help page must state the real default caps: 0 = unlimited,
+// matching the startup defaults and self-hosting docs.
 func TestServerHelpDefaultsMatchCode(t *testing.T) {
 	for _, want := range []string{
-		fmt.Sprintf("Default %d; 0 =", defaultMaxSessionsPerIP),
-		fmt.Sprintf("Default %d; 0 =", defaultMaxNewSessionsPerMin),
+		fmt.Sprintf("Default %d =", defaultMaxSessionsPerIP),
+		fmt.Sprintf("Default %d =", defaultMaxNewSessionsPerMin),
 	} {
 		if !strings.Contains(serverHelpTemplate, want) {
 			t.Errorf("server help missing %q", want)

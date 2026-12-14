@@ -465,13 +465,11 @@ const (
 
 	defaultServerAddr = ":8080"
 	defaultRelayAddr  = ":443"
-	// Session caps default to the public server's settings (5 open and 30
-	// new per minute per IP) so an unconfigured self-hosted server is not an
-	// unbounded session table. Set either to 0 to disable it. Relay byte
-	// caps stay opt-in because their useful values depend on the operator's
-	// bandwidth budget.
-	defaultMaxSessionsPerIP     = 5
-	defaultMaxNewSessionsPerMin = 30
+	// The caps default to 0 = unlimited: an unconfigured server imposes no
+	// per-IP session limits and no relay byte caps. Operators opt into
+	// protection by setting a positive value.
+	defaultMaxSessionsPerIP     = 0
+	defaultMaxNewSessionsPerMin = 0
 	defaultMaxBytesPerSession   = 0
 	defaultMaxBytesPerDay       = 0
 	defaultRelayEnabled         = true
@@ -899,12 +897,12 @@ CONFIGURATION (environment variables — all optional)
                                       none: forwarded headers are ignored.
     FSEND_SERVER_MAX_SESSIONS_PER_IP  How many sessions one IP may have
                                       alive at once (concurrency cap; gates
-                                      relay access too). Default 5; 0 =
-                                      unlimited.
+                                      relay access too). Default 0 =
+                                      unlimited; set a positive value to cap.
     FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE
                                       How many new sessions one IP may create
-                                      per minute (rate cap). Default 30; 0 =
-                                      unlimited.
+                                      per minute (rate cap). Default 0 =
+                                      unlimited; set a positive value to cap.
     FSEND_MIN_CLIENT_VERSION          Refuse fsend releases below this
                                       version (e.g. 1.15.0) with E060.
                                       Clients on an older wire protocol are

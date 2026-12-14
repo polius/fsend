@@ -34,8 +34,8 @@ type Config struct {
 	AbandonedTTL         time.Duration // default 5m
 	PairedTTL            time.Duration // default 600s
 	LongPollTimeout      time.Duration // default 25s
-	MaxSessionsPerIP     int           // 0 = unlimited; the CLI defaults to 5
-	MaxNewSessionsPerMin int           // 0 = unlimited; the CLI defaults to 30
+	MaxSessionsPerIP     int           // 0 = unlimited (the default; the caps are opt-in)
+	MaxNewSessionsPerMin int           // 0 = unlimited (the default; the caps are opt-in)
 	Logger               *slog.Logger
 
 	// ServerPassword, when non-empty, gates every endpoint except
@@ -86,9 +86,9 @@ func (c *Config) Default() {
 		c.LongPollTimeout = 25 * time.Second
 	}
 	// MaxSessionsPerIP / MaxNewSessionsPerMin are not defaulted here: 0
-	// means unlimited, and mapping 0→a positive default here would make
-	// "unlimited" unreachable for direct callers. The CLI/config layer
-	// supplies the operator defaults (5 open, 30 new/min per IP).
+	// means unlimited, which is also what the env layer passes for an
+	// unset var — the caps are opt-in (see docs/self-hosting.md). Mapping
+	// 0→a positive default here would make "unlimited" unreachable.
 	if c.Logger == nil {
 		c.Logger = slog.Default()
 	}

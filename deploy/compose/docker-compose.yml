@@ -39,10 +39,9 @@ services:
       # stack's Docker subnet (`docker network inspect`) instead.
       FSEND_SERVER_TRUSTED_PROXIES: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
     #   FSEND_SERVER_PASSWORD: "change-me"     # restrict access (unset = open)
-    # Session caps default to 5 open and 30 new per minute per IP; set 0
-    # for unlimited. Relay byte caps are unset = unlimited; size them to
-    # your traffic. The per-IP caps need FSEND_SERVER_TRUSTED_PROXIES, or
-    # every client counts as Caddy.
+    # Caps, unset = unlimited. Recommended on a public server: uncomment
+    # and size them to your traffic. The per-IP caps need
+    # FSEND_SERVER_TRUSTED_PROXIES, or every client counts as Caddy.
     #   FSEND_SERVER_MAX_SESSIONS_PER_IP: "10"              # alive at once
     #   FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE: "30"   # new per minute
     #   FSEND_RELAY_MAX_BYTES_PER_SESSION: "50GB"           # one relayed transfer
