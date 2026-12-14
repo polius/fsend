@@ -163,9 +163,7 @@ from a 23-letter alphabet (no `i`, `l`, `o`).
 - **Rate-limited.** The public server allows 30 new sessions and joins
   per minute per IPv4 address or IPv6 /64 (4× that per /48). It trusts
   `X-Forwarded-For` only from proxies in `FSEND_SERVER_TRUSTED_PROXIES`.
-  On your own server the defaults are 5 open sessions and 30 new
-  sessions/joins per minute per address (set either to `0` to disable the
-  cap).
+  On your own server these limits are off until you set them.
 - **Three failed guesses end the code.** The sender counts every failed
   PAKE it sees for the code — on the local listener or on a live relay
   slot — and the third one stops
