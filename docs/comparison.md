@@ -137,11 +137,11 @@ Median of 3 or more runs.
 | | **fsend** | **croc** | **magic-wormhole** | **sendme** | **LocalSend** |
 |---|---:|---:|---:|---:|---:|
 | **One 1 GiB file** (random data) | | | | | |
-| Local network | 0.65 s<br>~1,650 MB/s | 1.04 s<br>~1,030 MB/s | 16.2 s<br>~66 MB/s | 12.9 s<br>~83 MB/s¹ | **0.61 s**<br>~1,760 MB/s⁵ |
-| Direct between networks | **12.2 s**<br>~88 MB/s | 29.1 s<br>~37 MB/s² | 16.2 s<br>~66 MB/s³ | 12.9 s<br>~83 MB/s⁴ | local network only |
+| Local network | 0.65 s<br>~1,650 MB/s | 1.08 s<br>~990 MB/s | 16.3 s<br>~66 MB/s | 11.9 s<br>~90 MB/s¹ | **0.63 s**<br>~1,700 MB/s⁵ |
+| Direct between networks | 12.2 s<br>~88 MB/s | 21.3 s<br>~50 MB/s² | 16.3 s<br>~66 MB/s³ | **11.9 s**<br>~90 MB/s⁴ | local network only |
 | **A folder of 5,000 files of 20 KiB** (102 MB) | | | | | |
-| Local network | **1.08 s**<br>~95 MB/s | 7.46 s<br>~14 MB/s | 4.74 s<br>~22 MB/s | 39.0 s<br>~3 MB/s | 1.47 s<br>~70 MB/s⁵ |
-| Direct between networks | **2.29 s**<br>~45 MB/s | 7.42 s<br>~14 MB/s, relayed² | 4.74 s<br>~22 MB/s³ | 39.0 s<br>~3 MB/s⁴ | local network only |
+| Local network | **1.08 s**<br>~95 MB/s | 7.19 s<br>~14 MB/s | 4.80 s<br>~21 MB/s | 38.3 s<br>~3 MB/s | 1.61 s<br>~64 MB/s⁵ |
+| Direct between networks | **2.29 s**<br>~45 MB/s | 7.09 s<br>~14 MB/s, relayed² | 4.80 s<br>~21 MB/s³ | 38.3 s<br>~3 MB/s⁴ | local network only |
 
 
 - **Local network:** fsend, croc and magic-wormhole use TCP, LocalSend
@@ -153,21 +153,22 @@ Median of 3 or more runs.
 
 ¹ Median of 3 runs; no relay fallback was observed.
 ² croc sends files of 128 MiB or more over Tailscale's WireGuard
-(`--transport derp`; every run reported `path=direct`), and smaller
-transfers through its relay (measured with a relay on the same machine).
+(`--transport derp --no-local`), and smaller transfers through its
+relay (measured with a relay on the same machine, `--transport relay --no-local`).
 ³ Same connection as on the local network. magic-wormhole can't punch
 through NAT: between networks it's direct only if one side accepts
 incoming connections.
 ⁴ Same QUIC path as on the local network.
 ⁵ `localsend-cli`, driven through a pty. Its time starts when the device
 is picked, so it leaves out the startup and discovery the others
-include. The folder went as 5,000 files.
+include. The CLI flattens a folder's files into the destination folder,
+so the folder went as its 5,000 files.
 
-All rows re-measured on 14 December 2026 on an Apple M5 Pro: fsend from
-this repository, croc v11.6.5, magic-wormhole 0.24.0, sendme v0.37.1 and
-LocalSend CLI v1.18.2. fsend and croc's local network paired through a
-server or relay on the same machine; magic-wormhole through its public
-mailbox; sendme by ticket.
+All rows re-measured on 14 December 2026 on an Apple M5 Pro with the
+latest releases: fsend from this repository, croc v11.7.2,
+magic-wormhole 0.25.0, sendme v0.37.3 and LocalSend CLI v1.19.1. fsend
+and croc's local network paired through a server or relay on the same
+machine; magic-wormhole through its public mailbox; sendme by ticket.
 
 ## Emulated networks
 
@@ -198,15 +199,16 @@ re-measured on 14 December 2026 on an Apple M5 Pro in a Linux arm64
 container using tc netem (540 Mbit/s effective LAN; 100 Mbit/s, 30 ms
 RTT, with 0.1% loss or none; croc ran through a local relay with each
 leg shaped at half the delay), using freshly generated 657 MB source
-tree and 10,939-file (139 MB) tree corpora.
+tree and 10,939-file (139 MB) tree corpora. fsend is from this
+repository; croc is v11.7.2.
 
 **LAN:**
 
 | | **fsend** | **croc** |
 |---|---:|---:|
-| One 1 GiB file (random) | **16.9 s**, 34 / 28 MiB | 34.0 s, 32 / 30 MiB |
-| 657 MB of source code | **2.9 s**, 77 / 36 MiB | 15.3 s, 35 / 35 MiB |
-| 10,939 files (139 MB) | **0.80 s**, 67 / 44 MiB | 5.39 s, 52 / 55 MiB |
+| One 1 GiB file (random) | **16.9 s**, **34 / 28 MiB** | 34.0 s, 50 / 45 MiB |
+| 657 MB of source code | **2.9 s**, 77 / 36 MiB | 15.2 s, 51 / 46 MiB |
+| 10,939 files (139 MB) | **0.80 s**, 67 / 44 MiB | 5.27 s, 68 / 64 MiB |
 
 fsend's sender uses more memory on compressible data. It adds
 compressors, up to four, for as long as the network waits on
@@ -216,9 +218,9 @@ them, which is where its speed on text comes from.
 
 | | **fsend** | **croc** |
 |---|---:|---:|
-| One 256 MiB file (random) | **24.4 s**, 46 / 33 MiB | 24.5 s, **23 / 23 MiB** |
-| 657 MB of source code | **17.3 s**, 62 / 42 MiB | 53.0 s, **33 / 33 MiB** |
-| 10,939 files (139 MB) | **5.3 s**, 63 / 48 MiB | 15.2 s, 52 / 49 MiB |
+| One 256 MiB file (random) | **24.4 s**, 46 / 33 MiB | 24.7 s, **28 / 28 MiB** |
+| 657 MB of source code | **17.3 s**, 62 / 42 MiB | 46.8 s, **35 / 38 MiB** |
+| 10,939 files (139 MB) | **5.3 s**, 63 / 48 MiB | 15.1 s, 58 / 60 MiB |
 
 A single loss-based connection is capped by packet loss: at 0.1% loss
 and a 30 ms round trip, one connection gets about 1.7 MB/s however fast
@@ -230,9 +232,9 @@ croc opens four TCP connections.
 
 | | **fsend** | **croc** |
 |---|---:|---:|
-| One 256 MiB file (random) | 24.4 s, 46 / 36 MiB | **23.2 s**, **26 / 23 MiB** |
-| 657 MB of source code | **17.1 s**, 66 / 42 MiB | 42.0 s, **30 / 32 MiB** |
-| 10,939 files (139 MB) | **5.2 s**, 59 / 43 MiB | 12.3 s, 45 / 50 MiB |
+| One 256 MiB file (random) | 24.4 s, 46 / 36 MiB | **23.4 s**, **29 / 30 MiB** |
+| 657 MB of source code | **17.1 s**, 66 / 42 MiB | 43.1 s, **37 / 38 MiB** |
+| 10,939 files (139 MB) | **5.2 s**, 59 / 43 MiB | 12.7 s, 52 / 59 MiB |
 
 ## Memory
 
@@ -242,7 +244,7 @@ machine, median of 3–5 runs (`/usr/bin/time -l`), re-measured on
 
 | | **fsend** | **croc** | **magic-wormhole** | **sendme** |
 |---|:---:|:---:|:---:|:---:|
-| Sender / receiver | 35 / 31 MiB | 38 / 34 MiB | 65 / 65 MiB¹ | **20 / 19 MiB** |
+| Sender / receiver | 35 / 31 MiB | 41 / 37 MiB | 72 / 71 MiB¹ | **20 / 19 MiB** |
 
 ¹ Including the Python 3.14 interpreter.
 

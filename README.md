@@ -162,9 +162,9 @@ packet loss), fsend direct and croc through its own relay:
 
 | | **fsend** | **croc** |
 |---|:---:|:---:|
-| One 256 MiB file (random data) | **24.4 s** | 24.5 s |
-| 657 MB of source code | **17 s** | 53 s |
-| 10,939 small files (139 MB) | **5.3 s** | 15.2 s |
+| One 256 MiB file (random data) | **24.4 s** | 24.7 s |
+| 657 MB of source code | **17 s** | 46.8 s |
+| 10,939 small files (139 MB) | **5.3 s** | 15.1 s |
 
 <details>
 <summary>Each tool's raw speed and memory, with both ends on one machine</summary>
@@ -178,22 +178,22 @@ The route each tool uses on one network:
 
 | | **fsend** | **croc** | **magic-wormhole** | **sendme** | **LocalSend** |
 |---|:---:|:---:|:---:|:---:|:---:|
-| One 1 GiB file | 0.65 s | 1.04 s | 16.2 s | 12.9 s | **0.61 s** |
-| 5,000 files of 20 KiB | **1.08 s** | 7.46 s | 4.74 s | 39.0 s | 1.47 s |
+| One 1 GiB file | 0.65 s | 1.08 s | 16.3 s | 11.9 s | **0.63 s** |
+| 5,000 files of 20 KiB | **1.08 s** | 7.19 s | 4.80 s | 38.3 s | 1.61 s |
 
 The route each tool uses between networks. croc sends its 1 GiB file over
 Tailscale's WireGuard here, not the relay tested above:
 
 | | **fsend** | **croc** | **magic-wormhole** | **sendme** | **LocalSend** |
 |---|:---:|:---:|:---:|:---:|:---:|
-| One 1 GiB file | **12.2 s** | 29.1 s | 16.2 s | 12.9 s | LAN only |
-| 5,000 files of 20 KiB | **2.29 s** | 7.42 s | 4.74 s | 39.0 s | LAN only |
+| One 1 GiB file | 12.2 s | 21.3 s | 16.3 s | **11.9 s** | LAN only |
+| 5,000 files of 20 KiB | **2.29 s** | 7.09 s | 4.80 s | 38.3 s | LAN only |
 
 Peak memory sending one 1 GiB file (sender / receiver):
 
 | | **fsend** | **croc** | **magic-wormhole** | **sendme** |
 |---|:---:|:---:|:---:|:---:|
-| Peak memory | 35 / 31 MiB | 38 / 34 MiB | 65 / 65 MiB | **20 / 19 MiB** |
+| Peak memory | 35 / 31 MiB | 41 / 37 MiB | 72 / 71 MiB | **20 / 19 MiB** |
 
 fsend's figure includes the Argon2id stretch that protects the share code.
 All rows were re-measured on 14 December 2026 on an Apple M5 Pro (the
