@@ -178,7 +178,7 @@ func runServer() error {
 		// the same bar comfortably.
 		ReadTimeout:    15 * time.Second,
 		IdleTimeout:    120 * time.Second,
-		MaxHeaderBytes: 16 << 10,
+		MaxHeaderBytes: server.MaxHeaderBytes,
 	}
 
 	// Bind before serving so the startup summary reports the real addresses
@@ -464,11 +464,13 @@ const (
 
 	defaultServerAddr = ":8080"
 	defaultRelayAddr  = ":443"
-	// The caps default to 0 = unlimited: an unconfigured server imposes no
-	// per-IP session limits and no relay byte caps. Operators opt into
-	// protection by setting a positive value.
-	defaultMaxSessionsPerIP     = 0
-	defaultMaxNewSessionsPerMin = 0
+	// Session caps default to the public server's settings (5 open and 30
+	// new per minute per IP) so an unconfigured self-hosted server is not an
+	// unbounded session table. Set either to 0 to disable it. Relay byte
+	// caps stay opt-in because their useful values depend on the operator's
+	// bandwidth budget.
+	defaultMaxSessionsPerIP     = 5
+	defaultMaxNewSessionsPerMin = 30
 	defaultMaxBytesPerSession   = 0
 	defaultMaxBytesPerDay       = 0
 	defaultRelayEnabled         = true

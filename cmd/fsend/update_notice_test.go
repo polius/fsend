@@ -171,7 +171,7 @@ func TestOfferUpdate_SelfManagedUpdatesThenStops(t *testing.T) {
 	stubUpdateAvailable(t, "1.43.0", true)
 	stubUpdateAnswer(t, "y", false, true)
 	stubInstaller(t, installer{})
-	_, ran := stubUpdate(t, "1.41.0", "1.43.0", false)
+	_, ran := stubUpdate(t, "1.41.0", "1.43.0", true)
 
 	var err error
 	got := captureStderr(t, func() { err = offerUpdate(context.Background(), "sending") })
@@ -248,7 +248,7 @@ func TestOfferUpdate_UpdateFailureIsReported(t *testing.T) {
 	stubUpdateAvailable(t, "1.43.0", true)
 	stubUpdateAnswer(t, "y", false, true)
 	stubInstaller(t, installer{})
-	stubUpdate(t, "1.41.0", "1.43.0", false)
+	stubUpdate(t, "1.41.0", "1.43.0", true)
 	execInstaller = func(string, string, string) error { return errors.New("boom") }
 
 	var err error

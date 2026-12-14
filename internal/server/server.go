@@ -34,8 +34,8 @@ type Config struct {
 	AbandonedTTL         time.Duration // default 5m
 	PairedTTL            time.Duration // default 600s
 	LongPollTimeout      time.Duration // default 25s
-	MaxSessionsPerIP     int           // 0 = unlimited (the default; the caps are opt-in)
-	MaxNewSessionsPerMin int           // 0 = unlimited (the default; the caps are opt-in)
+	MaxSessionsPerIP     int           // 0 = unlimited; the CLI defaults to 5
+	MaxNewSessionsPerMin int           // 0 = unlimited; the CLI defaults to 30
 	Logger               *slog.Logger
 
 	// ServerPassword, when non-empty, gates every endpoint except
@@ -86,9 +86,9 @@ func (c *Config) Default() {
 		c.LongPollTimeout = 25 * time.Second
 	}
 	// MaxSessionsPerIP / MaxNewSessionsPerMin are not defaulted here: 0
-	// means unlimited, which is also what the env layer passes for an
-	// unset var — the caps are opt-in (see docs/self-hosting.md). Mapping
-	// 0→a positive default here would make "unlimited" unreachable.
+	// means unlimited, and mapping 0→a positive default here would make
+	// "unlimited" unreachable for direct callers. The CLI/config layer
+	// supplies the operator defaults (5 open, 30 new/min per IP).
 	if c.Logger == nil {
 		c.Logger = slog.Default()
 	}
@@ -99,6 +99,11 @@ func (c *Config) Default() {
 // to keep one buggy or malicious peer from exhausting server memory,
 // not to express a product knob.
 const (
+	// MaxHeaderBytes is the HTTP header limit the server command applies.
+	// It also bounds the server-password header, so auth comparison can use
+	// a fixed-width buffer without an unbounded allocation.
+	MaxHeaderBytes = 16 << 10
+
 	// maxRequestBodyBytes caps any inbound JSON body. Every legitimate
 	// request payload (CreateSessionRequest, JoinSessionRequest,
 	// CandidatesPushRequest, RelayAllocateRequest, WaitRequest) is well
@@ -381,7 +386,6 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 // endpoints (/health, /healthz, /readyz) and / pass through so Docker
 // HEALTHCHECK and monitoring don't need to share the secret.
 func (s *Server) withServerAuth(inner http.Handler) http.Handler {
-	want := []byte(s.cfg.ServerPassword)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/health", "/healthz", "/readyz", "/":
@@ -389,7 +393,7 @@ func (s *Server) withServerAuth(inner http.Handler) http.Handler {
 			return
 		}
 		got := r.Header.Get(AuthHeader)
-		if got == "" || subtle.ConstantTimeCompare(want, []byte(got)) != 1 {
+		if !authTokenEqual(s.cfg.ServerPassword, got) {
 			s.met.rejAuth.Add(1)
 			w.Header().Set("WWW-Authenticate", `X-Fsend-Auth realm="fsend"`)
 			writeJSONError(w, http.StatusUnauthorized, "server password required")
@@ -397,6 +401,21 @@ func (s *Server) withServerAuth(inner http.Handler) http.Handler {
 		}
 		inner.ServeHTTP(w, r)
 	})
+}
+
+// authTokenEqual compares the configured server password with a request
+// header using fixed-width, length-independent work. Padding both sides to
+// MaxHeaderBytes avoids ConstantTimeCompare's unequal-length short-circuit
+// (which would reveal the password length) without hashing the secret with
+// a fast hash; the HTTP header ceiling bounds both inputs.
+func authTokenEqual(want, got string) bool {
+	if want == "" || got == "" || len(want) > MaxHeaderBytes || len(got) > MaxHeaderBytes {
+		return false
+	}
+	var a, b [MaxHeaderBytes]byte
+	copy(a[:], want)
+	copy(b[:], got)
+	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
 }
 
 // relayStatus reports the eviction reason for a relay allocation,

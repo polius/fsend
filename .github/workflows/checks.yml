@@ -214,6 +214,19 @@ jobs:
       - run: go test -run '^$' -fuzz='^FuzzSanitizeRelativePath$' -fuzztime=1000000x ./internal/transfer/
       - run: go test -run '^$' -fuzz='^FuzzHandleDatagram$' -fuzztime=1000000x ./internal/relay/
       - run: go test -run '^$' -fuzz='^FuzzDecodeJSON$' -fuzztime=500000x ./internal/server/
+      # PAKE stack: malformed peer messages and invalid keys must never
+      # panic, hang, or bypass the length/framing checks.
+      - run: go test -run '^$' -fuzz='^FuzzFinish$' -fuzztime=200000x ./internal/pake/
+      - run: go test -run '^$' -fuzz='^FuzzEncodeEk$' -fuzztime=200000x ./internal/kemeleon/
+      - run: go test -run '^$' -fuzz='^FuzzDecodeEk$' -fuzztime=100000x ./internal/kemeleon/
+      - run: go test -run '^$' -fuzz='^FuzzEncaps$' -fuzztime=100000x ./internal/mlbuaskem/
+      - run: go test -run '^$' -fuzz='^FuzzDecaps$' -fuzztime=100000x ./internal/mlbuaskem/
+      - run: go test -run '^$' -fuzz='^FuzzRespond$' -fuzztime=100000x ./internal/oquake/
+      - run: go test -run '^$' -fuzz='^FuzzFinish$' -fuzztime=100000x ./internal/oquake/
+      - run: go test -run '^$' -fuzz='^FuzzRespond$' -fuzztime=100000x ./internal/cpaceoquake/
+      - run: go test -run '^$' -fuzz='^FuzzInitiatorFinish$' -fuzztime=100000x ./internal/cpaceoquake/
+      - run: go test -run '^$' -fuzz='^FuzzResponderFinish$' -fuzztime=100000x ./internal/cpaceoquake/
+      - run: go test -run '^$' -fuzz='^FuzzCheckPakeHeader$' -fuzztime=200000x ./internal/quicconn/
 
   deadcode:
     runs-on: ubuntu-latest

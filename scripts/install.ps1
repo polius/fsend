@@ -162,17 +162,15 @@ function Get-Arch {
 }
 
 # Verify-Signature checks the release's keyless Sigstore signature on
-# checksums.txt when cosign is installed. Opportunistic, like install.sh:
-# this script can't vouch for itself, and `fsend --update` verifies it
-# first. A bad signature aborts; a release without one is checksum-only.
+# checksums.txt when cosign is installed. A bad signature, or a missing
+# bundle when cosign is present, aborts — never downgrade to checksum-only.
 # Returns $true only if a signature was checked.
 function Verify-Signature($sums, $tag, $dir) {
     $cosign = Get-Command cosign -ErrorAction SilentlyContinue
     if (-not $cosign) { return $false }
     $bundle = Join-Path $dir 'checksums.txt.sigstore.json'
     if (-not (Fetch "$ReleaseBase/download/$tag/checksums.txt.sigstore.json" $bundle)) {
-        Warn "release $tag publishes no signature - checking the checksum only"
-        return $false
+        Err "release $tag has no signature bundle - refusing to install (cosign is installed)"
     }
     # PS 5.1 turns a native command's redirected stderr into a terminating
     # error under EAP=Stop; judge by the exit code instead.

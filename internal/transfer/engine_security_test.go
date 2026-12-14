@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"errors"
@@ -98,6 +99,72 @@ func recvDecisions(r io.Reader) (map[uint32]wire.Decision, error) {
 		default:
 			return nil, fmt.Errorf("unexpected frame %v", ft)
 		}
+	}
+}
+
+// A listed single file sent to a sink (--out -) must match the size the
+// user consented to, exactly like a file received onto disk.
+func TestHostile_SingleFileSinkDeclaredSize(t *testing.T) {
+	t.Run("oversized", func(t *testing.T) {
+		var sink bytes.Buffer
+		entries := []wire.ListingEntry{{Index: 0, RelativePath: "f.bin", Size: 4, Type: wire.EntryFile}}
+		sender, _, recvErr := hostileSetup(t, t.TempDir(), entries, RecvOptions{Sink: &sink})
+		go func() { _ = wire.WriteChunk(sender.Data, mkChunk(0, bytes.Repeat([]byte("x"), 100), true)) }()
+		if err := awaitReject(sender, recvErr); !errors.Is(err, fserrors.ErrProtocolError) {
+			t.Fatalf("recv err = %v, want ErrProtocolError", err)
+		}
+		if sink.Len() != 0 {
+			t.Errorf("wrote %d bytes past the declared size", sink.Len())
+		}
+		sender.Close()
+	})
+	t.Run("undersized", func(t *testing.T) {
+		var sink bytes.Buffer
+		entries := []wire.ListingEntry{{Index: 0, RelativePath: "f.bin", Size: 100, Type: wire.EntryFile}}
+		sender, _, recvErr := hostileSetup(t, t.TempDir(), entries, RecvOptions{Sink: &sink})
+		go func() { _ = wire.WriteChunk(sender.Data, mkChunk(0, []byte("EVIL"), true)) }()
+		if err := awaitReject(sender, recvErr); !errors.Is(err, fserrors.ErrProtocolError) {
+			t.Fatalf("recv err = %v, want ErrProtocolError", err)
+		}
+		sender.Close()
+	})
+}
+
+// A streamed tar must not carry setuid/setgid bits from a hostile listing.
+func TestSink_TarMasksSpecialModeBits(t *testing.T) {
+	src := t.TempDir()
+	p := filepath.Join(src, "f.txt")
+	writeFile(t, p, []byte("ok"))
+	st, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2 := filepath.Join(src, "g.txt")
+	writeFile(t, p2, []byte("two"))
+	st2, err := os.Stat(p2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources := []Source{
+		{AbsPath: p, Entry: wire.ListingEntry{Index: 0, RelativePath: "f.txt", Size: 2,
+			ModTimeSec: st.ModTime().Unix(), Mode: 0o4755, Type: wire.EntryFile}},
+		{AbsPath: p2, Entry: wire.ListingEntry{Index: 1, RelativePath: "g.txt", Size: 3,
+			ModTimeSec: st2.ModTime().Unix(), Mode: 0o644, Type: wire.EntryFile}},
+	}
+	var sink bytes.Buffer
+	se, re := runTransfer(t,
+		SendOptions{Mode: wire.ModeFiles, Sources: sources},
+		RecvOptions{TargetDir: t.TempDir(), Sink: &sink})
+	if se != nil || re != nil {
+		t.Fatalf("send=%v recv=%v", se, re)
+	}
+	tr := tar.NewReader(&sink)
+	h, err := tr.Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Mode != 0o755 {
+		t.Fatalf("tar mode = %#o, want 0755 (special bits masked)", h.Mode)
 	}
 }
 

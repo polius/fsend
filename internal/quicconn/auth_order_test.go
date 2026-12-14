@@ -319,6 +319,68 @@ func TestSender_MalformedNoPenalty(t *testing.T) {
 	}
 }
 
+// A neutral/low-order CPace share fails independently of the code. It must
+// be classified as malformed before the PAKE, not charged as a guess.
+func TestSender_InvalidShareNoPenalty(t *testing.T) {
+	ln, err := ListenAddr("127.0.0.1:0", "abc-defg-hjk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := quic.DialAddr(ctx, ln.ln.Addr().String(), ReceiverTLSConfig(), QuicConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseWithError(0, "")
+	ctrl, err := c.AcceptStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prelude [1]byte
+	if _, err := io.ReadFull(ctrl, prelude[:]); err != nil {
+		t.Fatalf("read prelude: %v", err)
+	}
+	// Well-framed CPaceOQUAKE msg1 whose share is the neutral element.
+	zero := append([]byte{suiteOQUAKE, suiteVersion}, make([]byte, cpaceoquake.ShareSize)...)
+	if err := writeFramed(ctrl, zero); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel2()
+	if _, err := ln.Accept(ctx2); !errors.Is(err, fserrors.ErrPeerAuthFailed) || !errors.Is(err, ErrMalformedPake) {
+		t.Fatalf("got %v, want ErrPeerAuthFailed+ErrMalformedPake", err)
+	}
+	if n, pen := failsRun(ln); n != 0 || pen {
+		t.Fatalf("failsRun = %d, penalised = %v; an invalid share must not spend a guess", n, pen)
+	}
+}
+
+// A malformed msg3 that never reached OQUAKE confirmation must not spend a
+// guess either.
+func TestSender_MalformedMsg3NoPenalty(t *testing.T) {
+	ln, err := ListenAddr("127.0.0.1:0", "abc-defg-hjk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	p := dialRawPake(t, ln.ln.Addr().String(), "abc-defg-hjk")
+	if err := writeFramed(p.ctrl, make([]byte, pakeMsg3Len-1)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := ln.Accept(ctx); !errors.Is(err, fserrors.ErrPeerAuthFailed) || !errors.Is(err, ErrMalformedPake) {
+		t.Fatalf("got %v, want ErrPeerAuthFailed+ErrMalformedPake", err)
+	}
+	if n, pen := failsRun(ln); n != 0 || pen {
+		t.Fatalf("failsRun = %d, penalised = %v; malformed msg3 must not spend a guess", n, pen)
+	}
+}
+
 func TestReadFramedPake(t *testing.T) {
 	if _, err := readFramed(bytes.NewReader([]byte{0, 0}), maxPakeMsgLen); !errors.Is(err, ErrMalformedPake) {
 		t.Fatalf("empty: %v", err)

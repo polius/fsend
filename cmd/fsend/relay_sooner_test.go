@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -154,3 +155,27 @@ type errTimeoutForTest struct{}
 func (errTimeoutForTest) Error() string   { return "i/o timeout" }
 func (errTimeoutForTest) Timeout() bool   { return true }
 func (errTimeoutForTest) Temporary() bool { return true }
+
+// A receiver that sent its confirmation tag (msg3) and got no answer has
+// already given a fake sender one test of the code. ErrUnconfirmed must not
+// enter the transient retry loop and hand out more tests.
+func TestReceiveOver_UnconfirmedNotRetried(t *testing.T) {
+	var dials atomic.Int32
+	unconfirmed := fmt.Errorf("%w: %w", quicconn.ErrUnconfirmed, io.EOF)
+	link := &recvLink{dial: func(context.Context, string) (*quicconn.AcceptResult, error) {
+		dials.Add(1)
+		return nil, unconfirmed
+	}}
+	rs := &recvSession{key: codeKey("abc-defg-hjk")}
+	f := &flags{quiet: true}
+	ui := newReceiverUI(context.Background(), f, t.TempDir(), false, connpath.Info{})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := receiveOver(ctx, f, rs, ui, false, link, false)
+	if !errors.Is(err, quicconn.ErrUnconfirmed) {
+		t.Fatalf("err = %v, want ErrUnconfirmed", err)
+	}
+	if got := dials.Load(); got != 1 {
+		t.Fatalf("dialed %d times, want exactly 1 (no second code guess)", got)
+	}
+}

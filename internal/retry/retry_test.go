@@ -217,6 +217,7 @@ func TestIsTransient_Classification(t *testing.T) {
 		{"ctx_canceled_terminal", context.Canceled, false},
 		{"password_required_terminal", fserrors.ErrPasswordRequired, false},
 		{"peer_cancelled_terminal", fserrors.ErrPeerCancelled, false},
+		{"peer_auth_failed_terminal", fmt.Errorf("auth: %w", fserrors.ErrPeerAuthFailed), false},
 
 		// Wrapped terminal: must still not retry.
 		{"wrapped_hash_mismatch_terminal",

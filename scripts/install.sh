@@ -277,17 +277,14 @@ verify_checksum() {
 }
 
 # verify_signature checks the release's keyless Sigstore signature on
-# checksums.txt when cosign is installed. Opportunistic by design: this
-# script reaches you over the same channel as the release, so it can't
-# vouch for itself; `fsend --update` verifies the script first. A bad
-# signature aborts; a release without one (older tags) is checksum-only.
+# checksums.txt when cosign is installed. A bad signature, or a missing
+# bundle when cosign is present, aborts — never downgrade to checksum-only.
 # Returns 0 only if a signature was checked.
 verify_signature() {
     command -v cosign >/dev/null 2>&1 || return 1
     _bundle="$tmp/checksums.txt.sigstore.json"
     if ! fetch "${RELEASE_BASE}/download/${version}/checksums.txt.sigstore.json" "$_bundle" 2>/dev/null; then
-        warn "release $version publishes no signature — checking the checksum only"
-        return 1
+        err "release $version has no signature bundle — refusing to install (cosign is installed)"
     fi
     cosign verify-blob --bundle "$_bundle" \
         --certificate-identity-regexp "$COSIGN_IDENTITY" \

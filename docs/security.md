@@ -255,10 +255,12 @@ gh attestation verify fsend_<version>_linux_amd64.tar.gz --repo polius/fsend
 What's checked for you:
 
 - **Install scripts** check the archive against `checksums.txt`. With
-  `cosign` installed, they also check the signature. Without it, they
+  `cosign` installed, they also require a valid signature (a missing
+  bundle is refused, not downgraded to checksum-only). Without cosign they
   only prove the download is intact, not who built it.
-- **`fsend --update`** checks the new install script against the
-  release's `checksums.txt` before running it.
+- **`fsend --update`** requires `cosign` and verifies the release
+  signature over `checksums.txt` and the new install script before running
+  it.
 - **Homebrew:** `gh attestation verify "$(brew --prefix)/bin/fsend" --repo polius/fsend`.
 
 **The install address.** `getfsend.alzina.dev` only redirects to the

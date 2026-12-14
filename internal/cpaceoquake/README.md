@@ -57,7 +57,7 @@ them instead of hard-coding draft sizes. `Init` is the
 client/receiver. `Respond` is the server/sender. `InitiatorFinish`
 returns the client key, msg3, and OQUAKE's transcript hash.
 `ResponderFinish` returns the server key, the transcript hash, and
-`ok=false` when the OQUAKE confirmation did not match.
+`ok=false` (with a nil key) when the OQUAKE confirmation did not match.
 
 See [DRAFT.md](DRAFT.md) for the section-to-package map and
 [MIGRATING.md](MIGRATING.md) for the draft-update checklist.
@@ -110,13 +110,13 @@ CPACEOQUAKE_DIFFERENTIAL=/path/to/corpus.txt \
 - CPace's ISK is derived by `internal/pake`; the generator and scalar
   multiplication are the existing constant-time X25519/SHA-512 code.
 - OQUAKE's `h` is compared with `crypto/subtle.ConstantTimeCompare`; a
-  failure returns a random key and `ok=false`.
+  failure makes `ResponderFinish` return `ok=false` and a nil key.
 - `key1` is used only as OQUAKE's `secret_context` and in the final KDF;
   it is never sent or confirmed.
 - The client state keeps `prs` for OQUAKE.Respond; the server state does
   not retain the password or the secret context. `Destroy` clears the
-  password and key1; the CPace private scalar and the expanded ML-KEM key
-  cannot be zeroized through the standard library.
+  password, key1, and CPace state; the CPace private scalar and the
+  expanded ML-KEM key cannot be zeroized through the standard library.
 
 ## Limitations
 

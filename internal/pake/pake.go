@@ -77,6 +77,20 @@ type State struct {
 	usedUp bool
 }
 
+// Destroy clears the state it owns and drops the private-key reference. The
+// scalar inside crypto/ecdh cannot be wiped through its API; call Destroy as
+// soon as the run is finished to shorten its lifetime.
+func (s *State) Destroy() {
+	if s == nil {
+		return
+	}
+	s.sid = nil
+	s.ad = nil
+	s.share = nil
+	s.priv = nil
+	s.usedUp = true
+}
+
 // New samples a fresh scalar and computes this side's share.
 func New(r Role, p Params) (*State, error) {
 	return newWithScalar(r, p, nil)
@@ -115,7 +129,7 @@ func (s *State) Share() []byte { return clone(s.share) }
 // returns ErrInvalidShare for a wrong-length share or a low-order point.
 // A State can be finished only once.
 func (s *State) Finish(peerShare, peerAD []byte) ([]byte, error) {
-	if s.usedUp {
+	if s == nil || s.usedUp || s.priv == nil {
 		return nil, errors.New("pake: state already finished")
 	}
 	s.usedUp = true
@@ -126,6 +140,7 @@ func (s *State) Finish(peerShare, peerAD []byte) ([]byte, error) {
 	if err != nil {
 		return nil, ErrInvalidShare
 	}
+	defer clear(k)
 	ya, ada, yb, adb := s.share, s.ad, peerShare, peerAD
 	if s.role == Responder {
 		ya, ada, yb, adb = peerShare, peerAD, s.share, s.ad

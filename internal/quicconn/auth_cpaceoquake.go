@@ -11,6 +11,7 @@ import (
 
 	"github.com/polius/fsend/internal/cpaceoquake"
 	"github.com/polius/fsend/internal/fserrors"
+	"github.com/polius/fsend/internal/pake"
 )
 
 const (
@@ -131,6 +132,12 @@ func authenticatePeer(tlsState tls.ConnectionState, control io.ReadWriter, code 
 	}
 	st, msg2, err := cpaceoquake.Respond(cpaceoquake.DST(), prs, publicContext, nil, msg1, rand.Reader)
 	if err != nil {
+		if errors.Is(err, pake.ErrInvalidShare) {
+			// A low-order / neutral CPace share fails independently of the
+			// code. It never reaches a code guess, so do not charge it to
+			// the sender's guess budget.
+			return nil, fmt.Errorf("%w: %w: %v", fserrors.ErrPeerAuthFailed, ErrMalformedPake, err)
+		}
 		return nil, fmt.Errorf("%w: %v", fserrors.ErrPeerAuthFailed, err)
 	}
 	defer st.Destroy()
@@ -149,7 +156,7 @@ func authenticatePeer(tlsState tls.ConnectionState, control io.ReadWriter, code 
 		return nil, fmt.Errorf("auth: recv msg3: %w", err)
 	}
 	if len(wire3) != pakeMsg3Len {
-		return nil, fmt.Errorf("%w: malformed msg3 (%d bytes)", fserrors.ErrPeerAuthFailed, len(wire3))
+		return nil, fmt.Errorf("%w: %w: malformed msg3 (%d bytes)", fserrors.ErrPeerAuthFailed, ErrMalformedPake, len(wire3))
 	}
 	key, _, ok, err := cpaceoquake.ResponderFinish(st, wire3)
 	if err != nil {
