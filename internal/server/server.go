@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base32"
 	"encoding/json"
@@ -100,6 +99,11 @@ func (c *Config) Default() {
 // to keep one buggy or malicious peer from exhausting server memory,
 // not to express a product knob.
 const (
+	// MaxHeaderBytes is the HTTP header limit the server command applies.
+	// It also bounds the server-password header, so auth comparison can use
+	// a fixed-width buffer without an unbounded allocation.
+	MaxHeaderBytes = 16 << 10
+
 	// maxRequestBodyBytes caps any inbound JSON body. Every legitimate
 	// request payload (CreateSessionRequest, JoinSessionRequest,
 	// CandidatesPushRequest, RelayAllocateRequest, WaitRequest) is well
@@ -382,18 +386,14 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 // endpoints (/health, /healthz, /readyz) and / pass through so Docker
 // HEALTHCHECK and monitoring don't need to share the secret.
 func (s *Server) withServerAuth(inner http.Handler) http.Handler {
-	// Compare fixed-length digests: ConstantTimeCompare short-circuits on
-	// unequal lengths, which would otherwise reveal the password length.
-	want := sha256.Sum256([]byte(s.cfg.ServerPassword))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/health", "/healthz", "/readyz", "/":
 			inner.ServeHTTP(w, r)
 			return
 		}
-		gotHeader := r.Header.Get(AuthHeader)
-		got := sha256.Sum256([]byte(gotHeader))
-		if gotHeader == "" || subtle.ConstantTimeCompare(want[:], got[:]) != 1 {
+		got := r.Header.Get(AuthHeader)
+		if !authTokenEqual(s.cfg.ServerPassword, got) {
 			s.met.rejAuth.Add(1)
 			w.Header().Set("WWW-Authenticate", `X-Fsend-Auth realm="fsend"`)
 			writeJSONError(w, http.StatusUnauthorized, "server password required")
@@ -401,6 +401,21 @@ func (s *Server) withServerAuth(inner http.Handler) http.Handler {
 		}
 		inner.ServeHTTP(w, r)
 	})
+}
+
+// authTokenEqual compares the configured server password with a request
+// header using fixed-width, length-independent work. Padding both sides to
+// MaxHeaderBytes avoids ConstantTimeCompare's unequal-length short-circuit
+// (which would reveal the password length) without hashing the secret with
+// a fast hash; the HTTP header ceiling bounds both inputs.
+func authTokenEqual(want, got string) bool {
+	if want == "" || got == "" || len(want) > MaxHeaderBytes || len(got) > MaxHeaderBytes {
+		return false
+	}
+	var a, b [MaxHeaderBytes]byte
+	copy(a[:], want)
+	copy(b[:], got)
+	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
 }
 
 // relayStatus reports the eviction reason for a relay allocation,

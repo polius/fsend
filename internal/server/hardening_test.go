@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -39,6 +40,28 @@ func TestProbes_LivenessVsReadiness(t *testing.T) {
 
 // TestSecurityHeaders pins B13: the low-cost hardening headers land on every
 // response, including the probe endpoints.
+func TestAuthTokenEqual(t *testing.T) {
+	long := strings.Repeat("x", MaxHeaderBytes)
+	cases := []struct {
+		name, want, got string
+		wantOK          bool
+	}{
+		{"equal", "long-random-server-password", "long-random-server-password", true},
+		{"different same length", "secret-aaaaaaaa", "secret-baaaaaaa", false},
+		{"prefix", "secret", "secret-extra", false},
+		{"shorter", "secret-extra", "secret", false},
+		{"empty want", "", "", false},
+		{"empty got", "secret", "", false},
+		{"max length equal", long, long, true},
+		{"over max", long + "x", long + "x", false},
+	}
+	for _, c := range cases {
+		if got := authTokenEqual(c.want, c.got); got != c.wantOK {
+			t.Errorf("%s: authTokenEqual = %v, want %v", c.name, got, c.wantOK)
+		}
+	}
+}
+
 func TestSecurityHeaders(t *testing.T) {
 	srv := newTestServer(t)
 	resp, err := http.Get(srv.URL + "/healthz")

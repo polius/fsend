@@ -178,7 +178,7 @@ func runServer() error {
 		// the same bar comfortably.
 		ReadTimeout:    15 * time.Second,
 		IdleTimeout:    120 * time.Second,
-		MaxHeaderBytes: 16 << 10,
+		MaxHeaderBytes: server.MaxHeaderBytes,
 	}
 
 	// Bind before serving so the startup summary reports the real addresses
