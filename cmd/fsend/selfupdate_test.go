@@ -94,15 +94,25 @@ func TestRunUpdate_Narration(t *testing.T) {
 	}
 }
 
-// An installer that did not pass the signature gate must never run.
-func TestRunUpdate_UnsignedRefused(t *testing.T) {
-	_, ran := stubUpdate(t, "1.0.0", "1.1.0", false)
-	err := runUpdate(false)
-	if !errors.Is(err, fserrors.ErrUpdateFailed) {
-		t.Fatalf("got %v, want ErrUpdateFailed", err)
+// A missing cosign warns on every OS but still runs the checksum-verified
+// installer.
+func TestRunUpdate_UnsignedWarnsAndProceeds(t *testing.T) {
+	dir, ran := stubUpdate(t, "1.0.0", "1.1.0", false)
+	var err error
+	got := captureStderr(t, func() { err = runUpdate(false) })
+	if err != nil {
+		t.Fatalf("runUpdate: %v", err)
 	}
-	if *ran != nil {
-		t.Errorf("unsigned installer ran: %q", *ran)
+	want := "[i] Checking the latest release...\n" +
+		"[i] Updating fsend 1.0.0 → 1.1.0 in " + dir + "\n" +
+		"  what's new: https://github.com/polius/fsend/releases/tag/v1.1.0\n" +
+		"[!] cosign not installed; release signature not verified — continuing with checksum verification\n" +
+		"  installing fsend v1.1.0\n"
+	if got != want {
+		t.Errorf("--update printed\n%s\nwant\n%s", got, want)
+	}
+	if len(*ran) != 3 || filepath.Dir((*ran)[0]) != dir || (*ran)[1] != installerAsset || (*ran)[2] != "1.1.0" {
+		t.Errorf("installer run with %q", *ran)
 	}
 }
 

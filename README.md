@@ -74,8 +74,9 @@ Or grab a release binary from [the releases page](https://github.com/polius/fsen
 <details>
 <summary>Update, uninstall and tab-completion</summary>
 
-`fsend --update` (with `cosign` installed, to verify the release signature)
-installs the latest release, and `fsend --uninstall` removes
+`fsend --update` installs the latest release and verifies its signature with
+`cosign` (if `cosign` is missing it warns and continues with checksum
+verification). `fsend --uninstall` removes
 fsend and its settings. A Homebrew or package install is left to brew or the
 package manager.
 

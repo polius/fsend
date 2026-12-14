@@ -45,15 +45,29 @@ func sumLine(body, name string) string {
 	return hex.EncodeToString(h[:]) + "  " + name + "\n"
 }
 
-func TestFetchInstaller_RequiresCosign(t *testing.T) {
+// A missing cosign falls back to checksum verification only on every OS,
+// reporting signed=false so the caller can warn.
+func TestFetchInstaller_CosignFallback(t *testing.T) {
 	stubCosign(t, "", errors.New("not found"))
 	serveRelease(t, map[string]string{
-		"checksums.txt": sumLine("archive", "fsend_1.2.3_linux_amd64.tar.gz") + sumLine(testScript, "install.sh"),
-		"install.sh":    testScript,
+		"checksums.txt": sumLine("archive", "fsend_1.2.3_windows_amd64.zip") + sumLine(testScript, "install.ps1"),
+		"install.ps1":   testScript,
 	})
-	_, _, err := FetchInstaller(context.Background(), "1.2.3", "install.sh", t.TempDir())
-	if err == nil || !strings.Contains(err.Error(), "cosign is required") {
-		t.Fatalf("err = %v, want missing-cosign refusal", err)
+	dir := t.TempDir()
+	path, signed, err := FetchInstaller(context.Background(), "1.2.3", "install.ps1", dir)
+	if err != nil || signed || path != filepath.Join(dir, "install.ps1") {
+		t.Fatalf("path=%q signed=%v err=%v", path, signed, err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != testScript {
+		t.Fatalf("installer = %q, %v", got, err)
+	}
+
+	serveRelease(t, map[string]string{
+		"checksums.txt": sumLine(testScript, "install.ps1"),
+		"install.ps1":   testScript + "\n# tampered\n",
+	})
+	if _, _, err := FetchInstaller(context.Background(), "1.2.3", "install.ps1", t.TempDir()); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("tampered fallback: err = %v, want checksum mismatch", err)
 	}
 }
 

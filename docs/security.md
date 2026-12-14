@@ -258,9 +258,10 @@ What's checked for you:
   `cosign` installed, they also require a valid signature (a missing
   bundle is refused, not downgraded to checksum-only). Without cosign they
   only prove the download is intact, not who built it.
-- **`fsend --update`** requires `cosign` and verifies the release
-  signature over `checksums.txt` and the new install script before running
-  it.
+- **`fsend --update`** verifies the release signature over `checksums.txt`
+  and the new install script before running it. When `cosign` is installed,
+  a bad or missing signature aborts; when `cosign` is not installed, it
+  warns and continues with checksum verification.
 - **Homebrew:** `gh attestation verify "$(brew --prefix)/bin/fsend" --repo polius/fsend`.
 
 **The install address.** `getfsend.alzina.dev` only redirects to the

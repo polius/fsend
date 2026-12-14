@@ -55,26 +55,27 @@ var downloadClient = &http.Client{
 var verifyReleaseSignature = verifySignature
 
 // FetchInstaller downloads the install script name published with release
-// version into dir and verifies it against that release's checksums.txt and
-// its Sigstore signature. cosign is required: a release without a verified
-// signature is an error, never a silent checksum-only downgrade.
+// version into dir and verifies it against that release's checksums.txt and,
+// when cosign is installed, its Sigstore signature. If cosign is missing,
+// checksum verification still runs and signed is false so the caller can
+// warn; a present cosign is always enforced, so a bad or missing signature
+// aborts instead of downgrading to checksum-only.
 func FetchInstaller(ctx context.Context, version, name, dir string) (path string, signed bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, downloadTimeout)
 	defer cancel()
 	tag := "v" + strings.TrimPrefix(strings.TrimSpace(version), "v")
 
 	cosign, lerr := lookCosign()
-	if lerr != nil {
-		return "", false, fmt.Errorf("cosign is required to verify the release signature: %w", lerr)
-	}
 	sums, err := fetchAsset(ctx, tag, checksumsAsset)
 	if err != nil {
 		return "", false, err
 	}
-	if err := verifyReleaseSignature(ctx, cosign, tag, sums, dir); err != nil {
-		return "", false, err
+	if lerr == nil {
+		if err := verifyReleaseSignature(ctx, cosign, tag, sums, dir); err != nil {
+			return "", false, err
+		}
+		signed = true
 	}
-	signed = true
 
 	want, ok := checksumFor(sums, name)
 	if !ok {
