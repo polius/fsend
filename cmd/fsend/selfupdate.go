@@ -30,7 +30,7 @@ var (
 // running that release's own installer (runInstaller, per-OS) pinned to
 // the version and to the directory the binary lives in. fsend verifies the
 // release signature over checksums.txt with cosign when installed (a missing
-// cosign produces a warning and checksum-only verification), and checks the
+// cosign produces a notice and checksum-only verification), and checks the
 // installer against those checksums before running it; the installer then
 // verifies the archive, so the update path can never drift from a fresh
 // install.
@@ -117,7 +117,7 @@ func runUpdateQuiet(check, quiet bool) error {
 	}
 	if !signed {
 		if !quiet {
-			uxlog.Status(uxlog.Warn(), "cosign not installed; release signature not verified — continuing with checksum verification")
+			uxlog.Status(uxlog.Info(), "cosign not installed; release signature not verified — continuing with checksum verification")
 		}
 	} else if !quiet {
 		uxlog.Status(uxlog.Check(), "Release signature verified")

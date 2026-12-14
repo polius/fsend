@@ -94,9 +94,9 @@ func TestRunUpdate_Narration(t *testing.T) {
 	}
 }
 
-// A missing cosign warns on every OS but still runs the checksum-verified
-// installer.
-func TestRunUpdate_UnsignedWarnsAndProceeds(t *testing.T) {
+// A missing cosign shows a notice on every OS and still runs the
+// checksum-verified installer.
+func TestRunUpdate_UnsignedNoticesAndProceeds(t *testing.T) {
 	dir, ran := stubUpdate(t, "1.0.0", "1.1.0", false)
 	var err error
 	got := captureStderr(t, func() { err = runUpdate(false) })
@@ -106,7 +106,7 @@ func TestRunUpdate_UnsignedWarnsAndProceeds(t *testing.T) {
 	want := "[i] Checking the latest release...\n" +
 		"[i] Updating fsend 1.0.0 → 1.1.0 in " + dir + "\n" +
 		"  what's new: https://github.com/polius/fsend/releases/tag/v1.1.0\n" +
-		"[!] cosign not installed; release signature not verified — continuing with checksum verification\n" +
+		"[i] cosign not installed; release signature not verified — continuing with checksum verification\n" +
 		"  installing fsend v1.1.0\n"
 	if got != want {
 		t.Errorf("--update printed\n%s\nwant\n%s", got, want)

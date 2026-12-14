@@ -58,7 +58,8 @@ var verifyReleaseSignature = verifySignature
 // version into dir and verifies it against that release's checksums.txt and,
 // when cosign is installed, its Sigstore signature. If cosign is missing,
 // checksum verification still runs and signed is false so the caller can
-// warn; a present cosign is always enforced, so a bad or missing signature
+// show a notice; a present cosign is always enforced, so a bad or missing
+// signature
 // aborts instead of downgrading to checksum-only.
 func FetchInstaller(ctx context.Context, version, name, dir string) (path string, signed bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, downloadTimeout)

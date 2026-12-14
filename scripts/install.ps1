@@ -167,7 +167,13 @@ function Get-Arch {
 # Returns $true only if a signature was checked.
 function Verify-Signature($sums, $tag, $dir) {
     $cosign = Get-Command cosign -ErrorAction SilentlyContinue
-    if (-not $cosign) { return $false }
+    if (-not $cosign) {
+        # `fsend --update` already printed this notice before invoking us.
+        if ($env:FSEND_UPDATE -ne '1') {
+            Info 'cosign not installed; release signature not verified - continuing with checksum verification'
+        }
+        return $false
+    }
     $bundle = Join-Path $dir 'checksums.txt.sigstore.json'
     if (-not (Fetch "$ReleaseBase/download/$tag/checksums.txt.sigstore.json" $bundle)) {
         Err "release $tag has no signature bundle - refusing to install (cosign is installed)"
@@ -224,7 +230,8 @@ try {
     # stderr under EAP=Stop aborts a good run, so relax EAP around them.
     # try/catch on top keeps a broken binary from aborting the installer.
     # Under FSEND_UPDATE (set by `fsend --update`) the caller has already
-    # named both versions, so the preamble would only repeat it.
+    # printed the missing-cosign notice and named both versions, so the
+    # preamble would only repeat it.
     $existing = Get-Command fsend -ErrorAction SilentlyContinue
     if ($existing -and $env:FSEND_UPDATE -ne '1') {
         $prevEAP = $ErrorActionPreference
