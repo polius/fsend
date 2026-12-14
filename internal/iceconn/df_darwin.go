@@ -57,8 +57,9 @@ func macOSVersion() (int, error) {
 }
 
 // SyscallConn tells quic-go the ICE data socket supports DF. DF is already
-// set on every socket pion opens (setSocketDF); setDF's callback runs on
-// the no-op RawConn, but its result is what enables DPLPMTUD in quic-go.
+// set on every socket pion opens (setSocketDF); quic-go's setDF check
+// succeeds on the no-op RawConn without touching a socket, which enables
+// DPLPMTUD.
 func (*icePacketConn) SyscallConn() (syscall.RawConn, error) {
 	return noopRawConn{}, nil
 }

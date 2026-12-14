@@ -116,7 +116,7 @@ func (s fsSemantics) sameMtime(local time.Time, remote int64) bool {
 var errTargetAppeared = errors.New("a file appeared at the target during the transfer")
 
 // placer moves verified partials onto targets that must still be absent.
-// One per receive, used by one goroutine (the committer).
+// One per receive, shared by the committer's placement workers.
 type placer struct {
 	mu sync.Mutex
 	// noExcl: the one-call exclusive rename doesn't work on this
