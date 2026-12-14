@@ -58,7 +58,10 @@ curl -fsSL https://getfsend.alzina.dev | sh -s -- abc-defg-jkm
 iex "& {$(irm https://getfsend.alzina.dev/windows)} -Code abc-defg-jkm"
 ```
 
-The sender prints both lines, with the real code.
+These lines use the code from the sender. The sender's JSON `code` event
+includes both (`install` and `install_powershell`) with the real code; the
+human sender screen prints just the code so the other side installs fsend
+first.
 
 ## How long does a code last?
 
@@ -88,8 +91,11 @@ time, and uses whichever connects first.
 | Route | When |
 |---|---|
 | `local network` | Both devices on the same network. |
-| `direct` | Different networks, connected peer to peer. |
-| `relay via <server>` | No direct path. The server forwards the encrypted data. |
+| `direct over internet` | Different networks, connected peer to peer. |
+| `relay over internet via <server>` | No direct path. The server forwards the encrypted data. |
+
+The route is shown once per side before the transfer starts: on the
+sender's connected line and in the receiver's incoming block.
 
 Details: [How it works](architecture.md).
 

@@ -538,6 +538,75 @@ func Plain() bool {
 	return !utf8Locale()
 }
 
+// pendingInput holds bytes read from the controlling terminal that were not
+// a reply to the background-colour query (typed ahead by the user). Prompt
+// readers prepend them so the query never eats typed input.
+var (
+	pendingInputMu sync.Mutex
+	pendingInput   []byte
+)
+
+func stashPendingInput(b []byte) {
+	if len(b) == 0 {
+		return
+	}
+	pendingInputMu.Lock()
+	pendingInput = append(pendingInput, b...)
+	pendingInputMu.Unlock()
+}
+
+// StashPendingInput puts bytes back in front of the prompt reader, for
+// input that was consumed while reading a line with already-typed bytes.
+func StashPendingInput(b []byte) { stashPendingInput(append([]byte(nil), b...)) }
+
+// TakePendingInput returns and clears any terminal input preserved across
+// the background-colour query.
+func TakePendingInput() []byte {
+	pendingInputMu.Lock()
+	defer pendingInputMu.Unlock()
+	out := pendingInput
+	pendingInput = nil
+	return out
+}
+
+// plainSymbols maps the interface's typographic symbols to ASCII. User data
+// (file names, text payloads) is left alone; only the UI's own punctuation
+// and glyphs change.
+var plainSymbols = strings.NewReplacer(
+	" · ", " - ",
+	"·", "-",
+	"…", "...",
+	"—", "-",
+	"–", "-",
+	"→", "->",
+	"←", "<-",
+	"“", "\"",
+	"”", "\"",
+	"‘", "'",
+	"’", "'",
+	"≈", "~",
+	"≤", "<=",
+	"≥", ">=",
+	"×", "x",
+	"√", "OK",
+	"✓", "[OK]",
+	"✗", "[FAIL]",
+	"⚠", "[!]",
+	"ℹ", "[i]",
+	"⟳", "[~]",
+	"•", "-",
+)
+
+// PlainText returns s with interface symbols transliterated to ASCII when
+// plain mode is active; otherwise s is returned unchanged. Escape sequences
+// and user-supplied text are preserved.
+func PlainText(s string) string {
+	if !Plain() {
+		return s
+	}
+	return plainSymbols.Replace(s)
+}
+
 // utf8Locale reports whether the locale's charset is UTF-8, by POSIX
 // precedence (LC_ALL, LC_CTYPE, LANG). Unset everywhere counts as UTF-8:
 // that is how ssh and launchd sessions often arrive at a UTF-8 terminal.
@@ -572,6 +641,10 @@ func colorEnabled() bool {
 		return colorAllow
 	}
 	colorChecked = true
+	if Plain() {
+		colorAllow = false
+		return false
+	}
 	if on, ok := colorEnvOverride(); ok {
 		colorAllow = on
 		return colorAllow
@@ -601,6 +674,9 @@ func colorEnvOverride() (on, ok bool) {
 // stdout (--help) rather than the stderr UX stream. Not cached: callers
 // are one-shot renders, not per-line emitters.
 func ColorFor(w io.Writer) bool {
+	if Plain() {
+		return false
+	}
 	if on, ok := colorEnvOverride(); ok {
 		return on
 	}

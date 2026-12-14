@@ -36,7 +36,11 @@ var (
 //
 // check reports instead of installing: it shares the lookup and the
 // wording, and stops before anything is written.
-func runUpdate(check bool) error {
+func runUpdate(check bool) error { return runUpdateQuiet(check, false) }
+
+// runUpdateQuiet is runUpdate with --quiet handling: progress narration is
+// suppressed, but errors still render normally.
+func runUpdateQuiet(check, quiet bool) error {
 	// A brew build has self-update compiled out (see brew.go); --check is
 	// refused too.
 	if brewBuild {
@@ -77,22 +81,30 @@ func runUpdate(check bool) error {
 
 	// Narration is a neutral line: no glyph of its own (the gutter marks
 	// outcomes), and the installer's own steps follow in the same form.
-	uxlog.Status(uxlog.Info(), "Checking the latest release...")
+	if !quiet {
+		uxlog.Status(uxlog.Info(), "Checking the latest release...")
+	}
 	latest, err := latestRelease(context.Background())
 	if err != nil {
 		return fmt.Errorf("%w: could not look up the latest release: %v", fserrors.ErrUpdateFailed, err)
 	}
 	if !update.Newer(latest, current) {
-		uxlog.Status(uxlog.Check(), fmt.Sprintf("fsend %s is already the latest version.", current))
+		if !quiet {
+			uxlog.Status(uxlog.Check(), fmt.Sprintf("fsend %s is already the latest version.", current))
+		}
 		return nil
 	}
 	if check {
-		printAvailable(latest, current)
+		if !quiet {
+			printAvailable(latest, current)
+		}
 		return nil
 	}
 
-	uxlog.Status(uxlog.Info(), fmt.Sprintf("Updating fsend %s → %s in %s", current, latest, filepath.Dir(binPath)))
-	uxlog.Line(whatsNew(latest))
+	if !quiet {
+		uxlog.Status(uxlog.Info(), fmt.Sprintf("Updating fsend %s → %s in %s", current, latest, filepath.Dir(binPath)))
+		uxlog.Line(whatsNew(latest))
+	}
 	tmp, err := os.MkdirTemp("", "fsend-update-")
 	if err != nil {
 		return fmt.Errorf("%w: %v", fserrors.ErrUpdateFailed, err)
@@ -105,7 +117,9 @@ func runUpdate(check bool) error {
 	if !signed {
 		return fmt.Errorf("%w: the installer was not signature-verified", fserrors.ErrUpdateFailed)
 	}
-	uxlog.Status(uxlog.Check(), "Release signature verified")
+	if !quiet {
+		uxlog.Status(uxlog.Check(), "Release signature verified")
+	}
 	if err := execInstaller(binPath, script, latest); err != nil {
 		return fmt.Errorf("%w: %s", fserrors.ErrUpdateFailed, installerFailureDetail(err))
 	}

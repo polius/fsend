@@ -740,16 +740,11 @@ func sanitizeTextPayload(s string) string {
 func sanitizeRunes(s string, maxLen int, keepWhitespace bool) string {
 	out := make([]rune, 0, len(s))
 	for _, r := range s {
-		if r < 0x20 {
-			// \n and \t are the only control bytes a terminal renders
-			// benignly; the rest (ESC, \r, BEL) are injection vectors.
-			if keepWhitespace && (r == '\n' || r == '\t') {
-				out = append(out, r)
-			}
+		if keepWhitespace && (r == '\n' || r == '\t') {
+			out = append(out, r)
 			continue
 		}
-		switch {
-		case r == 0x7F, isBidi(r), unicode.Is(unicode.Cf, r):
+		if unsafeDisplayRune(r) {
 			continue
 		}
 		out = append(out, r)
@@ -757,11 +752,33 @@ func sanitizeRunes(s string, maxLen int, keepWhitespace bool) string {
 	if len(out) <= maxLen {
 		return string(out)
 	}
+	if maxLen <= 0 {
+		return ""
+	}
+	if maxLen < 4 {
+		return string(out[:maxLen])
+	}
 	// Truncate in the middle with a visible ellipsis: this name is what
 	// the user consents to, so a cut must not masquerade as complete, and
 	// keeping the tail leaves the real extension in view.
-	const tail = 16
+	tail := 16
+	if maxLen-tail-1 < 1 {
+		tail = maxLen / 2
+	}
 	return string(out[:maxLen-tail-1]) + "…" + string(out[len(out)-tail:])
+}
+
+// unsafeDisplayRune reports a control or spoofing character that must never
+// reach a terminal: C0, DEL, C1 controls (some terminals interpret U+0080–
+// U+009F as 8-bit CSI/OSC), line/paragraph separators, bidi controls, and
+// Unicode format characters.
+func unsafeDisplayRune(r rune) bool {
+	switch {
+	case r < 0x20, r == 0x7F, unicode.IsControl(r),
+		r == 0x2028, r == 0x2029, isBidi(r), unicode.Is(unicode.Cf, r):
+		return true
+	}
+	return false
 }
 
 // sanitizeRemote sanitizes a peer-supplied hostname for display, then

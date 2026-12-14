@@ -203,3 +203,56 @@ func boolToInt(b bool) int {
 	}
 	return 0
 }
+
+// A narrow status block stays inside the pane instead of using an old
+// 20-column floor that overflowed very narrow terminals.
+func TestWrapBlockNarrow(t *testing.T) {
+	head := "Could not reach the server. Check your internet connection."
+	got := wrapBlock(head, 20)
+	for i, row := range strings.Split(got, "\n") {
+		plain := escapes.ReplaceAllString(row, "")
+		if w := 2*boolToInt(i == 0) + Width(plain); w >= 20 {
+			t.Errorf("row %d is %d columns: %q", i, w, plain)
+		}
+	}
+}
+
+func TestPackChoicesSplitsOversizedChoice(t *testing.T) {
+	options := "[K]eep both · [r]eplace (deletes yours) · [s]kip them · [n]o"
+	for _, avail := range []int{17, 20, 27} {
+		for _, row := range packChoices(options, avail) {
+			if Width(row) > avail {
+				t.Errorf("avail %d: row %q is %d columns", avail, row, Width(row))
+			}
+		}
+	}
+}
+
+func TestPlainTextAndColorPrecedence(t *testing.T) {
+	t.Setenv("FSEND_PLAIN", "1")
+	t.Setenv("FORCE_COLOR", "1")
+	t.Setenv("NO_COLOR", "")
+	resetColorForTesting()
+	t.Cleanup(resetColorForTesting)
+	if got := PlainText("Sending · ok — wait… → done"); got != "Sending - ok - wait... -> done" {
+		t.Errorf("PlainText = %q", got)
+	}
+	if colorEnabled() {
+		t.Error("plain mode must win over FORCE_COLOR")
+	}
+	var buf bytes.Buffer
+	if ColorFor(&buf) {
+		t.Error("ColorFor must be false in plain mode")
+	}
+}
+
+func TestIsTTYRejectsDevNull(t *testing.T) {
+	f, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Skipf("open %s: %v", os.DevNull, err)
+	}
+	defer f.Close()
+	if IsTTY(f) {
+		t.Errorf("%s must not be treated as a terminal", os.DevNull)
+	}
+}

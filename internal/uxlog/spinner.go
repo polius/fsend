@@ -91,7 +91,7 @@ func StartSpinner(msg string, hint ...string) *Spinner {
 		// hint: nobody at a log file can press Ctrl-C. Stop will be a
 		// no-op. A stderr write failure is non-actionable from a UX
 		// helper, so the error is intentionally ignored.
-		_, _ = fmt.Fprintln(s.w, Marker(gSpin), s.msg)
+		_, _ = fmt.Fprintln(s.w, Marker(gSpin), PlainText(s.msg))
 		close(s.done)
 		return s
 	}
@@ -226,11 +226,23 @@ func wrapWords(text string, indent int) []string {
 	return wrapWordsAt(text, indent, terminalWidth(1<<16))
 }
 
+// Wrap breaks text at word boundaries for a terminal of width columns,
+// with each row indented by indent columns and no row wider than width-1.
+// A width <= 0 or a non-terminal (width query fails) leaves text whole.
+// Long words are split rather than allowed to overflow.
+func Wrap(text string, indent, width int) []string {
+	text = PlainText(text)
+	if width <= 0 {
+		return []string{text}
+	}
+	return wrapWordsAt(text, indent, width)
+}
+
 // wrapWordsAt is wrapWords for a given terminal width, in display columns.
 // A word wider than a whole row (a long host name, a deep path) is cut
 // across rows rather than left to run past the edge.
 func wrapWordsAt(text string, indent, width int) []string {
-	avail := max(20, width-1-indent)
+	avail := max(1, width-1-indent)
 	var rows []string
 	row, used := "", 0
 	for _, w := range strings.Fields(text) {
@@ -309,7 +321,7 @@ func (s *Spinner) SetMessage(msg string) {
 	s.msg = msg
 	s.mu.Unlock()
 	if !s.tty && changed {
-		_, _ = fmt.Fprintln(s.w, Marker(gSpin), msg)
+		_, _ = fmt.Fprintln(s.w, Marker(gSpin), PlainText(msg))
 	}
 }
 

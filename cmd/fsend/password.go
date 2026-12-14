@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -10,12 +11,36 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 
 	"golang.org/x/term"
 
 	"github.com/polius/fsend/internal/fserrors"
 	"github.com/polius/fsend/internal/uxlog"
 )
+
+// terminalRestore is the restore hook of a hidden-input read in progress,
+// called by the signal path before a force-quit so the terminal is never
+// left with echo off.
+var (
+	terminalRestoreMu sync.Mutex
+	terminalRestore   func()
+)
+
+func setTerminalRestore(fn func()) {
+	terminalRestoreMu.Lock()
+	terminalRestore = fn
+	terminalRestoreMu.Unlock()
+}
+
+func restoreTerminalState() {
+	terminalRestoreMu.Lock()
+	fn := terminalRestore
+	terminalRestoreMu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
 
 // stdinIsTTY reports whether stdin is an interactive terminal. A var (not
 // a plain call) so it can be swapped out in tests without faking fds.
@@ -60,6 +85,10 @@ func readPasswordHiddenCtx(ctx context.Context, label string, quiet bool) (strin
 	var oldState *term.State
 	if term.IsTerminal(fd) {
 		oldState, _ = term.GetState(fd)
+		if oldState != nil {
+			setTerminalRestore(func() { _ = term.Restore(fd, oldState) })
+			defer setTerminalRestore(nil)
+		}
 	}
 	type result struct {
 		pw  string
@@ -205,6 +234,72 @@ func generatePassword() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b[:]), nil
 }
 
+// readPasswordPending reads a hidden password when some bytes were already
+// typed during the background-colour query. It keeps echo off until the
+// line ends, then restores the terminal state.
+func readPasswordPending(ctx context.Context, fd int, pending []byte) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	old, err := term.GetState(fd)
+	if err == nil {
+		setTerminalRestore(func() { _ = term.Restore(fd, old) })
+		defer setTerminalRestore(nil)
+		if _, err := term.MakeRaw(fd); err != nil {
+			return "", err
+		}
+		defer func() { _ = term.Restore(fd, old) }()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	var buf []byte
+	var one [1]byte
+	// Read any complete line from pending bytes first, then wait for more
+	// only if the paste/typeahead did not include its terminator.
+	pr := bytes.NewReader(pending)
+	preserve := func() {
+		if pr.Len() > 0 {
+			rest := make([]byte, pr.Len())
+			_, _ = pr.Read(rest)
+			uxlog.StashPendingInput(rest)
+		}
+	}
+	r := io.MultiReader(pr, os.Stdin)
+	for {
+		n, rerr := r.Read(one[:])
+		if n == 1 {
+			c := one[0]
+			switch c {
+			case '\r', '\n':
+				if c == '\r' && pr.Len() > 0 {
+					if next, _ := pr.ReadByte(); next != '\n' {
+						_ = pr.UnreadByte()
+					}
+				}
+				preserve()
+				return strings.TrimRight(string(buf), "\r\n"), nil
+			case 0x03:
+				preserve()
+				return "", context.Canceled
+			case 0x7f, 0x08:
+				if len(buf) > 0 {
+					buf = buf[:len(buf)-1]
+				}
+			default:
+				buf = append(buf, c)
+			}
+		}
+		if rerr != nil {
+			preserve()
+			if rerr == io.EOF && len(buf) > 0 {
+				return strings.TrimRight(string(buf), "\r\n"), nil
+			}
+			return "", rerr
+		}
+	}
+}
+
 // readPasswordOnce performs a single hidden-input read. Returns "" with
 // no error on empty input so the caller can re-prompt without conflating
 // "empty" with "I/O failure".
@@ -212,6 +307,11 @@ func readPasswordOnce(ctx context.Context, label string) (string, error) {
 	uxlog.Entry(label)
 	fd := int(os.Stdin.Fd())
 	if term.IsTerminal(fd) {
+		if pending := uxlog.TakePendingInput(); len(pending) > 0 {
+			pw, err := readPasswordPending(ctx, fd, pending)
+			uxlog.Blank()
+			return pw, err
+		}
 		// Last gate before raw mode: past this point the read owns the
 		// terminal, and a cancel racing it would leave echo off at exit.
 		if err := ctx.Err(); err != nil {

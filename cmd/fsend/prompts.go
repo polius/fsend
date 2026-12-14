@@ -7,6 +7,8 @@ import (
 	"os"
 	"strings"
 	"sync"
+
+	"github.com/polius/fsend/internal/uxlog"
 )
 
 // readLine reads one line from r, trims trailing CR/LF, lowercases it,
@@ -84,9 +86,25 @@ var (
 // the sync.Once just guards construction.
 func stdinReader() *bufio.Reader {
 	stdinReaderOnce.Do(func() {
-		stdinReaderShared = bufio.NewReader(os.Stdin)
+		stdinReaderShared = bufio.NewReader(&pendingStdin{})
 	})
 	return stdinReaderShared
+}
+
+// pendingStdin feeds bytes preserved by the background-colour query to the
+// shared prompt reader before falling through to os.Stdin.
+type pendingStdin struct{ pending []byte }
+
+func (p *pendingStdin) Read(b []byte) (int, error) {
+	if len(p.pending) == 0 {
+		p.pending = uxlog.TakePendingInput()
+	}
+	if len(p.pending) > 0 {
+		n := copy(b, p.pending)
+		p.pending = p.pending[n:]
+		return n, nil
+	}
+	return os.Stdin.Read(b)
 }
 
 var (

@@ -212,8 +212,11 @@ works:
 | Route | When | How |
 |---|---|---|
 | **Local network** | Same network | Found over mDNS. The data never touches a server. |
-| **Direct** | Different networks | NAT hole punching, then peer to peer over QUIC. |
-| **Relay** | No direct path | The server forwards encrypted data it can't read. |
+| **Direct over internet** | Different networks | NAT hole punching, then peer to peer over QUIC. |
+| **Relay over internet** | No direct path | The server forwards encrypted data it can't read. |
+
+The path used is shown once per side before the transfer starts: on the
+sender's connected line and in the receiver's incoming-transfer line.
 
 The default server, `fsend.alzina.dev`, is free and best effort. The same
 binary lets you [run your own](docs/self-hosting.md).

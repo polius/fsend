@@ -47,6 +47,7 @@ var stderrPrinter = Printer{}
 
 // println writes one finished line.
 func (p Printer) println(line string) {
+	line = PlainText(line)
 	if p.w == nil {
 		printLine(line)
 		return
@@ -62,8 +63,9 @@ func (p Printer) println(line string) {
 // breaks between words, the continuation in the row's own column (2 for
 // the headline), so the terminal never wraps a line into column 0.
 func (p Printer) Status(glyph, text string) {
+	text = PlainText(text)
 	if p.w == nil {
-		text = wrapBlock(text, terminalWidth(0))
+		text = wrapBlockIndent(text, terminalWidth(0), visibleWidth(glyph)+1)
 	}
 	p.println(glyph + " " + text)
 }
@@ -72,12 +74,19 @@ func (p Printer) Status(glyph, text string) {
 // row from column 2, every other row from its own leading spaces. Width 0
 // (not a terminal) leaves the block as it is.
 func wrapBlock(text string, width int) string {
+	return wrapBlockIndent(text, width, len(colText))
+}
+
+// wrapBlockIndent is wrapBlock for a block whose first row starts at
+// firstIndent columns (the glyph plus its space: 2 on a terminal, wider when
+// plain mode uses [OK]/[FAIL]).
+func wrapBlockIndent(text string, width, firstIndent int) string {
 	if width <= 0 {
 		return text
 	}
 	rows := strings.Split(text, "\n")
 	for i, row := range rows {
-		indent, body := len(colText), row
+		indent, body := firstIndent, row
 		if i > 0 {
 			body = strings.TrimLeft(row, " ")
 			indent = len(row) - len(body)
@@ -88,7 +97,7 @@ func wrapBlock(text string, width int) string {
 		pad := strings.Repeat(" ", indent)
 		lead := pad
 		if i == 0 {
-			lead = "" // the glyph and its space fill columns 0 and 1
+			lead = "" // the caller prefixed the glyph and its space
 		}
 		rows[i] = lead + strings.Join(wrapWordsAt(body, indent, width), "\n"+pad)
 	}
@@ -98,6 +107,7 @@ func wrapBlock(text string, width int) string {
 // Line prints a neutral line: no glyph, text from column 2.
 // On a terminal it wraps like Status.
 func (p Printer) Line(text string) {
+	text = PlainText(text)
 	if p.w == nil {
 		text = wrapBlock(text, terminalWidth(0))
 	}
@@ -120,6 +130,7 @@ func LineCommand(label, cmd string) {
 // Note prints faint detail in column 2, under the line it belongs to.
 // On a terminal it wraps like Status.
 func (p Printer) Note(text string) {
+	text = PlainText(text)
 	if p.w == nil {
 		text = wrapBlock(text, terminalWidth(0))
 	}
@@ -129,16 +140,17 @@ func (p Printer) Note(text string) {
 // NoteWrapped is Note for a sentence that may be longer than the terminal
 // is wide: it breaks between words, every row a Note from column 2.
 func (p Printer) NoteWrapped(text string) {
+	text = PlainText(text)
 	for _, row := range wrapWords(text, len(colText)) {
 		p.Note(row)
 	}
 }
 
 // Item prints one row of a list, from column 4.
-func (p Printer) Item(text string) { p.println(ItemRow(text)) }
+func (p Printer) Item(text string) { p.println(ItemRow(PlainText(text))) }
 
 // Command prints the command to run on its own line, from column 6.
-func (p Printer) Command(text string) { p.println(CommandRow(text)) }
+func (p Printer) Command(text string) { p.println(CommandRow(PlainText(text))) }
 
 // Blank prints an empty line.
 func (p Printer) Blank() { p.println("") }
@@ -171,7 +183,8 @@ func Debug(text string) { stderrPrinter.Line("DEBUG: " + text) }
 // line first returns to column 0. Off a terminal nothing was echoed and no
 // carriage return is written.
 func StatusAfterInterrupt(glyph, text string) {
-	line := glyph + " " + wrapBlock(text, terminalWidth(0))
+	text = PlainText(text)
+	line := glyph + " " + wrapBlockIndent(text, terminalWidth(0), visibleWidth(glyph)+1)
 	if IsTTY(os.Stderr) {
 		line = "\r" + line
 	}
@@ -204,9 +217,13 @@ func CommandRow(text string) string { return colCommand + text }
 // go on rows of their own from column 2, broken only between choices, with
 // the cursor after the last.
 func Question(text, options string) {
+	text, options = PlainText(text), PlainText(options)
 	line := QuestionLine(text, options)
 	if w := terminalWidth(0); w > 0 && visibleWidth(line) >= w {
-		line = Ask() + " " + wrapBlock(text, w) + "\n" + colText + strings.Join(packChoices(options, w-1-len(colText)), "\n"+colText) + " "
+		ask := Ask()
+		indent := visibleWidth(ask) + 1
+		pad := strings.Repeat(" ", indent)
+		line = ask + " " + wrapBlockIndent(text, w, indent) + "\n" + pad + strings.Join(packChoices(options, w-1-indent), "\n"+pad) + " "
 	}
 	prompt(line)
 }
@@ -217,18 +234,30 @@ func packChoices(options string, avail int) []string {
 	const sep = " · "
 	var rows []string
 	row := ""
+	flush := func() {
+		if row != "" {
+			rows = append(rows, row)
+			row = ""
+		}
+	}
 	for _, c := range strings.Split(options, sep) {
+		if visibleWidth(c) > max(1, avail) {
+			flush()
+			rows = append(rows, wrapWordsAt(c, 0, max(1, avail)+1)...)
+			continue
+		}
 		switch {
 		case row == "":
 			row = c
 		case visibleWidth(row+sep+c) > avail:
-			rows = append(rows, row)
+			flush()
 			row = c
 		default:
 			row += sep + c
 		}
 	}
-	return append(rows, row)
+	flush()
+	return rows
 }
 
 // QuestionLine is Question's string form.
@@ -244,9 +273,11 @@ func QuestionLine(text, options string) string {
 //
 // A label too wide for the terminal wraps, the cursor after its last row.
 func Entry(label string) {
+	label = PlainText(label)
 	line := EntryLine(label)
 	if w := terminalWidth(0); w > 0 && visibleWidth(line) >= w {
-		line = Ask() + " " + wrapBlock(Prompt(strings.TrimRight(label, " ")), w) + " "
+		ask := Ask()
+		line = ask + " " + wrapBlockIndent(Prompt(strings.TrimRight(label, " ")), w, visibleWidth(ask)+1) + " "
 	}
 	prompt(line)
 }
@@ -259,6 +290,7 @@ func EntryLine(label string) string {
 // prompt writes a prompt line with no newline, wiping a live spinner's
 // frame first so the question starts in column 0.
 func prompt(line string) {
+	line = PlainText(line)
 	ttyMu.Lock()
 	defer ttyMu.Unlock()
 	if activeSpinner() != nil {

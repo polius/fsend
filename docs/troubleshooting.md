@@ -74,7 +74,7 @@ Run the same command again on the same device. The transfer
 
 ### Same network, but the transfer goes through the server
 
-The route shows `direct` or `relay` instead of `local network`. Run
+The route shows `direct over internet` or `relay over internet` instead of `local network`. Run
 `fsend doctor` on the **sending** machine:
 
 - **`firewall` shows `!`:** the firewall blocks fsend. The row prints
@@ -169,10 +169,12 @@ The link is broken, unreadable or loops. Fix it, or skip it with
 
 ## Performance
 
-The progress line ends with the route.
+The route is named once before the transfer starts (`local network`,
+`direct over internet`, or `relay over internet via <server>`), on the
+sender's connected line and in the receiver's incoming block.
 
-- **`relay`:** the data goes through the server, so its bandwidth is
-  the limit. It's used only when no direct path exists.
+- **`relay over internet`:** the data goes through the server, so its
+  bandwidth is the limit. It's used only when no direct path exists.
 - **Relay over TCP:** on networks that block UDP. Slower still.
 - **`local network`, but slow:** the sender's firewall may block TCP on
   fsend's port, so it uses the slower QUIC route. `fsend --debug` on the
@@ -188,6 +190,12 @@ The progress line ends with the route.
 
 A bug. Run again with `--debug` and
 [open an issue](https://github.com/polius/fsend/issues) with the output.
+
+### Could not save your config (`E062`)
+
+The config folder is not writable, or the disk is full. Check the folder
+named in the error, fix its permissions, or remove the old config file
+and run `fsend --connect <host:port>` again.
 
 ### Starting over
 

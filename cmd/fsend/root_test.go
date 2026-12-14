@@ -253,14 +253,15 @@ func TestRootCmd_PasswordHintSkippedUnderSend(t *testing.T) {
 		t.Fatalf("plain --password: got %v, want the misplaced-password hint", err)
 	}
 
-	// With --send the positional is a path: no hint, and still an ErrUsage.
+	// With --send the positional is a path: no hint, and the missing source
+	// is reported before any password prompt.
 	forced := rootCmd()
 	forced.SetArgs([]string{"--send", "--password", "secret", "report.pdf"})
 	forced.SetOut(io.Discard)
 	forced.SetErr(io.Discard)
 	err := forced.Execute()
-	if err == nil || !errors.Is(err, fserrors.ErrUsage) {
-		t.Fatalf("--send --password: got %v, want an ErrUsage", err)
+	if err == nil || !errors.Is(err, fserrors.ErrSourceNotFound) {
+		t.Fatalf("--send --password: got %v, want ErrSourceNotFound", err)
 	}
 	if strings.Contains(err.Error(), hint) {
 		t.Errorf("--send must not guess the positional is a password: %q", err.Error())

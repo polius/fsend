@@ -177,7 +177,7 @@ func rootCmd() *cobra.Command {
 	connectFlag.DefValue = ""
 
 	// Misc
-	c.Flags().BoolVar(&f.debug, "debug", false, "verbose logging to stderr")
+	c.PersistentFlags().BoolVar(&f.debug, "debug", false, "verbose logging to stderr")
 	// Acted on before cobra parses (see main): the help template is built
 	// — and flag-parse errors render — before RunE ever runs.
 	c.Flags().BoolVar(&f.update, "update", false, "update fsend to the latest release")
@@ -238,7 +238,7 @@ func completionCmd() *cobra.Command {
 			return fmt.Errorf("%w: unknown shell %q (expected one of: %s)", fserrors.ErrUsage, args[0], shells)
 		},
 	}
-	ht := boldHelpHeaders(completionHelpTemplate)
+	ht := boldHelpHeaders(uxlog.PlainText(completionHelpTemplate))
 	c.SetHelpTemplate(ht)
 	c.SetUsageTemplate(ht)
 	return c
@@ -353,6 +353,8 @@ MAINTENANCE
   fsend completion <shell>
                          Print a tab-completion script (bash, zsh, fish,
                          powershell)
+  Subcommands have their own flags; --quiet and --json apply to transfer
+  and maintenance commands (--json cannot be combined with --help/--version).
 
 ENVIRONMENT
   FSEND_CODE             The code to receive, kept out of the process list
@@ -380,7 +382,7 @@ EXIT STATUS
 // every --help — saves a round-trip when writing a bug report.
 func renderHelp(tpl string) string {
 	tpl = strings.Replace(tpl, "fsend —", "fsend "+version.Version+" —", 1)
-	return decorateHelpFlags(boldHelpHeaders(tpl))
+	return decorateHelpFlags(boldHelpHeaders(uxlog.PlainText(tpl)))
 }
 
 // helpCmd replaces cobra's help command, which printed the root page for
@@ -482,7 +484,7 @@ func startHere() {
 		}
 		return render(s)
 	}
-	_, _ = fmt.Fprintf(os.Stdout, `  %s — send files straight to another computer
+	_, _ = fmt.Fprintf(os.Stdout, uxlog.PlainText(`  %s — send files straight to another computer
 
   %s
     fsend %s
@@ -492,8 +494,7 @@ func startHere() {
 
   More: fsend %s   everything
         fsend %s   check your setup
-`,
-		paint(uxlog.Bold, "fsend"),
+`), paint(uxlog.Bold, "fsend"),
 		paint(uxlog.Bold, "Send a file"),
 		"report.pdf",
 		paint(uxlog.Bold, "Then, on the other machine"),
@@ -650,7 +651,7 @@ func dispatch(cmd *cobra.Command, f *flags) error {
 		if err := maintenanceGuard(cmd, f, "--update", false); err != nil {
 			return err
 		}
-		return runUpdate(f.check)
+		return runUpdateQuiet(f.check, f.quiet)
 	}
 	if f.uninstall {
 		// --yes stays allowed: it skips the uninstall confirmation.
@@ -794,6 +795,12 @@ func dispatch(cmd *cobra.Command, f *flags) error {
 	// terminal show the short "start here" screen; anywhere else (a pipe,
 	// CI, `fsend | less`) keep printing the full reference.
 	if len(f.posArgs) == 0 {
+		if f.quiet {
+			return nil
+		}
+		if f.json {
+			return fmt.Errorf("%w: nothing to send or receive (--json needs a transfer or maintenance command)", fserrors.ErrUsage)
+		}
 		if stdoutIsTTY() {
 			startHere()
 			return nil

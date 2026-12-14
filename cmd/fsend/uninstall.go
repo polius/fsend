@@ -19,6 +19,9 @@ import (
 // Config dir first because it's always writable; binary may live in a
 // privileged directory and need the user to escalate by hand.
 func runUninstall(f *flags) error {
+	if f.quiet && !f.yes {
+		return fmt.Errorf("%w: --quiet on --uninstall requires --yes (no prompt to answer otherwise)", fserrors.ErrUsage)
+	}
 	// A brew build has uninstall compiled out (see brew.go).
 	if brewBuild {
 		return fmt.Errorf("%w: uninstall it with: brew uninstall fsend", fserrors.ErrHomebrewManaged)
@@ -42,7 +45,9 @@ func runUninstall(f *flags) error {
 	if err := confirmUninstall(f); err != nil {
 		// "n" is an answer, not a failure: exit 0.
 		if errors.Is(err, errDeclined) {
-			uxlog.Status(uxlog.Info(), "Not uninstalled.")
+			if !f.quiet {
+				uxlog.Status(uxlog.Info(), "Not uninstalled.")
+			}
 			return nil
 		}
 		return err
@@ -52,7 +57,9 @@ func runUninstall(f *flags) error {
 	if cfgPath != "" {
 		dir := filepath.Dir(cfgPath)
 		if err := os.RemoveAll(dir); err == nil {
-			uxlog.Status(uxlog.Check(), "Removed config dir: "+dir)
+			if !f.quiet {
+				uxlog.Status(uxlog.Check(), "Removed config dir: "+dir)
+			}
 		} else if !errors.Is(err, os.ErrNotExist) {
 			uxlog.Status(uxlog.Warn(), fmt.Sprintf("Could not remove %s: %v", dir, err))
 		}
@@ -60,7 +67,7 @@ func runUninstall(f *flags) error {
 
 	binPath, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("locating fsend binary: %w", err)
+		return fmt.Errorf("%w: locating the fsend binary: %v", fserrors.ErrUninstallFailed, err)
 	}
 	// Resolve symlinks so we hit the actual binary, but also remember the
 	// raw path. A `~/.local/bin/fsend → /opt/fsend/fsend` install needs
@@ -82,10 +89,12 @@ func runUninstall(f *flags) error {
 			uxlog.Line("Delete it manually to finish: " + binPath)
 			return fserrors.ErrUninstallFailed
 		}
-		uxlog.Status(uxlog.Check(), "Removed binary: "+binPath)
-		uxlog.Line("fsend uninstalled.")
-		if keptPath {
-			uxlog.Line(fmt.Sprintf("Left %s on your PATH: other files live there.", filepath.Dir(binPath)))
+		if !f.quiet {
+			uxlog.Status(uxlog.Check(), "Removed binary: "+binPath)
+			uxlog.Line("fsend uninstalled.")
+			if keptPath {
+				uxlog.Line(fmt.Sprintf("Left %s on your PATH: other files live there.", filepath.Dir(binPath)))
+			}
 		}
 		return nil
 	}
@@ -95,20 +104,24 @@ func runUninstall(f *flags) error {
 		uxlog.Line("Remove it manually, possibly with sudo.")
 		return fserrors.ErrUninstallFailed
 	}
-	uxlog.Status(uxlog.Check(), "Removed binary: "+binPath)
+	if !f.quiet {
+		uxlog.Status(uxlog.Check(), "Removed binary: "+binPath)
+	}
 
 	// If the on-PATH name was a symlink, drop the dangling link too.
 	if rawPath != binPath {
-		if err := os.Remove(rawPath); err == nil {
+		if err := os.Remove(rawPath); err == nil && !f.quiet {
 			uxlog.Status(uxlog.Check(), "Removed symlink: "+rawPath)
 		}
 	}
 
-	uxlog.Line("fsend uninstalled.")
-	// Shell rc files are out of reach here (unlike Windows, where the
-	// helper strips the PATH entry itself), so point at the exact entry.
-	uxlog.Line(fmt.Sprintf("If your shell rc has a PATH entry for %s, remove it.", filepath.Dir(rawPath)))
-	uxlog.Line("Also remove any \"fsend completion\" line you added.")
+	if !f.quiet {
+		uxlog.Line("fsend uninstalled.")
+		// Shell rc files are out of reach here (unlike Windows, where the
+		// helper strips the PATH entry itself), so point at the exact entry.
+		uxlog.Line(fmt.Sprintf("If your shell rc has a PATH entry for %s, remove it.", filepath.Dir(rawPath)))
+		uxlog.Line("Also remove any \"fsend completion\" line you added.")
+	}
 	return nil
 }
 
@@ -157,11 +170,18 @@ func confirmUninstall(f *flags) error {
 	// markers (the • glyph has no pipe fallback), then the question behind
 	// the ? gutter.
 	uxlog.Line("This will remove:")
+	cols := uxlog.Columns()
+	fit := func(line string) string {
+		if cols > 0 {
+			return uxlog.Clip(line, max(1, cols-1-len(uxlog.ItemRow(""))))
+		}
+		return line
+	}
 	if binPath != "" {
-		uxlog.Item("- binary:     " + binPath)
+		uxlog.Item(fit("- binary:     " + placePath(binPath)))
 	}
 	if cfgDir != "" {
-		uxlog.Item("- config dir: " + cfgDir)
+		uxlog.Item(fit("- config dir: " + placePath(cfgDir)))
 	}
 	for {
 		uxlog.Question("Continue?", "[y/N]")
@@ -171,8 +191,7 @@ func confirmUninstall(f *flags) error {
 		}
 		if eof {
 			uxlog.Blank()
-			uxlog.Status(uxlog.Info(), "No input to answer the prompt — not uninstalling.")
-			return fserrors.ErrUserCancelled
+			return fmt.Errorf("%w: no input to answer the uninstall prompt; run fsend --uninstall --yes to uninstall", fserrors.ErrUsage)
 		}
 		switch line {
 		case "y", "yes":

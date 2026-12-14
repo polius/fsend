@@ -185,7 +185,7 @@ func firewalldCheck(zone, listAll string, readable bool, lan lanNet, probe udpPr
 	if !readable {
 		return unreadCheck(name, name+" is running; it won't show its rules without authorization",
 			"it won't show its rules, or whether TCP gets through, without authorization", probe).with(
-			"`sudo fsend doctor` reads them. fsend listens on UDP and TCP " + lanPorts + "; to open them:").run(fix...)
+			"sudo fsend doctor reads them. fsend listens on UDP and TCP " + lanPorts + "; to open them:").run(fix...)
 	}
 	udp, tcp, rejected := firewalldPorts(listAll, lan)
 	if rejected {
@@ -194,7 +194,7 @@ func firewalldCheck(zone, listAll string, readable bool, lan lanNet, probe udpPr
 		if zone != "" {
 			z = " --zone=" + zone
 		}
-		return portsCheck(name, udp, tcp, probe, detailLine{text: "a rich rule rejects them: `sudo firewall-cmd" + z + " --list-rich-rules` lists them, and --remove-rich-rule='<rule>' removes one"})
+		return portsCheck(name, udp, tcp, probe, detailLine{text: "a rich rule rejects them: sudo firewall-cmd" + z + " --list-rich-rules lists them, and --remove-rich-rule='<rule>' removes one"})
 	}
 	return portsCheck(name, udp, tcp, probe, noteRow("", "").with("to open them:").run(fix...).detail...)
 }

@@ -2,10 +2,14 @@ package uxlog
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/vbauerster/mpb/v8"
+	"github.com/vbauerster/mpb/v8/decor"
 )
 
 // silenceStderr redirects os.Stderr to /dev/null for the duration of the
@@ -31,7 +35,7 @@ func silenceStderr(t *testing.T) {
 // final Done() must return cleanly even when the bar reached 100 %.
 func TestProgress_KnownTotalLifecycle(t *testing.T) {
 	silenceStderr(t)
-	p := New(1000, false, "LAN")
+	p := New(1000, false)
 	p.Add(400)
 	p.Add(600)
 	p.Done()
@@ -43,7 +47,7 @@ func TestProgress_KnownTotalLifecycle(t *testing.T) {
 // than waiting forever for an Increment that will never come.
 func TestProgress_AbortBeforeComplete(t *testing.T) {
 	silenceStderr(t)
-	p := New(1000, false, "LAN")
+	p := New(1000, false)
 	p.Add(250) // partial — bar at 25 %
 	p.Done()   // must not hang
 }
@@ -55,7 +59,7 @@ func TestProgress_AbortBeforeComplete(t *testing.T) {
 // for the streaming-stdin work.
 func TestProgress_StreamingSetTotal(t *testing.T) {
 	silenceStderr(t)
-	p := New(0, false, "relay")
+	p := New(0, false)
 	p.Add(123)
 	p.Add(456)
 	p.SetTotal(579, true)
@@ -88,7 +92,7 @@ func TestProgress_PlainModeNoEscapes(t *testing.T) {
 	os.Stderr = f
 	t.Cleanup(func() { os.Stderr = orig; _ = f.Close() })
 
-	p := New(1000, false, "LAN")
+	p := New(1000, false)
 	p.Add(400)
 	p.Add(600)
 	p.Done()
@@ -116,7 +120,7 @@ func TestProgress_PlainModePartialSilent(t *testing.T) {
 	os.Stderr = f
 	t.Cleanup(func() { os.Stderr = orig; _ = f.Close() })
 
-	p := New(1000, false, "LAN")
+	p := New(1000, false)
 	p.Add(250)
 	p.Done()
 
@@ -172,18 +176,17 @@ func TestProgress_PlainModeLabelInLine(t *testing.T) {
 	}
 }
 
-// Plain mode carries the connection-route chip the same way — one line
-// per print, zero ANSI.
-func TestProgress_PlainModeRouteInLine(t *testing.T) {
+// Plain progress lines must not repeat the connection route: it was named
+// once in the pre-transfer line.
+func TestProgress_PlainModeNoRoute(t *testing.T) {
 	var buf bytes.Buffer
-	p := &plainProgress{w: &buf, total: 1000, start: time.Now().Add(-2 * time.Second), lastLine: time.Now().Add(-2 * time.Second), route: "relay"}
+	p := &plainProgress{w: &buf, total: 1000, start: time.Now().Add(-2 * time.Second), lastLine: time.Now().Add(-2 * time.Second)}
 	p.add(400)
 	out := buf.String()
-	if !strings.Contains(out, " · relay") {
-		t.Errorf("plain line missing route chip: %q", out)
-	}
-	if bytes.ContainsRune(buf.Bytes(), 0x1b) {
-		t.Errorf("plain line with route emitted ANSI escapes: %q", out)
+	for _, route := range []string{"local network", "direct over internet", "relay over internet"} {
+		if strings.Contains(out, route) {
+			t.Errorf("plain progress repeated route %q: %q", route, out)
+		}
 	}
 }
 
@@ -258,7 +261,7 @@ func TestProgress_PlainModePercentClampedLow(t *testing.T) {
 	}
 }
 
-// Priority is % > ETA > rate > counter > name > bar > route: a narrow row
+// Priority is % > ETA > rate > counter > name > bar: a narrow row
 // drops whole elements from the low end instead of letting mpb cut a number
 // mid-digit, and spare columns grow the bar, then the name.
 func TestLayout(t *testing.T) {
@@ -428,4 +431,43 @@ func TestRateChip_WaitsBeforeItStalls(t *testing.T) {
 func TestProgress_DropNilSafe(t *testing.T) {
 	var p *Progress
 	p.Drop()
+}
+
+// The track's requested width follows the live layout on every frame: zero
+// hides it, and a wider pane grows it for the next refresh.
+func TestLiveBarFillerFollowsLayout(t *testing.T) {
+	widths := []int{0, 10, 40}
+	call := 0
+	var got int
+	base := mpb.BarFillerFunc(func(w io.Writer, st decor.Statistics) error {
+		got = st.RequestedWidth
+		_, err := io.WriteString(w, "bar")
+		return err
+	})
+	f := liveBarFiller(func() barLayout {
+		w := widths[min(call, len(widths)-1)]
+		call++
+		return barLayout{bar: w}
+	}, base)
+	var buf bytes.Buffer
+	if err := f.Fill(&buf, decor.Statistics{RequestedWidth: 99}); err != nil {
+		t.Fatal(err)
+	}
+	if buf.Len() != 0 || got != 0 {
+		t.Errorf("bar 0: wrote %q, requested %d; want nothing drawn", buf.String(), got)
+	}
+	buf.Reset()
+	if err := f.Fill(&buf, decor.Statistics{RequestedWidth: 99}); err != nil {
+		t.Fatal(err)
+	}
+	if buf.String() != "bar" || got != 10 {
+		t.Errorf("bar 10: wrote %q, requested %d", buf.String(), got)
+	}
+	buf.Reset()
+	if err := f.Fill(&buf, decor.Statistics{RequestedWidth: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if buf.String() != "bar" || got != 40 {
+		t.Errorf("bar 40: wrote %q, requested %d", buf.String(), got)
+	}
 }

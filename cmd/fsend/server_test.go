@@ -356,14 +356,28 @@ func TestLogServerOverrides_Changed(t *testing.T) {
 	}
 }
 
+// The server help page must state the real default caps, not a stale "0 =
+// unlimited" that would contradict the startup config and self-hosting docs.
+func TestServerHelpDefaultsMatchCode(t *testing.T) {
+	for _, want := range []string{
+		fmt.Sprintf("Default %d; 0 =", defaultMaxSessionsPerIP),
+		fmt.Sprintf("Default %d; 0 =", defaultMaxNewSessionsPerMin),
+	} {
+		if !strings.Contains(serverHelpTemplate, want) {
+			t.Errorf("server help missing %q", want)
+		}
+	}
+}
+
 func TestLogServerReady(t *testing.T) {
 	var buf bytes.Buffer
-	logServerReady("1.20.0", "[::]:443", captureLogs(&buf))
+	logServerReady("1.20.0", ":8080", "[::]:443", captureLogs(&buf))
 	out := buf.String()
 	for _, want := range []string{
 		`msg="fsend server ready"`,
 		"version=1.20.0",
 		`pairing="TCP 443"`,
+		`pairing_listen=:8080`,
 		`relay="UDP 443"`,
 		`command="fsend doctor --server <host>"`,
 	} {
@@ -380,7 +394,7 @@ func TestLogServerReady(t *testing.T) {
 
 func TestLogServerReady_CustomRelayPort(t *testing.T) {
 	var buf bytes.Buffer
-	logServerReady("dev", "0.0.0.0:51820", captureLogs(&buf))
+	logServerReady("dev", ":8080", "0.0.0.0:51820", captureLogs(&buf))
 	if !strings.Contains(buf.String(), `relay="UDP 51820"`) {
 		t.Errorf("relay must use the bound UDP port:\n%s", buf.String())
 	}

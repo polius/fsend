@@ -142,3 +142,37 @@ func TestFetchLatest_RejectsOtherAnswers(t *testing.T) {
 		})
 	}
 }
+
+// Cached only reads the on-disk answer: no network call, even when the
+// cache is stale. Refresh updates the cache separately.
+func TestCachedAndRefresh(t *testing.T) {
+	origURL := latestURL
+	t.Cleanup(func() { latestURL = origURL })
+	dir := t.TempDir()
+	config.SetPathForTesting(filepath.Join(dir, "config.json"))
+	t.Cleanup(func() { config.SetPathForTesting("") })
+
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Header().Set("Location", "/polius/fsend/releases/tag/v8.8.8")
+		w.WriteHeader(http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+	latestURL = srv.URL + "/polius/fsend/releases/latest"
+
+	writeCache(cachePath(), cache{CheckedAt: time.Now().Add(-48 * time.Hour), Latest: "9.9.9"})
+	if latest, ok := Cached("1.0.0"); !ok || latest != "9.9.9" {
+		t.Fatalf("Cached = (%q, %v), want cached 9.9.9", latest, ok)
+	}
+	if hits != 0 {
+		t.Fatalf("Cached made %d network requests", hits)
+	}
+	Refresh(context.Background())
+	if hits == 0 {
+		t.Fatal("Refresh did not check the network")
+	}
+	if latest, ok := Cached("1.0.0"); !ok || latest != "8.8.8" {
+		t.Errorf("Cached after Refresh = (%q, %v), want 8.8.8", latest, ok)
+	}
+}

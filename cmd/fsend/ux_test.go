@@ -140,13 +140,13 @@ func TestDropNotice(t *testing.T) {
 	sendState = sessionState{}
 	sendState.setPeer("bobs-laptop")
 	sendState.setPct(52)
-	got := dropNotice(true, "abc-defg-jkm")
-	if want := "bobs-laptop stopped at 52%\n  To resume, rerun on that device: fsend abc-defg-jkm"; got != want {
-		t.Errorf("deliberate = %q, want %q", got, want)
+	head, label := dropNotice(true)
+	if head != "bobs-laptop stopped at 52%" || label != "To resume, rerun on that device:" {
+		t.Errorf("deliberate = (%q, %q)", head, label)
 	}
 	sendState = sessionState{}
-	if got := dropNotice(false, "abc-defg-jkm"); !strings.HasPrefix(got, "Lost contact with the receiver —") {
-		t.Errorf("unnamed lost contact = %q", got)
+	if head, _ := dropNotice(false); !strings.HasPrefix(head, "Lost contact with the receiver —") {
+		t.Errorf("unnamed lost contact = %q", head)
 	}
 }
 

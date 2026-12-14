@@ -4,10 +4,11 @@ All five encrypt by default and need no account. They differ in where
 they work, what a server learns, and how fast they are
 ([Speed](#speed)).
 
-> Checked against source code on 24 October 2026; fsend's PAKE rows
-> updated on 12 December 2026: fsend (CPaceOQUAKE, wire protocol 4),
-> croc v11.5.5 (PQ behaviour re-checked against v11.7.2),
-> magic-wormhole 0.24.0, sendme v0.37.1, LocalSend v1.18.2. Out of date?
+> Behaviour checked against source code on 24 October 2026 (fsend PAKE
+> rows updated 12 December 2026); speed and memory measured on
+> 14 December 2026 against the latest releases: fsend (CPaceOQUAKE, wire
+> protocol 4), croc v11.7.2, magic-wormhole 0.25.0, sendme v0.37.3,
+> LocalSend CLI v1.19.1. Out of date?
 > [Open an issue](https://github.com/polius/fsend/issues).
 
 ## At a glance
@@ -268,20 +269,20 @@ fsend is a command-line tool: one code, one receiver, by design.
 
 - **fsend:** this repository; see [architecture](architecture.md) and
   [security](security.md).
-- **croc** [v11.5.5](https://github.com/schollz/croc/tree/v11.5.5):
+- **croc** [v11.7.2](https://github.com/schollz/croc/tree/v11.7.2):
   `src/codephrase/codephrase.go` (word list, room hash),
   `src/croc/tailcat_negotiation.go` (128 MiB threshold),
   `src/tcp/defaults.go` (join caps), `disco.json` (relay ports).
 - **croc PQ** [`schollz/pqpake` v0.1.0](https://github.com/schollz/pqpake):
   README (draft-04 suites, application-level final confirmation,
   unaudited research software).
-- **magic-wormhole** [0.24.0](https://github.com/magic-wormhole/magic-wormhole/tree/0.24.0):
+- **magic-wormhole** [0.25.0](https://github.com/magic-wormhole/magic-wormhole/tree/0.25.0):
   `cli/cli.py`, `cli/public_relay.py`; its
   [threat model](https://magic-wormhole.readthedocs.io/en/latest/attacks.html)
   notes the 16-bit default has no rate limiting.
-- **sendme** [v0.37.1](https://github.com/n0-computer/sendme/tree/v0.37.1):
+- **sendme** [v0.37.3](https://github.com/n0-computer/sendme/tree/v0.37.3):
   `src/main.rs`, `Cargo.toml`, iroh's default relays.
-- **LocalSend** [v1.18.2](https://github.com/localsend/localsend/tree/v1.18.2):
+- **LocalSend** [v1.19.1](https://github.com/localsend/localsend/tree/v1.19.1):
   `app/lib/provider/network/webrtc/signaling_provider.dart`
   (`webRTCEnabled = false`: internet transfer is not enabled),
   `packages/core/src/http/client/` (rustls with the `ring` provider,

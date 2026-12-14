@@ -68,16 +68,13 @@ func runSend(f *flags, paths []string) error {
 	ctx, cancel := signalContext(f.quiet)
 	defer cancel()
 
-	if err := resolvePassword(ctx, f, true); err != nil {
-		return err
-	}
-
 	plan, err := collectPlan(f, paths)
 	if err != nil {
 		return err
 	}
 
-	// --preview lists what would be sent and stops — no code, no pairing.
+	// --preview lists what would be sent and stops — no code, no pairing,
+	// and no password prompt.
 	if f.preview {
 		if plan.mode != wire.ModeFiles {
 			return fmt.Errorf("%w: --preview only applies to file or folder sends", fserrors.ErrUsage)
@@ -88,14 +85,17 @@ func runSend(f *flags, paths []string) error {
 		return writeSendPreview(os.Stdout, plan.sources)
 	}
 
-	// Settle the terminal's background before the prompt draws (and
-	// before its read), as every other drawing path does.
+	// Settle the terminal's background before any prompt draws (and before
+	// its read), as every other drawing path does.
 	if !f.quiet {
 		uxlog.DetectTheme()
 	}
 	// Offer a newer release before a code exists: a "yes" ends the run
 	// (errUpdateDone) so nothing has been shown or shared yet.
 	if err := promptUpdate(ctx, f, "sending"); err != nil {
+		return err
+	}
+	if err := resolvePassword(ctx, f, true); err != nil {
 		return err
 	}
 
@@ -106,11 +106,9 @@ func runSend(f *flags, paths []string) error {
 	cfg := loadConfig(f.quiet)
 
 	if !f.quiet {
-		// Settle the terminal's background before anything draws (see
-		// uxlog.DetectTheme).
-		uxlog.DetectTheme()
 		for _, sk := range plan.walkSkips {
-			uxlog.Status(uxlog.Warn(), fmt.Sprintf("Skipping %s: %s", sk.Path, sk.Reason))
+			uxlog.Status(uxlog.Warn(), fmt.Sprintf("Skipping %s: %s",
+				sanitizeForDisplay(sk.Path, 160), sanitizeForDisplay(sk.Reason, 160)))
 		}
 	}
 	// A receiver that installs fresh pairs through the default server, so
@@ -135,6 +133,14 @@ func collectPlan(f *flags, paths []string) (*sendPlan, error) {
 		}
 		if b := filepath.Base(f.as); b != f.as || b == "." || b == ".." || strings.ContainsAny(f.as, `/\`) {
 			return nil, fmt.Errorf("%w: --as takes a file name, not a path: %q", fserrors.ErrUsage, f.as)
+		}
+		if strings.EqualFold(f.as, ".fsend") {
+			return nil, fmt.Errorf("%w: --as cannot be .fsend (reserved for partial downloads)", fserrors.ErrUsage)
+		}
+		for _, r := range f.as {
+			if unsafeDisplayRune(r) {
+				return nil, fmt.Errorf("%w: --as cannot contain control or invisible characters", fserrors.ErrUsage)
+			}
 		}
 	}
 
@@ -190,7 +196,7 @@ func collectPlan(f *flags, paths []string) (*sendPlan, error) {
 			name += "/"
 		}
 		plan.displayName = name
-		plan.label = name // shown as "Sending <name> · N files · …"
+		plan.label = sanitizeForDisplay(name, 128) // shown as "Sending <name> · N files · …"
 	default:
 		// Multiple paths, or a contents send (`fsend .`): no single wrapper
 		// name — describe it by count, like a multi-file transfer. label stays
@@ -325,7 +331,7 @@ func printSendArtifact(f *flags, c string, plan *sendPlan, installHint bool) *ux
 	switch {
 	case plan.mode == wire.ModeStream && plan.isText:
 	case plan.mode == wire.ModeStream && f.as != "":
-		head, detail = "Sending stdin as "+uxlog.Subject(f.as), "size unknown"
+		head, detail = "Sending stdin as "+uxlog.Subject(sanitizeForDisplay(f.as, 128)), "size unknown"
 	case plan.mode == wire.ModeStream:
 		head, detail = "Sending stdin", "size unknown"
 	default:
@@ -398,9 +404,9 @@ func senderPreview(sources []transfer.Source) []previewItem {
 		// origin link so the user sees it was a symlink — and so a size that
 		// repeats (link + its target both in the set) reads as intentional.
 		items = append(items, previewItem{
-			name: s.Entry.RelativePath,
+			name: sanitizeForDisplay(s.Entry.RelativePath, 128),
 			size: s.Entry.Size,
-			from: s.LinkTarget,
+			from: sanitizeForDisplay(s.LinkTarget, 128),
 		})
 	}
 	return items
@@ -416,7 +422,7 @@ func writeSendPreview(w io.Writer, sources []transfer.Source) error {
 		if s.Entry.Type == wire.EntryDir {
 			continue
 		}
-		_ = cw.Write([]string{s.Entry.RelativePath, strconv.FormatUint(s.Entry.Size, 10)})
+		_ = cw.Write([]string{csvSafe(s.Entry.RelativePath), strconv.FormatUint(s.Entry.Size, 10)})
 	}
 	cw.Flush()
 	return cw.Error()
@@ -442,8 +448,7 @@ type senderStats struct {
 // bar. Returns close, progress, onResume, onSkip, a stats getter, and
 // onStreamingEOF (latches the bar total once a stream EOFs). All callbacks
 // run on the single send-loop goroutine, so the counters need no locking.
-// pathInfo feeds the bar's route chip ("local network"/"direct"/"relay").
-func newSenderProgress(f *flags, plan *sendPlan, pathInfo connpath.Info) (closeFn func(), progressFn func(uint32, uint64), onResume func(uint32, uint64, uint64), onSkip func(uint32, bool), stats func() senderStats, onStreamingEOF func(uint32, uint64), resetCounts func()) {
+func newSenderProgress(f *flags, plan *sendPlan) (closeFn func(), progressFn func(uint32, uint64), onResume func(uint32, uint64, uint64), onSkip func(uint32, bool), stats func() senderStats, onStreamingEOF func(uint32, uint64), resetCounts func()) {
 	prev := make(map[uint32]uint64)
 	var s senderStats
 	var bar *uxlog.Progress
@@ -484,7 +489,7 @@ func newSenderProgress(f *flags, plan *sendPlan, pathInfo connpath.Info) (closeF
 	}
 	ensureBar := func() {
 		if bar == nil && !f.quiet && wantsBar(conv.Int64(plan.totalBytes), plan.mode == wire.ModeStream && !plan.isText) {
-			bar = uxlog.New(conv.Int64(plan.totalBytes), names != nil, pathInfo.BarTag())
+			bar = uxlog.New(conv.Int64(plan.totalBytes), names != nil)
 		}
 	}
 	// pos is the bar's position (resumed prefixes included), for the
@@ -564,7 +569,7 @@ func resumeNotice(offset, total uint64) string {
 // enough for 60 columns whatever the device name —
 //
 //	✓ Sent report.pdf to bobs-laptop
-//	  2.4 MB · 0.3 s · 7.0 MB/s · local network
+//	  2.4 MB · 0.3 s · 7.0 MB/s
 //	  8 already there · 3 kept by the receiver
 //
 // subject names what was sent when there is a single path (plan.label), so
@@ -573,7 +578,7 @@ func resumeNotice(offset, total uint64) string {
 // when anything arrived, and "Nothing sent" carries no glyph at all.
 // Partial skips without the kept flag stay neutral: an old receiver
 // doesn't report the distinction (wire.Decision.Kept).
-func printSendSummary(f *flags, subject string, total int64, s senderStats, elapsed time.Duration, path connpath.Info) {
+func printSendSummary(f *flags, subject string, total int64, s senderStats, elapsed time.Duration) {
 	if f.quiet {
 		return
 	}
@@ -598,7 +603,7 @@ func printSendSummary(f *flags, subject string, total int64, s senderStats, elap
 		glyph, headline = uxlog.Info(), "Nothing sent"
 	}
 	uxlog.Status(glyph, headline)
-	uxlog.Note(summaryDetail(total, s.moved, "sent", elapsed, path))
+	uxlog.Note(summaryDetail(total, s.moved, "sent", elapsed))
 	var exceptions []string
 	if s.verified > 0 && !s.allTransferred {
 		exceptions = append(exceptions, uxlog.CountNoun(s.verified, "file")+" verified (BLAKE3)")
@@ -742,32 +747,34 @@ func passwordMissNotice(err error) string {
 }
 
 // dropNotice is what a sender sees when its receiver goes away
-// mid-transfer: who, and how far it got, then — on a faint line of its own
-// so the code is never split by a wrap — the command that still works.
-func dropNotice(deliberate bool, code string) string {
+// mid-transfer: the headline (who, and how far it got) and the label for
+// the resume command, which the caller prints with LineCommand so the code
+// is never split by a wrap.
+func dropNotice(deliberate bool) (headline, label string) {
 	who := sendState.peerName()
 	at := ""
 	if p := sendState.percent(); p > 0 && p < 100 {
 		at = fmt.Sprintf(" at %d%%", p)
 	}
-	again := uxlog.Code("fsend " + code)
 	if deliberate {
 		if who == "" {
 			who = "The receiver"
 		}
-		return fmt.Sprintf("%s stopped%s\n%s%s", who, at, uxlog.Detail("To resume, rerun on that device: "), again)
+		return fmt.Sprintf("%s stopped%s", who, at), "To resume, rerun on that device:"
 	}
 	if who == "" {
 		who = "the receiver"
 	}
-	return fmt.Sprintf("Lost contact with %s%s — waiting\n%s%s", who, at, uxlog.Detail("To resume, rerun on that device: "), again)
+	return fmt.Sprintf("Lost contact with %s%s — waiting", who, at), "To resume, rerun on that device:"
 }
 
 // summaryDetail renders the numbers line shared by both summaries:
-// "209.7 MB · 4.5 s · 46.1 MB/s · local network". moved below total says
-// so ("50 MB of 200 MB sent") and bases the rate on moved alone — unless
-// the two round to the same figure, where the clause would only repeat it.
-func summaryDetail(total, moved int64, verb string, elapsed time.Duration, path connpath.Info) string {
+// "209.7 MB · 4.5 s · 46.1 MB/s". The route is not repeated here: it was
+// already named when the connection was established. moved below total
+// says so ("50 MB of 200 MB sent") and bases the rate on moved alone —
+// unless the two round to the same figure, where the clause would only
+// repeat it.
+func summaryDetail(total, moved int64, verb string, elapsed time.Duration) string {
 	// A stream's total is unknown up front (0); by summary time the moved
 	// count is the size — "0 B" for a 15 MB pipe would be a lie.
 	if moved > total {
@@ -784,7 +791,7 @@ func summaryDetail(total, moved int64, verb string, elapsed time.Duration, path 
 	if moved > 0 {
 		dur = uxlog.HumanDuration(elapsed)
 	}
-	return uxlog.Join(size, dur, uxlog.HumanRate(moved, elapsed), path.Tag())
+	return uxlog.Join(size, dur, uxlog.HumanRate(moved, elapsed))
 }
 
 // displayPath renders an absolute path as short as it stays unambiguous:
@@ -853,6 +860,7 @@ func signalContext(quiet bool) (context.Context, context.CancelFunc) {
 		// default action, so the terminal's flow control comes back first.
 		select {
 		case s := <-ch:
+			restoreTerminalState()
 			uxlog.RestoreFlowControl()
 			n := 2 // SIGINT
 			if sn, ok := s.(syscall.Signal); ok {
@@ -881,17 +889,18 @@ func signalContext(quiet bool) (context.Context, context.CancelFunc) {
 // read (skipped, reported now and listed at the end) or changed while being
 // read, plus an accessor for the skipped paths. Keyed by index, so a retry
 // that hits the same file doesn't count it twice.
-func sourceIssueHooks(f *flags, plan *sendPlan) (skipped func() []string, onSkipped func(uint32, error), onChanged func(uint32)) {
+func sourceIssueHooks(f *flags, plan *sendPlan) (skipped func() []string, countSkipped func() int, onSkipped func(uint32, error), onChanged func(uint32)) {
 	var mu sync.Mutex
 	paths := map[uint32]string{}
+	runtimeSeen := map[uint32]struct{}{}
 	// Entries the walk already left out, keyed from the top of the index
 	// space so they never meet a real file index.
 	for i, sk := range plan.walkSkips {
-		paths[^uint32(i)] = sk.Path + " — " + sk.Reason
+		paths[^uint32(i)] = sanitizeForDisplay(sk.Path, 160) + " — " + sanitizeForDisplay(sk.Reason, 160)
 	}
 	name := func(i uint32) string {
 		if int(i) < len(plan.sources) {
-			return displayPath(plan.sources[i].AbsPath)
+			return sanitizeForDisplay(displayPath(plan.sources[i].AbsPath), 160)
 		}
 		return fmt.Sprintf("#%d", i)
 	}
@@ -905,12 +914,19 @@ func sourceIssueHooks(f *flags, plan *sendPlan) (skipped func() []string, onSkip
 		sort.Strings(out)
 		return out
 	}
-	onSkipped = func(i uint32, err error) {
+	countSkipped = func() int {
 		mu.Lock()
-		paths[i] = name(i) + " — " + sourceErrReason(err)
+		defer mu.Unlock()
+		return len(runtimeSeen)
+	}
+	onSkipped = func(i uint32, err error) {
+		why := sanitizeForDisplay(sourceErrReason(err), 160)
+		mu.Lock()
+		paths[i] = name(i) + " — " + why
+		runtimeSeen[i] = struct{}{}
 		mu.Unlock()
 		if !f.quiet {
-			uxlog.Status(uxlog.Warn(), fmt.Sprintf("Skipped %s: %s", name(i), sourceErrReason(err)))
+			uxlog.Status(uxlog.Warn(), fmt.Sprintf("Skipped %s: %s", name(i), why))
 		}
 	}
 	onChanged = func(i uint32) {
@@ -918,7 +934,7 @@ func sourceIssueHooks(f *flags, plan *sendPlan) (skipped func() []string, onSkip
 			uxlog.Status(uxlog.Warn(), name(i)+" changed while it was being sent — the copy may be inconsistent")
 		}
 	}
-	return skipped, onSkipped, onChanged
+	return skipped, countSkipped, onSkipped, onChanged
 }
 
 // refusalHooks collects the entries the receiver refused because its system
@@ -948,7 +964,7 @@ func refusalHooks(plan *sendPlan) (list func() (rows []string, more int), on fun
 	on = func(i uint32, reason string) {
 		name := fmt.Sprintf("#%d", i)
 		if int(i) < len(plan.sources) {
-			name = plan.sources[i].Entry.RelativePath
+			name = sanitizeForDisplay(plan.sources[i].Entry.RelativePath, 160)
 		}
 		mu.Lock()
 		// The reason is peer-supplied text: sanitize it like a name.
@@ -992,10 +1008,35 @@ func printSkippedList(f *flags, cause string, rows []string, more int) {
 	// closing line never stands for a single file that has a row. (It can
 	// still say "1 more" for a file the receiver counted without naming.)
 	shown := uxlog.Shown(len(rows), skippedListRows)
+	cols := uxlog.Columns()
 	for _, r := range rows[:shown] {
-		uxlog.Item(r)
+		for _, line := range fitSkippedRow(r, cols) {
+			uxlog.Item(line)
+		}
 	}
 	if total > shown {
-		uxlog.Item(fmt.Sprintf("… and %d more", total-shown))
+		more := fmt.Sprintf("… and %d more", total-shown)
+		if cols > 0 {
+			more = uxlog.Clip(more, max(1, cols-1-len(uxlog.ItemRow(""))))
+		}
+		uxlog.Item(more)
 	}
+}
+
+// fitSkippedRow keeps a skipped-file row inside the pane: the name and its
+// reason stay on one row when both still fit, otherwise each gets a clipped
+// row of its own.
+func fitSkippedRow(row string, cols int) []string {
+	if cols <= 0 {
+		return []string{row}
+	}
+	avail := max(1, cols-1-len(uxlog.ItemRow("")))
+	if uxlog.Width(row) <= avail {
+		return []string{row}
+	}
+	name, reason, ok := strings.Cut(row, " — ")
+	if !ok {
+		return []string{uxlog.Clip(row, avail)}
+	}
+	return []string{uxlog.Clip(name, avail), uxlog.Clip(reason, avail)}
 }

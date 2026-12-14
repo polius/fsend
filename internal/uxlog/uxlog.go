@@ -60,7 +60,6 @@ type plainProgress struct {
 	label    string // current-file chip, "" when unset
 	fileI    int    // 1-based current file, 0 when unset
 	fileN    int    // total files, 0 when unset
-	route    string // connection tag chip, "" when unknown
 	win      rateWindow
 }
 
@@ -89,16 +88,13 @@ func (p *plainProgress) add(n int64) {
 				line += Sep + etaLabel(left) + " left"
 			}
 		}
-		if p.route != "" {
-			line += Sep + p.route
-		}
 		if p.label != "" {
 			line += Sep + p.label
 		}
 		if p.fileN > 0 {
 			line += fmt.Sprintf("%sfile %d/%d", Sep, p.fileI, p.fileN)
 		}
-		_, _ = fmt.Fprintln(p.w, Row(line))
+		_, _ = fmt.Fprintln(p.w, PlainText(Row(line)))
 		return
 	}
 	// Unknown total (stdin streams): a bare byte counter is all a long
@@ -108,10 +104,7 @@ func (p *plainProgress) add(n int64) {
 	if r := HumanRate(p.current, time.Since(p.start)); r != "" {
 		line += Sep + r
 	}
-	if p.route != "" {
-		line += Sep + p.route
-	}
-	_, _ = fmt.Fprintln(p.w, Row(line))
+	_, _ = fmt.Fprintln(p.w, PlainText(Row(line)))
 }
 
 func (p *plainProgress) setLabel(name string) {
@@ -361,6 +354,19 @@ func NotifyDisabled() bool {
 	return v != "" && v != "0" && v != "false"
 }
 
+// liveBarFiller sizes the track from the live layout on every frame, so a
+// mid-transfer resize re-flows the bar with the chips.
+func liveBarFiller(lay func() barLayout, base mpb.BarFiller) mpb.BarFiller {
+	return mpb.BarFillerFunc(func(w io.Writer, st decor.Statistics) error {
+		bar := lay().bar
+		if bar <= 0 {
+			return nil
+		}
+		st.RequestedWidth = bar
+		return base.Fill(w, st)
+	})
+}
+
 // New constructs a Progress that writes to stderr (the only sink the spec
 // allows for visual output).
 //
@@ -372,25 +378,22 @@ func NotifyDisabled() bool {
 // pass true only for multi-file transfers — a single file's name is
 // already in the pre-transfer block, so the columns go to the bar instead.
 //
-// route is the connection tag ("local network"/"direct"/"relay"), always
-// known before the first byte — data only flows on an established path.
-// Rendered as a dim chip so a long transfer stays honest about which
-// path it rides.
-func New(totalBytes int64, showNames bool, route string) *Progress {
+// The connection route is not rendered here: it was shown once when the
+// connection was established, so both the bar and plain progress lines
+// stay focused on bytes, rate and time.
+func New(totalBytes int64, showNames bool) *Progress {
 	// Plain mode for pipes/CI, and for terminals that report a 0×0
 	// window (some pty wrappers) — mpb discards every row at height 0.
 	width := terminalWidth(0)
 	if !renderTTY(os.Stderr) || width <= 0 {
 		return &Progress{plain: &plainProgress{
-			w: os.Stderr, total: totalBytes, lastLine: time.Now(), start: time.Now(), route: route,
+			w: os.Stderr, total: totalBytes, lastLine: time.Now(), start: time.Now(),
 		}}
 	}
-	// Only the bar's cap is fixed here (so it can't jiggle as chips come
-	// and go); every chip re-derives from the live width each refresh
-	// frame, so a mid-transfer resize re-flows by priority. A bar of 1 is
-	// "no track": the filler draws nothing narrower than its bounds. The
-	// route is not on the row: the "Connected" line above already says it.
-	bw := max(1, layout(width, totalBytes, showNames).bar)
+	// Every element — chips and the bar itself — re-derives from the live
+	// width each refresh frame, so a mid-transfer resize re-flows by
+	// priority. The route is not on the row: the "Connected" line above
+	// already says it.
 	lay := func() barLayout { return liveLayout(width, totalBytes, showNames) }
 
 	p := &Progress{}
@@ -530,9 +533,15 @@ func New(totalBytes int64, showNames bool, route string) *Progress {
 		)
 	}
 
+	// The filler takes the width the live layout booked for the track
+	// (zero when the layout has no room for one), so widening a terminal
+	// grows the bar and narrowing shrinks or hides it without overflow.
+	liveFiller := mpb.BarFillerMiddleware(func(base mpb.BarFiller) mpb.BarFiller {
+		return liveBarFiller(lay, base)
+	})
 	p.bar = p.mp.New(totalBytes,
 		style,
-		mpb.BarWidth(bw),
+		liveFiller,
 		// No padding around the track: it starts in column 2, the grid's
 		// text column, and the percentage brings its own spacing.
 		mpb.BarFillerTrim(),
@@ -758,9 +767,5 @@ func IsTTY(w io.Writer) bool {
 	if !ok {
 		return false
 	}
-	info, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return (info.Mode() & os.ModeCharDevice) != 0
+	return term.IsTerminal(int(f.Fd()))
 }

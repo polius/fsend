@@ -787,12 +787,12 @@ func linkViaInternet(ctx context.Context, f *flags, client *signaling.Client, jo
 		RemoteUfrag: joined.PeerIceCredentials.Ufrag,
 		RemotePwd:   joined.PeerIceCredentials.Pwd,
 		STUNAddr:    stunAddr,
-	}, false /* controlled */, f.debug)
+	}, false /* controlled */, f.debug && !f.quiet)
 	var probe *relayProbe
 	if iceErr == nil {
 		prep.discard()
 	} else {
-		if f.debug {
+		if f.debug && !f.quiet {
 			uxlog.Debug(fmt.Sprintf("ICE failed: %v", iceErr))
 		}
 		if ctx.Err() != nil {

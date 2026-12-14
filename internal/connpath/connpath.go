@@ -96,12 +96,14 @@ func FromICE(localType, remoteType string) Info {
 	return info
 }
 
-// Tag returns the compact path label used in summary lines and inline
-// chips: "local network", "direct", "relay [via <host>]".
+// Tag returns the path label used inline and in debug output:
+// "local network", "direct over internet", "relay over internet [via <host>]".
 //
-// One word per route everywhere (chips, summaries, bar, doctor) so the
-// vocabulary never drifts between surfaces. The labels deliberately
-// avoid "LAN", "STUN", and "TURN":
+// One phrase per route everywhere so the vocabulary never drifts between
+// surfaces. The route is shown once per side, when the connection is
+// established and before the transfer starts; it is not repeated in
+// summaries or progress lines. The labels deliberately avoid "LAN",
+// "STUN", and "TURN":
 //   - "local network" is everyday vocabulary; "LAN" sounds technical.
 //   - "direct" signals "no server in the middle." The old "Direct via
 //     STUN" read like a third-party intermediary (it isn't).
@@ -114,12 +116,12 @@ func (i Info) Tag() string {
 	case KindLocal:
 		return "local network"
 	case KindDirectNAT:
-		return "direct"
+		return "direct over internet"
 	case KindRelay:
 		if i.RelayAddr != "" {
-			return "relay via " + i.RelayAddr
+			return "relay over internet via " + i.RelayAddr
 		}
-		return "relay"
+		return "relay over internet"
 	default:
 		return "unknown"
 	}
@@ -138,41 +140,12 @@ func (i Info) Headline() string {
 	return i.Tag()
 }
 
-// Chip returns the lowercase mid-line form shown when the connection is
-// established: "Receiver connected (local network)" on the sender,
-// "Incoming from <peer> · direct" on the receiver.
-// Tag remains the standalone capitalized form for summary lines.
+// Chip returns the mid-line form shown when the connection is established:
+// "Receiver connected · local network" on the sender, "Incoming from <peer>
+// · direct over internet" on the receiver. This is the one place the route
+// appears during a normal transfer.
 func (i Info) Chip() string {
-	switch i.Kind {
-	case KindLocal:
-		return "local network"
-	case KindDirectNAT:
-		return "direct"
-	case KindRelay:
-		if i.RelayAddr != "" {
-			return "relay via " + i.RelayAddr
-		}
-		return "relay"
-	default:
-		return "unknown"
-	}
-}
-
-// BarTag is the compact route label shown as a chip on the progress
-// bar, so a long transfer stays honest about which path its bytes are
-// taking: local network / direct / relay. "" when the path was never
-// established.
-func (i Info) BarTag() string {
-	switch i.Kind {
-	case KindLocal:
-		return "local network"
-	case KindDirectNAT:
-		return "direct"
-	case KindRelay:
-		return "relay"
-	default:
-		return ""
-	}
+	return i.Tag()
 }
 
 // Detail returns the verbose ICE candidate trace for --debug output, e.g.

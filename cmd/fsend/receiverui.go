@@ -267,7 +267,7 @@ func (ui *receiverUI) promptAccept(h wire.SenderHello, summary transfer.Classify
 	case h.Mode == wire.ModeStream && h.IsText:
 		question = "Show the text?"
 	default:
-		question = "Save to " + uxlog.Subject(saveTargetLabel(ui.outDir))
+		question = "Save to " + uxlog.Subject(sanitizeForDisplay(saveTargetLabel(ui.outDir), 200))
 	}
 	// Files that already exist: one question covers both the accept and what
 	// to do with them, instead of a second prompt after "yes".
@@ -324,12 +324,17 @@ func (ui *receiverUI) askWithConflicts(question string, conflicts []transfer.Con
 	uxlog.Status(uxlog.Ask(), fmt.Sprintf("%s here already %s and %s",
 		uxlog.CountNoun(len(conflicts), "file"), pick(len(conflicts) == 1, "exists", "exist"), differVerb(len(conflicts))))
 	shown := uxlog.Shown(len(conflicts), preview)
-	rows := conflictRows(conflicts, names)
-	for _, r := range rows[:shown] {
+	cols := uxlog.Columns()
+	rows := conflictLines(conflicts, names, cols)
+	for _, r := range conflictLines(conflicts[:shown], names[:shown], cols) {
 		uxlog.Item(r)
 	}
 	if len(conflicts) > shown {
-		uxlog.Item(uxlog.Muted(fmt.Sprintf("… and %d more — l lists all %d", len(conflicts)-shown, len(conflicts))))
+		more := fmt.Sprintf("… and %d more — l lists all %d", len(conflicts)-shown, len(conflicts))
+		if cols > 0 {
+			more = uxlog.Clip(more, max(1, cols-1-len(uxlog.ItemRow(""))))
+		}
+		uxlog.Item(uxlog.Muted(more))
 	}
 	if allLocalNewer(conflicts) {
 		mine := pick(len(conflicts) == 1, "Yours is newer", "All of yours are newer")
@@ -360,7 +365,7 @@ func (ui *receiverUI) askWithConflicts(question string, conflicts []transfer.Con
 			}
 			continue
 		default:
-			uxlog.Line("Please answer k (keep both), r (replace), s (skip) or n (cancel).")
+			uxlog.Line("Please answer k (keep both), r (replace), s (skip) or n (no).")
 			continue
 		}
 		ui.mu.Lock()
@@ -474,6 +479,41 @@ func conflictRows(conflicts []transfer.Conflict, names []string) []string {
 	return rows
 }
 
+// conflictLines fits conflict rows to the terminal width. Wide panes keep
+// the aligned name/label columns; narrow ones clip the name to leave room
+// for the facts, or put the facts on a continuation row when even that
+// cannot fit.
+func conflictLines(conflicts []transfer.Conflict, names []string, cols int) []string {
+	if cols <= 0 {
+		return conflictRows(conflicts, names)
+	}
+	avail := max(1, cols-1-len(uxlog.ItemRow("")))
+	w := 0
+	maxLabel := 0
+	for i, c := range conflicts {
+		w = max(w, min(nameColumnCap, uxlog.Width(names[i])))
+		maxLabel = max(maxLabel, uxlog.Width(conflictLabel(c)))
+	}
+	if w+len(uxlog.Gap)+maxLabel <= avail {
+		return conflictRows(conflicts, names)
+	}
+	if avail >= 15 && maxLabel <= avail-len(uxlog.Gap)-8 {
+		nameBudget := avail - len(uxlog.Gap) - maxLabel
+		rows := make([]string, len(conflicts))
+		for i, c := range conflicts {
+			name := uxlog.Clip(names[i], nameBudget)
+			rows[i] = uxlog.PadRight(name, nameBudget) + uxlog.Gap + uxlog.Muted(conflictLabel(c))
+		}
+		return rows
+	}
+	rows := make([]string, 0, len(conflicts)*2)
+	for i, c := range conflicts {
+		rows = append(rows, uxlog.Clip(names[i], avail))
+		rows = append(rows, uxlog.Row(uxlog.Muted(uxlog.Clip(conflictLabel(c), max(1, avail-2)))))
+	}
+	return rows
+}
+
 func (ui *receiverUI) onResume(fileIndex uint32, offset, total uint64) {
 	ui.mu.Lock()
 	if offset > ui.prev[fileIndex] {
@@ -508,7 +548,7 @@ func (ui *receiverUI) ensureBar() {
 	}
 	stream := ui.hello != nil && ui.hello.Mode == wire.ModeStream && !ui.hello.IsText
 	if wantsBar(ui.bytesHint, stream) {
-		ui.bar = uxlog.New(ui.bytesHint, ui.names != nil, ui.pathInfo.BarTag())
+		ui.bar = uxlog.New(ui.bytesHint, ui.names != nil)
 	}
 }
 
@@ -528,7 +568,7 @@ func (ui *receiverUI) onConflictKept(string) {
 // the user's choice; finishReceive lists them and exits E050.
 func (ui *receiverUI) onEntrySkipped(rel, reason string) {
 	ui.mu.Lock()
-	ui.notSaved = append(ui.notSaved, sanitizeForDisplay(rel, 128)+" — "+reason)
+	ui.notSaved = append(ui.notSaved, sanitizeForDisplay(rel, 128)+" — "+sanitizeForDisplay(reason, 160))
 	ui.mu.Unlock()
 }
 
@@ -664,7 +704,7 @@ func printCancelKeptHint(f *flags, ui *receiverUI) {
 		ui.mu.Unlock()
 		cancelKept = &cancelState{
 			pct:     uxlog.Percent(total, hint),
-			partial: placePath(transfer.PartialDir(ui.outDir)),
+			partial: sanitizeForDisplay(placePath(transfer.PartialDir(ui.outDir)), 200),
 		}
 	}
 }
@@ -771,7 +811,7 @@ func finishReceive(f *flags, ui *receiverUI, elapsed time.Duration) error {
 				return err
 			}
 		}
-		printRecvSummary(f, "Received text", total, moved, verified, allTransferred, kept, 0, keptByChoice, elapsed, ui.pathInfo)
+		printRecvSummary(f, "Received text", total, moved, verified, allTransferred, kept, 0, keptByChoice, elapsed)
 	} else {
 		headline := ui.headline(h, files)
 		// With kept-back or skipped files the peer-supplied display name ("2
@@ -782,9 +822,9 @@ func finishReceive(f *flags, ui *receiverUI, elapsed time.Duration) error {
 			headline = ""
 		case (kept > 0 || len(skipped) > 0) && !ui.sink:
 			headline = fmt.Sprintf("Saved %d of %s to %s",
-				len(files), uxlog.CountNoun(len(files)+skippedSame+kept+len(skipped), "file"), saveTargetLabel(ui.outDir))
+				len(files), uxlog.CountNoun(len(files)+skippedSame+kept+len(skipped), "file"), sanitizeForDisplay(saveTargetLabel(ui.outDir), 200))
 		}
-		printRecvSummary(f, headline, total, moved, verified, allTransferred, kept, skippedSame, keptByChoice, elapsed, ui.pathInfo)
+		printRecvSummary(f, headline, total, moved, verified, allTransferred, kept, skippedSame, keptByChoice, elapsed)
 		printSkippedList(f, "", skipped, 0)
 		if !f.quiet {
 			for _, c := range changed {
@@ -934,14 +974,14 @@ func (ui *receiverUI) headline(h *wire.SenderHello, files []string) string {
 	// One file landed under the name it was offered as (a single-file or
 	// stream send): name the saved file itself, path and all.
 	if len(files) == 1 && h != nil &&
-		(h.Mode == wire.ModeStream || sanitizeForDisplay(h.DisplayName, 128) == filepath.Base(files[0])) {
-		return "Saved " + uxlog.Subject(placePath(files[0]))
+		(h.Mode == wire.ModeStream || sanitizeForDisplay(h.DisplayName, 128) == sanitizeForDisplay(filepath.Base(files[0]), 128)) {
+		return "Saved " + uxlog.Subject(sanitizeForDisplay(placePath(files[0]), 200))
 	}
 	name := ""
 	if h != nil && h.Mode != wire.ModeStream {
 		name = sanitizeForDisplay(h.DisplayName, 128)
 	}
-	dest := saveTargetLabel(ui.outDir)
+	dest := sanitizeForDisplay(saveTargetLabel(ui.outDir), 200)
 	if name == "" {
 		return "Saved to " + dest
 	}
@@ -954,7 +994,7 @@ func (ui *receiverUI) headline(h *wire.SenderHello, files []string) string {
 // unless the user chose to keep them at the prompt, which is their
 // decision, not a warning (no glyph, matching renderError's
 // errKeptByChoice).
-func printRecvSummary(f *flags, headline string, total, moved int64, verified int, allTransferred bool, kept, skippedSame int, keptByChoice bool, elapsed time.Duration, path connpath.Info) {
+func printRecvSummary(f *flags, headline string, total, moved int64, verified int, allTransferred bool, kept, skippedSame int, keptByChoice bool, elapsed time.Duration) {
 	if f.quiet {
 		return
 	}
@@ -995,11 +1035,11 @@ func printRecvSummary(f *flags, headline string, total, moved int64, verified in
 		uxlog.Status(glyph, uxlog.Join("Kept "+yours, upToDate, "nothing saved"))
 	case autoKept:
 		uxlog.Status(glyph, headline)
-		uxlog.Note(summaryDetail(total, moved, "received", elapsed, path))
+		uxlog.Note(summaryDetail(total, moved, "received", elapsed))
 		uxlog.Note(uxlog.Join(verifiedClause, "kept "+yours, upToDate))
 	default:
 		uxlog.Status(glyph, headline)
-		uxlog.Note(summaryDetail(total, moved, "received", elapsed, path))
+		uxlog.Note(summaryDetail(total, moved, "received", elapsed))
 		var exceptions []string
 		if verifiedClause != "" {
 			exceptions = append(exceptions, verifiedClause)
