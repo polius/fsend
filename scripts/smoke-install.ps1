@@ -91,6 +91,9 @@ try {
     Check "pinned install exits 0" ($LASTEXITCODE -eq 0)
     Check "binary installed" (Test-Path (Join-Path $p1 'fsend.exe'))
     Check "verification line" ($null -ne ($out | Where-Object { $_ -like '*verified*' }))
+    if (-not (Get-Command cosign -ErrorAction SilentlyContinue)) {
+        Check "missing cosign notice" ($null -ne ($out | Where-Object { $_ -like '*cosign not installed*' }))
+    }
     Check "verbose shows the steps" ($null -ne ($out | Where-Object { $_ -like '*downloading*' }))
     Check "outro printed" ($null -ne ($out | Where-Object { $_ -like "*fsend v$ver installed*" }))
 
@@ -146,6 +149,9 @@ try {
     Check "FSEND_UPDATE=1 trims the preamble" ($null -eq ($out | Where-Object { $_ -like '*currently installed*' }))
     Check "FSEND_UPDATE=1 trims the sign-off" ($null -eq ($out | Where-Object { $_ -like '*all options*' }))
     Check "FSEND_UPDATE=1 keeps the confirmation" ($null -ne ($out | Where-Object { $_ -like "*fsend v$ver installed*" }))
+    if (-not (Get-Command cosign -ErrorAction SilentlyContinue)) {
+        Check "FSEND_UPDATE=1 omits the duplicate missing-cosign notice" ($null -eq ($out | Where-Object { $_ -like '*cosign not installed*' }))
+    }
 
     # 7. with cosign on PATH the signature gates the install (stub cosign:
     # the real one needs a Sigstore-signed fixture).

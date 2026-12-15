@@ -20,8 +20,9 @@ FSEND_VERSION="${FSEND_VERSION:-latest}"
 # FSEND_PREFIX is the documented name (and what `fsend --update` sets to pin
 # the binary's directory); PREFIX is kept for older fsend releases.
 # FSEND_UPDATE (also set by `fsend --update`) trims the install-only parts
-# of the output — the "currently installed" preamble and the newcomer
-# sign-off — which fsend's own update narration already covers.
+# of the output — the missing-cosign notice, the "currently installed"
+# preamble and the newcomer sign-off — which fsend's own update narration
+# already covers.
 PREFIX="${FSEND_PREFIX:-${PREFIX:-}}"
 MODIFY_PATH=1
 VERBOSE=0
@@ -281,7 +282,13 @@ verify_checksum() {
 # bundle when cosign is present, aborts — never downgrade to checksum-only.
 # Returns 0 only if a signature was checked.
 verify_signature() {
-    command -v cosign >/dev/null 2>&1 || return 1
+    if ! command -v cosign >/dev/null 2>&1; then
+        # `fsend --update` already printed this notice before invoking us.
+        if [ "${FSEND_UPDATE:-}" != "1" ]; then
+            info "cosign not installed; release signature not verified — continuing with checksum verification"
+        fi
+        return 1
+    fi
     _bundle="$tmp/checksums.txt.sigstore.json"
     if ! fetch "${RELEASE_BASE}/download/${version}/checksums.txt.sigstore.json" "$_bundle" 2>/dev/null; then
         err "release $version has no signature bundle — refusing to install (cosign is installed)"

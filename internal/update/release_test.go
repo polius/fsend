@@ -46,7 +46,7 @@ func sumLine(body, name string) string {
 }
 
 // A missing cosign falls back to checksum verification only on every OS,
-// reporting signed=false so the caller can warn.
+// reporting signed=false so the caller can show a notice.
 func TestFetchInstaller_CosignFallback(t *testing.T) {
 	stubCosign(t, "", errors.New("not found"))
 	serveRelease(t, map[string]string{

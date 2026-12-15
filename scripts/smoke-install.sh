@@ -134,6 +134,8 @@ else
     [ -x "$H1/.local/bin/fsend" ] || fail "scenario1: binary not at \$HOME/.local/bin"
 fi
 grep -q "✓ checksum verified" "$WORK/out1" || fail "scenario1: no verification line"
+grep -q "cosign not installed; release signature not verified" "$WORK/out1" \
+    || fail "scenario1: no missing-cosign notice"
 grep -q "fsend v$VER installed" "$WORK/out1" || fail "scenario1: no outro line"
 grep -qF "export PATH=\"$H1/.local/bin:\$PATH\"" "$H1/.profile" \
     || fail "scenario1: PATH line not appended to .profile"
@@ -198,6 +200,8 @@ grep -q "all options" "$WORK/out5b" \
     && fail "scenario5: FSEND_UPDATE kept the newcomer sign-off"
 grep -q "installed" "$WORK/out5b" \
     || fail "scenario5: FSEND_UPDATE dropped the install confirmation too"
+grep -q "cosign not installed" "$WORK/out5b" \
+    && fail "scenario5: FSEND_UPDATE duplicated the missing-cosign notice"
 pass "reinstall reports currently installed version; FSEND_UPDATE=1 trims it"
 
 # 5b. the new binary is staged inside the prefix and renamed over the old
