@@ -9,22 +9,22 @@ require (
 	github.com/adrg/xdg v0.5.3
 	github.com/coder/websocket v1.8.16
 	github.com/klauspost/compress v1.20.5
-	github.com/mattn/go-runewidth v0.0.31
+	github.com/mattn/go-runewidth v0.0.32
 	github.com/oklog/ulid/v2 v2.1.2
 	github.com/pion/ice/v4 v4.4.10
 	github.com/pion/mdns/v2 v2.2.2
 	github.com/pion/stun/v4 v4.0.1
-	github.com/pion/transport/v5 v5.1.6
+	github.com/pion/transport/v5 v5.1.7
 	github.com/quic-go/quic-go v0.66.0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
 	github.com/vbauerster/mpb/v8 v8.17.0
 	github.com/zeebo/blake3 v0.3.0
-	golang.org/x/crypto v0.60.0
-	golang.org/x/net v0.63.0
+	golang.org/x/crypto v0.61.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sys v0.51.0
-	golang.org/x/term v0.48.0
-	golang.org/x/text v0.44.0
+	golang.org/x/term v0.49.0
+	golang.org/x/text v0.45.0
 )
 
 require (
