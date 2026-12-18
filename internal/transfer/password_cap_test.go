@@ -139,6 +139,79 @@ func TestEngine_OldReceiverPasswordRejected(t *testing.T) {
 	}
 }
 
+// A receiver that leaves the password prompt without answering must tell
+// the sender: the sender is blocked reading the response to its challenge,
+// and with no frame the whole retry waits out the connection timeouts.
+func TestReceiverPasswordHandshake_PromptAbandonedPostsError(t *testing.T) {
+	recvCtl, peerCtl := net.Pipe()
+	recv := &Streams{Control: recvCtl}
+	peer := &Streams{Control: peerCtl}
+
+	codes := make(chan wire.ErrorCode, 1)
+	go func() {
+		_ = wire.WriteControl(peer.Control, wire.TypePasswordChallenge, &wire.PasswordChallenge{})
+		var ef wire.ErrorFrame
+		if ft, err := wire.ReadControl(peer.Control, &ef); err == nil && ft == wire.TypeError {
+			codes <- ef.Code
+		}
+		_ = peer.Control.Close()
+	}()
+
+	promptErr := errors.New("no password supplied")
+	err := receiverPasswordHandshake(recv, RecvOptions{
+		PromptPass: func(int) (string, error) { return "", promptErr },
+	})
+	_ = recv.Control.Close()
+	if !errors.Is(err, promptErr) {
+		t.Fatalf("handshake = %v, want the prompt error", err)
+	}
+	select {
+	case got := <-codes:
+		if got != wire.ErrCodePasswordRequired {
+			t.Errorf("sender saw code %v, want ErrCodePasswordRequired", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("sender saw no error frame: it stays blocked until a timeout")
+	}
+}
+
+// End to end: a receiver whose prompt errors unblocks the sender at once
+// with ErrPasswordRequired (a retryable password miss), instead of leaving
+// it parked on a control read until the connection times out.
+func TestEngine_ReceiverPasswordPromptAbandonedUnblocksSender(t *testing.T) {
+	ctrlA, ctrlB := net.Pipe()
+	dataA, dataB := net.Pipe()
+	sender := &Streams{Control: ctrlA, Data: dataA}
+	receiver := &Streams{Control: ctrlB, Data: dataB}
+
+	sendDone := make(chan error, 1)
+	go func() {
+		sendDone <- Send(context.Background(), sender, SendOptions{
+			Mode: wire.ModeStream, Stream: strings.NewReader("hi"), IsText: true,
+			DisplayName: "text", Password: "secret",
+		})
+	}()
+
+	promptErr := errors.New("no input")
+	recvErr := Recv(context.Background(), receiver, RecvOptions{
+		TargetDir:  t.TempDir(),
+		PromptPass: func(int) (string, error) { return "", promptErr },
+	})
+	sender.Close()
+	receiver.Close()
+	if !errors.Is(recvErr, promptErr) {
+		t.Fatalf("recv = %v, want the prompt error", recvErr)
+	}
+	select {
+	case err := <-sendDone:
+		if !errors.Is(err, fserrors.ErrPasswordRequired) {
+			t.Fatalf("send = %v, want ErrPasswordRequired", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("sender stayed blocked after the receiver abandoned the prompt")
+	}
+}
+
 // The password key is bound to the password, session and nonce, and the
 // two confirmation tags are direction-separated.
 func TestPasswordKeyAndTagAreBound(t *testing.T) {
