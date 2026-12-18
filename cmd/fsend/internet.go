@@ -654,6 +654,17 @@ func dialRelay(ctx context.Context, client *signaling.Client, alloc *server.Rela
 	// Stable per side, so a re-dial (or the switch to TCP) reclaims this
 	// side's relay slot.
 	id := relay.PeerIDFor(roleToken)
+	// TCP first: the stream path measured ~2x the UDP relay for QUIC
+	// (99 vs 48 MB/s on loopback), so prefer it when the server offers it.
+	// UDP stays the fallback, and FSEND_RELAY_TRANSPORT=udp forces the old
+	// UDP-first behavior.
+	if alloc.TCPFallback && !forceRelayUDP() {
+		if pc, info, err := dialRelayTCP(ctx, client, sessionID, roleToken, tok, id); err == nil {
+			return pc, info, nil
+		} else if ctx.Err() != nil {
+			return nil, connpath.Info{}, ctx.Err()
+		}
+	}
 	var ws *wsPrep
 	if !forceRelayTCP() {
 		if alloc.TCPFallback {
@@ -700,6 +711,30 @@ func dialRelay(ctx context.Context, client *signaling.Client, alloc *server.Rela
 // forceRelayTCP skips the UDP relay. Undocumented test knob: the e2e suite
 // can't block UDP on loopback.
 func forceRelayTCP() bool { return os.Getenv("FSEND_RELAY_TRANSPORT") == "tcp" }
+
+// forceRelayUDP keeps the UDP-first order (the pre-TCP-first behavior), for
+// tests and for a deployment that must not put QUIC over TCP.
+func forceRelayUDP() bool { return os.Getenv("FSEND_RELAY_TRANSPORT") == "udp" }
+
+// dialRelayTCP registers with the relay over the WebSocket on the server's
+// HTTPS port: the same relay frames, carried by TCP. It measured about twice
+// the UDP relay's QUIC throughput on loopback, at the cost of TCP's
+// head-of-line blocking, which is why UDP stays the fallback.
+func dialRelayTCP(ctx context.Context, client *signaling.Client, sessionID, roleToken string, tok relay.Token, id relay.PeerID) (net.PacketConn, connpath.Info, error) {
+	wsURL, hdr := client.RelayWSEndpoint(sessionID, roleToken)
+	wctx, cancel := context.WithTimeout(ctx, relayTCPWait)
+	defer cancel()
+	link, err := relay.ConnectWS(wctx, wsURL, hdr)
+	if err != nil {
+		return nil, connpath.Info{}, err
+	}
+	pc, err := link.Register(wctx, tok, id)
+	if err != nil {
+		link.Close()
+		return nil, connpath.Info{}, err
+	}
+	return pc, connpath.FromRelay(client.ServerHost() + " over TCP"), nil
+}
 
 // dialRelayUDP registers with the relay over UDP. It returns
 // relay.ErrNoReply when the relay stays silent for relayUDPWait.
