@@ -220,7 +220,10 @@ func joinRace(ctx context.Context, client *signaling.Client, rendezvous string, 
 	// this code (yet) — rather than a reassuring "Connecting".
 	waitMsg := "No sender on this code yet — waiting"
 	if opts.retryClaimed {
-		waitMsg = "Waiting for the sender to reconnect"
+		// The dominant wait is the sender noticing the drop: QUIC's idle
+		// timeout (30 s) plus the re-accept grace. Say so, so the pause
+		// reads as detection, not as a hang.
+		waitMsg = "Waiting for the sender to reconnect (about 35 s if the transfer just dropped)"
 	}
 
 	deadline := time.Now().Add(opts.budget)
