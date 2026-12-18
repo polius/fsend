@@ -436,7 +436,7 @@ func TestSignal_ReceiverKilledCodeStaysLive(t *testing.T) {
 	}
 	_ = r1.Wait()
 
-	// Idle timeout (2 s) + two bounded re-accepts (15 s each) + backoff.
+	// Idle timeout (2 s) + bounded re-accepts (5 s each) + backoff.
 	if !waitForStderr(s, "Lost contact with", 60*time.Second) {
 		// Failed once on macOS CI with no retry notice at all: SIGQUIT
 		// makes the stuck sender print its goroutines, to show where.

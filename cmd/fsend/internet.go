@@ -221,9 +221,12 @@ func joinRace(ctx context.Context, client *signaling.Client, rendezvous string, 
 	waitMsg := "No sender on this code yet — waiting"
 	if opts.retryClaimed {
 		// The dominant wait is the sender noticing the drop: QUIC's idle
-		// timeout (30 s) plus the re-accept grace. Say so, so the pause
-		// reads as detection, not as a hang.
-		waitMsg = "Waiting for the sender to reconnect (about 35 s if the transfer just dropped)"
+		// timeout plus the bounded re-accepts before it re-pairs. Derive
+		// the bound from the constants so it can't go stale (the idle
+		// timeout is env-tunable in tests).
+		wait := quicconn.QuicConfig().MaxIdleTimeout +
+			time.Duration(retry.DefaultAttempts-1)*reacceptTimeout
+		waitMsg = fmt.Sprintf("Waiting for the sender to reconnect (about %s if the transfer just dropped)", uxlog.HumanDuration(wait))
 	}
 
 	deadline := time.Now().Add(opts.budget)
