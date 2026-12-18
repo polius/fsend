@@ -41,7 +41,7 @@ func (c *cutConn) Write(p []byte) (int, error) {
 // errors and the offset the transfer resumed from (0 when it didn't).
 func attempt(t *testing.T, src, dst string, cutAfter int64, checksum bool) (resumedAt uint64, se, re error) {
 	t.Helper()
-	sources, err := Walk([]string{src}, nil)
+	sources, err := Walk([]string{src}, nil, LinkPreserve)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +241,7 @@ func TestRetry_ChecksumRootsComeFromTheFirstSend(t *testing.T) {
 	if _, se, re := attempt(t, root, dst, 0, true); se != nil || re != nil {
 		t.Fatalf("first run: send=%v recv=%v", se, re)
 	}
-	sources, err := Walk([]string{root}, nil)
+	sources, err := Walk([]string{root}, nil, LinkPreserve)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -527,7 +527,7 @@ func TestSend_PrefixHashingEndsWithTheConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = f.Close()
-	sources, err := Walk([]string{src}, nil)
+	sources, err := Walk([]string{src}, nil, LinkPreserve)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -605,7 +605,7 @@ func BenchmarkRetryAfterDrop(b *testing.B) {
 	if err := os.WriteFile(src, randBytes(size), 0o644); err != nil {
 		b.Fatal(err)
 	}
-	sources, err := Walk([]string{src}, nil)
+	sources, err := Walk([]string{src}, nil, LinkPreserve)
 	if err != nil {
 		b.Fatal(err)
 	}

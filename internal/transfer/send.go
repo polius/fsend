@@ -192,6 +192,17 @@ func sendFiles(ctx context.Context, s *Streams, opts SendOptions, peerCaps wire.
 	if len(opts.Sources) > maxListingEntries {
 		return fmt.Errorf("%w: %d entries, the limit is %d", fserrors.ErrTooManyEntries, len(opts.Sources), maxListingEntries)
 	}
+	// An old receiver reads any unknown entry type as an attack and refuses
+	// the whole listing, so say why now, on the control channel, instead of
+	// letting it fail mid-listing.
+	if !peerCaps.Has(wire.CapSymlinks) {
+		for i := range opts.Sources {
+			if opts.Sources[i].Entry.Type == wire.EntrySymlink {
+				declineTransfer(s, wire.ErrCodeProtocolError, "the receiver can't preserve links; rerun with --links=follow")
+				return fmt.Errorf("%w: the receiver can't preserve links; rerun with --links=follow", fserrors.ErrIncompatibleVersion)
+			}
+		}
+	}
 	if err := sendListing(s.Control, opts.Sources, peerCaps.Has(wire.CapCompressedListing)); err != nil {
 		return fmt.Errorf("send: listing: %w", err)
 	}

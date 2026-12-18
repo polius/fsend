@@ -26,20 +26,31 @@ type Source struct {
 	LinkTarget string
 }
 
+// LinkPolicy says what a send does with a symlink found in its tree.
+type LinkPolicy uint8
+
+const (
+	// LinkPreserve sends the link itself: the receiver recreates it and
+	// never follows it. The tree round-trips exactly (dangling links and
+	// links to folders included) and no target outside the tree is read.
+	LinkPreserve LinkPolicy = iota
+	// LinkFollow sends what the link points at, walking a linked folder
+	// like a real one. An unresolvable link costs that entry when it was
+	// found in a folder, and fails the send when the user named it.
+	LinkFollow
+	// LinkSkip leaves links out and lists them with the other skips.
+	LinkSkip
+)
+
 // Walk expands CLI arguments into an ordered Source list — files and
-// directories (recursively). Symlinks are followed to their target content:
-// fsend is a send tool, so the recipient receives the pointed-to file/dir, not
-// a dangling link. A symlink whose target is unreadable or cyclic is a hard
-// error (ErrUnsendableSymlink); so is a missing target named on the command
-// line, while one found in a folder — the top level of a contents send
-// (`fsend .`) included — is skipped (WalkReport lists it). No file contents
-// are read here; the BLAKE3 root is computed inline at send time.
+// directories (recursively), and links per links. No file contents are read
+// here; the BLAKE3 root is computed inline at send time.
 //
 // RelativePath is rooted at each argument's base name, so `~/proj/foo` lands
 // as `foo/...`. Duplicate roots are rejected up front; case-only pairs are
 // sent, and the receiver decides by its own filesystem whether they collide.
-func Walk(paths []string, excludes []string) ([]Source, error) {
-	out, _, err := WalkReport(paths, excludes)
+func Walk(paths []string, excludes []string, links LinkPolicy) ([]Source, error) {
+	out, _, err := WalkReport(paths, excludes, links)
 	return out, err
 }
 
@@ -49,13 +60,11 @@ type WalkSkip struct {
 	Reason string
 }
 
-// WalkReport is Walk that also returns what it skipped: a dangling symlink
-// found in a folder (node_modules/.bin is full of them) costs that entry, as
-// an unreadable file does, instead of stopping the send — at any depth, so
-// `fsend .` treats the links at its top level as `fsend dir` treats those
-// in dir. One named on the command line is still an error (E036): the user
-// pointed at it.
-func WalkReport(paths []string, excludes []string) (out []Source, skips []WalkSkip, err error) {
+// WalkReport is Walk that also returns what it skipped: a link or unreadable
+// entry found in a folder costs that entry, as an unreadable file does,
+// instead of stopping the send. One named on the command line is still an
+// error (E036): the user pointed at it.
+func WalkReport(paths []string, excludes []string, links LinkPolicy) (out []Source, skips []WalkSkip, err error) {
 	if len(paths) == 0 {
 		return nil, nil, fmt.Errorf("walk: no paths provided")
 	}
@@ -91,7 +100,7 @@ func WalkReport(paths []string, excludes []string) (out []Source, skips []WalkSk
 				if err != nil {
 					return nil, nil, fmt.Errorf("walk: lstat %s: %w", cAbs, err)
 				}
-				if err := addEntry(&out, &skips, seen, nil, "", cAbs, c.Name(), cst, m, false); err != nil {
+				if err := addEntry(&out, &skips, seen, nil, "", cAbs, c.Name(), cst, m, links, false); err != nil {
 					return nil, nil, err
 				}
 			}
@@ -123,7 +132,7 @@ func WalkReport(paths []string, excludes []string) (out []Source, skips []WalkSk
 			return nil, nil, fmt.Errorf("%w: %s and %s would both arrive as %q — rename one before sending", fserrors.ErrUsage, prev, raw, root)
 		}
 		roots[root] = raw
-		if err := addEntry(&out, &skips, seen, nil, "", abs, root, st, m, true); err != nil {
+		if err := addEntry(&out, &skips, seen, nil, "", abs, root, st, m, links, true); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -143,7 +152,7 @@ func WalkReport(paths []string, excludes []string) (out []Source, skips []WalkSk
 // symlink-derived file carry its true origin for the preview annotation.
 // named marks an entry the user named on the command line, as opposed to
 // one found in a folder: a broken link is an error only when named.
-func addEntry(out *[]Source, skips *[]WalkSkip, seen map[string]string, stack []os.FileInfo, srcPrefix, abs, rel string, st os.FileInfo, m excludeMatcher, named bool) error {
+func addEntry(out *[]Source, skips *[]WalkSkip, seen map[string]string, stack []os.FileInfo, srcPrefix, abs, rel string, st os.FileInfo, m excludeMatcher, links LinkPolicy, named bool) error {
 	if m.match(rel) {
 		return nil
 	}
@@ -157,17 +166,35 @@ func addEntry(out *[]Source, skips *[]WalkSkip, seen map[string]string, stack []
 		seen[rel] = rel
 	}
 
-	// Follow symlinks to their target. os.Stat resolves the whole chain (and
-	// reports ELOOP for a self-referential one); a missing or unreadable
-	// target is a hard stop. linkTarget is the raw target of a direct symlink.
+	// Handle a symlink per the send's policy. Preserving sends the link
+	// itself: no target is read, so nothing outside the tree is opened and
+	// a cycle cannot exist. Following resolves it below, as before.
 	linkTarget := ""
 	if st.Mode()&os.ModeSymlink != 0 {
 		target, _ := os.Readlink(abs)
+		switch links {
+		case LinkSkip:
+			*skips = append(*skips, WalkSkip{Path: filepath.ToSlash(rel), Reason: "link (--links=skip)"})
+			return nil
+		case LinkPreserve:
+			*out = append(*out, Source{
+				Entry: wire.ListingEntry{
+					RelativePath: filepath.ToSlash(rel),
+					ModTimeSec:   st.ModTime().Unix(),
+					Mode:         uint32(st.Mode().Perm()),
+					Type:         wire.EntrySymlink,
+					LinkTarget:   target,
+				},
+				AbsPath:    abs,
+				LinkTarget: target,
+			})
+			return nil
+		}
 		linkTarget = target
 		resolved, err := os.Stat(abs)
 		if err != nil {
-			if !named && errors.Is(err, fs.ErrNotExist) {
-				*skips = append(*skips, WalkSkip{Path: filepath.ToSlash(rel), Reason: "broken link to " + target})
+			if !named {
+				*skips = append(*skips, WalkSkip{Path: filepath.ToSlash(rel), Reason: linkSkipReason(target, err)})
 				return nil
 			}
 			return symlinkError(rel, target, err)
@@ -204,7 +231,11 @@ func addEntry(out *[]Source, skips *[]WalkSkip, seen map[string]string, stack []
 		if linkTarget != "" {
 			for _, anc := range stack {
 				if os.SameFile(st, anc) {
-					return fmt.Errorf("%w: %s → %s loops back into the transfer", fserrors.ErrUnsendableSymlink, rel, linkTarget)
+					if named {
+						return fmt.Errorf("%w: %s → %s loops back into the transfer", fserrors.ErrUnsendableSymlink, rel, linkTarget)
+					}
+					*skips = append(*skips, WalkSkip{Path: filepath.ToSlash(rel), Reason: "link loops back to an ancestor: " + linkTarget})
+					return nil
 				}
 			}
 		}
@@ -222,7 +253,7 @@ func addEntry(out *[]Source, skips *[]WalkSkip, seen map[string]string, stack []
 			if err != nil {
 				return fmt.Errorf("walk: lstat %s: %w", cAbs, err)
 			}
-			if err := addEntry(out, skips, seen, stack, src, cAbs, cRel, cst, m, false); err != nil {
+			if err := addEntry(out, skips, seen, stack, src, cAbs, cRel, cst, m, links, false); err != nil {
 				return err
 			}
 		}
@@ -256,6 +287,18 @@ func fileKind(m os.FileMode) string {
 		return "device"
 	default:
 		return "special file"
+	}
+}
+
+// linkSkipReason describes an unresolvable link left out of a folder send.
+func linkSkipReason(target string, err error) string {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return "broken link to " + target
+	case errors.Is(err, fs.ErrPermission):
+		return "cannot read link target " + target + " (permission denied)"
+	default:
+		return "cannot resolve link to " + target + ": " + err.Error()
 	}
 }
 

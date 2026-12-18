@@ -42,7 +42,7 @@ func tcpPair(tb testing.TB) (net.Conn, net.Conn) {
 
 func benchTransfer(tb testing.TB, src []string, dst string) {
 	tb.Helper()
-	sources, err := Walk(src, nil)
+	sources, err := Walk(src, nil, LinkPreserve)
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func BenchmarkStream(b *testing.B) {
 	if err := os.WriteFile(p, data, 0o644); err != nil {
 		b.Fatal(err)
 	}
-	sources, err := Walk([]string{p}, nil)
+	sources, err := Walk([]string{p}, nil, LinkPreserve)
 	if err != nil {
 		b.Fatal(err)
 	}

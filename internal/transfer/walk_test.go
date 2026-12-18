@@ -28,6 +28,58 @@ func bySrcRel(srcs []Source) map[string]Source {
 	return m
 }
 
+// Preserve sends links as links: no target is read, a folder link is not
+// descended, and dangling, looping and absolute ones are just entries.
+func TestWalk_PreserveSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "real", "inner.txt"), []byte("xyz"))
+	mkSymlink(t, "real", filepath.Join(dir, "dir-link"))
+	mkSymlink(t, "real/inner.txt", filepath.Join(dir, "file-link"))
+	mkSymlink(t, "nowhere", filepath.Join(dir, "dangling"))
+	mkSymlink(t, dir, filepath.Join(dir, "loop"))
+
+	srcs, skips, err := WalkReport([]string{dir}, nil, LinkPreserve)
+	if err != nil {
+		t.Fatalf("preserve must not resolve links: %v", err)
+	}
+	if len(skips) != 0 {
+		t.Errorf("skips = %+v, want none", skips)
+	}
+	by := bySrcRel(srcs)
+	base := filepath.Base(dir)
+	for name, want := range map[string]string{
+		"dir-link": "real", "file-link": "real/inner.txt", "dangling": "nowhere", "loop": dir,
+	} {
+		s, ok := by[base+"/"+name]
+		// The target is carried verbatim, so it keeps the platform's
+		// separators (Windows stores and returns backslashes).
+		if !ok || s.Entry.Type != wire.EntrySymlink || filepath.ToSlash(s.Entry.LinkTarget) != filepath.ToSlash(want) {
+			t.Errorf("%s = %+v, want a link to %q", name, s.Entry, want)
+		}
+	}
+	if _, ok := by[base+"/dir-link/inner.txt"]; ok {
+		t.Error("preserve must not descend into a folder link")
+	}
+}
+
+// Skip leaves links out, lists them, and sends everything else.
+func TestWalk_SkipLinks(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "a.txt"), []byte("a"))
+	mkSymlink(t, "a.txt", filepath.Join(dir, "l"))
+
+	srcs, skips, err := WalkReport([]string{dir}, nil, LinkSkip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(srcs) != 2 { // the folder and a.txt
+		t.Errorf("sources = %d, want the folder and a.txt", len(srcs))
+	}
+	if len(skips) != 1 || skips[0].Path != filepath.Base(dir)+"/l" {
+		t.Errorf("skips = %+v, want the link", skips)
+	}
+}
+
 // A symlink to a sibling file is followed: it travels as a regular file with
 // the target's content/size, LinkTarget records the origin, and no symlink
 // entry is emitted. The target is still sent under its own name (no dedup).
@@ -38,7 +90,7 @@ func TestWalk_FollowsSymlinkToFile(t *testing.T) {
 	}
 	mkSymlink(t, "file1.txt", filepath.Join(dir, "file2"))
 
-	srcs, err := Walk([]string{dir}, nil)
+	srcs, err := Walk([]string{dir}, nil, LinkFollow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +132,7 @@ func TestWalk_FollowsSymlinkToDir(t *testing.T) {
 	}
 	mkSymlink(t, "real", filepath.Join(dir, "alias"))
 
-	srcs, err := Walk([]string{dir}, nil)
+	srcs, err := Walk([]string{dir}, nil, LinkFollow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +162,7 @@ func TestWalk_FollowsSymlinkOutsideSet(t *testing.T) {
 	dir := t.TempDir()
 	mkSymlink(t, filepath.Join(ext, "secret"), filepath.Join(dir, "ptr"))
 
-	srcs, err := Walk([]string{dir}, nil)
+	srcs, err := Walk([]string{dir}, nil, LinkFollow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +177,7 @@ func TestWalk_BrokenSymlinkInsideFolderSkipped(t *testing.T) {
 	dir := t.TempDir()
 	mkSymlink(t, "does-not-exist", filepath.Join(dir, "dangling"))
 
-	srcs, skips, err := WalkReport([]string{dir}, nil)
+	srcs, skips, err := WalkReport([]string{dir}, nil, LinkFollow)
 	if err != nil {
 		t.Fatalf("a broken link inside a folder must not stop the walk: %v", err)
 	}
@@ -147,7 +199,7 @@ func TestWalk_DanglingSymlinkArgErrors(t *testing.T) {
 	target := filepath.FromSlash("/nope/gone")
 	mkSymlink(t, target, link)
 
-	_, err := Walk([]string{link}, nil)
+	_, err := Walk([]string{link}, nil, LinkFollow)
 	if !errors.Is(err, fserrors.ErrUnsendableSymlink) {
 		t.Fatalf("want ErrUnsendableSymlink, got %v", err)
 	}
@@ -168,7 +220,7 @@ func TestWalk_BrokenSymlinkAtTopOfContentsSendSkipped(t *testing.T) {
 	mkSymlink(t, "also-gone", filepath.Join(dir, "sub", "inner"))
 	contents := dir + string(os.PathSeparator) + "."
 
-	srcs, skips, err := WalkReport([]string{contents}, nil)
+	srcs, skips, err := WalkReport([]string{contents}, nil, LinkFollow)
 	if err != nil {
 		t.Fatalf("a broken link at the top of a contents send must not stop it: %v", err)
 	}
@@ -192,7 +244,7 @@ func TestWalk_BrokenSymlinkAtTopOfContentsSendSkipped(t *testing.T) {
 		{filepath.Join(dir, "a.txt"), filepath.Join(dir, "dangling")},
 		{contents, filepath.Join(dir, "sub", "inner")},
 	} {
-		if _, _, err := WalkReport(args, nil); !errors.Is(err, fserrors.ErrUnsendableSymlink) {
+		if _, _, err := WalkReport(args, nil, LinkFollow); !errors.Is(err, fserrors.ErrUnsendableSymlink) {
 			t.Errorf("WalkReport(%v) = %v, want E036 for the link named directly", args, err)
 		}
 	}
@@ -200,24 +252,47 @@ func TestWalk_BrokenSymlinkAtTopOfContentsSendSkipped(t *testing.T) {
 	// Nothing but broken links: nothing to list, and both are reported.
 	only := t.TempDir()
 	mkSymlink(t, "gone", filepath.Join(only, "x"))
-	srcs, skips, err = WalkReport([]string{only + string(os.PathSeparator) + "."}, nil)
+	srcs, skips, err = WalkReport([]string{only + string(os.PathSeparator) + "."}, nil, LinkFollow)
 	if err != nil || len(srcs) != 0 || len(skips) != 1 {
 		t.Errorf("a folder of broken links: sources=%d skips=%d err=%v, want 0, 1, nil", len(srcs), len(skips), err)
 	}
 }
 
-// A symlink that points back into an ancestor directory must be reported as a
-// cycle rather than recursing forever.
-func TestWalk_CycleErrors(t *testing.T) {
+// A symlink that points back into an ancestor directory must not recurse
+// forever. Following costs that entry (a skip), never the whole send;
+// preserving never follows, so no cycle can exist at all.
+func TestWalk_CycleSkippedInFolder(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	mkSymlink(t, dir, filepath.Join(dir, "sub", "up")) // up -> the root we're walking
 
-	_, err := Walk([]string{dir}, nil)
-	if !errors.Is(err, fserrors.ErrUnsendableSymlink) {
-		t.Fatalf("want ErrUnsendableSymlink (cycle), got %v", err)
+	srcs, skips, err := WalkReport([]string{dir}, nil, LinkFollow)
+	if err != nil {
+		t.Fatalf("a cycle inside a folder must not stop the walk: %v", err)
+	}
+	if len(skips) != 1 || !strings.Contains(skips[0].Reason, "loops back") {
+		t.Errorf("skips = %+v, want the looping link", skips)
+	}
+	for _, s := range srcs {
+		if strings.HasSuffix(s.Entry.RelativePath, "/up/") || strings.Contains(s.Entry.RelativePath, "/up/") {
+			t.Errorf("walked through the cycle: %s", s.Entry.RelativePath)
+		}
+	}
+
+	srcs, skips, err = WalkReport([]string{dir}, nil, LinkPreserve)
+	if err != nil || len(skips) != 0 {
+		t.Fatalf("preserve: err=%v skips=%+v", err, skips)
+	}
+	var got *Source
+	for i := range srcs {
+		if srcs[i].Entry.Type == wire.EntrySymlink {
+			got = &srcs[i]
+		}
+	}
+	if got == nil || got.Entry.LinkTarget != dir {
+		t.Errorf("preserve should carry the link itself: %+v", got)
 	}
 }
 
@@ -229,7 +304,7 @@ func TestWalk_ExcludeSkipsBrokenSymlink(t *testing.T) {
 	}
 	mkSymlink(t, "gone", filepath.Join(dir, "dangling"))
 
-	if _, err := Walk([]string{dir}, []string{"dangling"}); err != nil {
+	if _, err := Walk([]string{dir}, []string{"dangling"}, LinkFollow); err != nil {
 		t.Fatalf("excluding the broken link should allow the send: %v", err)
 	}
 }
@@ -240,12 +315,12 @@ func TestWalk_CaseOnlyPairAllowedDuplicateRefused(t *testing.T) {
 	a, b := t.TempDir(), t.TempDir()
 	writeFile(t, filepath.Join(a, "Notes.txt"), []byte("1"))
 	writeFile(t, filepath.Join(b, "notes.txt"), []byte("2"))
-	if _, err := Walk([]string{filepath.Join(a, "Notes.txt"), filepath.Join(b, "notes.txt")}, nil); err != nil {
+	if _, err := Walk([]string{filepath.Join(a, "Notes.txt"), filepath.Join(b, "notes.txt")}, nil, LinkPreserve); err != nil {
 		t.Fatalf("case-only pair rejected: %v", err)
 	}
 	c := t.TempDir()
 	writeFile(t, filepath.Join(c, "Notes.txt"), []byte("3"))
-	if _, err := Walk([]string{filepath.Join(a, "Notes.txt"), filepath.Join(c, "Notes.txt")}, nil); err == nil {
+	if _, err := Walk([]string{filepath.Join(a, "Notes.txt"), filepath.Join(c, "Notes.txt")}, nil, LinkPreserve); err == nil {
 		t.Fatal("two roots arriving under one name must be refused")
 	}
 }

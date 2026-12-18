@@ -34,7 +34,7 @@ func (l *eventLog) String() string {
 func TestSend_AcceptedFiresAfterTheReceiverDecides(t *testing.T) {
 	src := t.TempDir()
 	writeFile(t, filepath.Join(src, "f.txt"), []byte("data"))
-	sources, err := Walk([]string{filepath.Join(src, "f.txt")}, nil)
+	sources, err := Walk([]string{filepath.Join(src, "f.txt")}, nil, LinkPreserve)
 	if err != nil {
 		t.Fatal(err)
 	}

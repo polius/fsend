@@ -45,7 +45,7 @@ func TestTransfer_AllocationDoesNotGrowWithTheBytesMoved(t *testing.T) {
 	if err := os.WriteFile(file, bytes.Repeat(random, size>>20), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	sources, err := Walk([]string{file}, nil)
+	sources, err := Walk([]string{file}, nil, LinkPreserve)
 	if err != nil {
 		t.Fatal(err)
 	}

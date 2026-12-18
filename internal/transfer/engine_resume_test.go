@@ -188,7 +188,7 @@ func TestEngine_StreamToSink(t *testing.T) {
 func TestEngine_EmptyFileToSink(t *testing.T) {
 	src := t.TempDir()
 	writeFile(t, filepath.Join(src, "empty.bin"), nil)
-	sources, err := Walk([]string{filepath.Join(src, "empty.bin")}, nil)
+	sources, err := Walk([]string{filepath.Join(src, "empty.bin")}, nil, LinkPreserve)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +262,7 @@ func TestEngine_FolderToSinkIsTar(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "empty"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	sources, err := Walk([]string{root}, nil)
+	sources, err := Walk([]string{root}, nil, LinkPreserve)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +349,7 @@ func TestEngine_SourceGrowsDuringTransfer(t *testing.T) {
 	writeFile(t, sp, original)
 
 	// Walk captures the size now...
-	sources, err := Walk([]string{sp}, nil)
+	sources, err := Walk([]string{sp}, nil, LinkPreserve)
 	if err != nil {
 		t.Fatal(err)
 	}

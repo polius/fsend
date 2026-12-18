@@ -21,12 +21,13 @@ import (
 // so `fsend --out - <code> | tar x` works.
 func recvFilesToSink(ctx context.Context, s *Streams, hello *wire.SenderHello, entries []wire.ListingEntry, opts RecvOptions) error {
 	single := len(entries) == 1 && entries[0].Type == wire.EntryFile
+	allowLinks := hello.Caps.Has(wire.CapSymlinks) && opts.caps().Has(wire.CapSymlinks)
 	names := make([]string, len(entries))
 	seen := make(map[string]struct{}, len(entries))
 	summary := ClassifySummary{Total: len(entries)}
 	for i, e := range entries {
-		if !e.Type.Valid() {
-			declineTransfer(s, wire.ErrCodeListingInvalid, "only files and folders are accepted")
+		if !e.Type.Valid() || (e.Type == wire.EntrySymlink && !allowLinks) {
+			declineTransfer(s, wire.ErrCodeListingInvalid, "only files, folders and negotiated links are accepted")
 			return fmt.Errorf("%w: peer sent an entry of type %d (%q)", fserrors.ErrPathTraversal, e.Type, e.RelativePath)
 		}
 		rel, err := SanitizeRelativePath(e.RelativePath)
@@ -56,6 +57,25 @@ func recvFilesToSink(ctx context.Context, s *Streams, hello *wire.SenderHello, e
 		if e.Type != wire.EntryDir {
 			summary.Files = append(summary.Files, SummaryEntry{Index: e.Index, RelativePath: e.RelativePath,
 				Size: e.Size, Status: "new", Type: e.Type})
+		}
+	}
+	// The tar is extracted by another program that may follow links, so the
+	// archive must not contain an entry under a link entry (the tar attack),
+	// exactly as the on-disk receiver refuses it.
+	var links []int
+	for i, e := range entries {
+		if e.Type == wire.EntrySymlink {
+			links = append(links, i)
+		}
+	}
+	if len(links) > 0 {
+		native := make([]string, len(names))
+		for i := range names {
+			native[i] = filepath.FromSlash(names[i])
+		}
+		if err := checkLinksChildless(native, links); err != nil {
+			declineTransfer(s, wire.ErrCodeListingInvalid, "an entry lives under a link")
+			return err
 		}
 	}
 	if opts.Accept != nil && !opts.Accept(*hello, summary) {
@@ -124,8 +144,11 @@ func streamTar(ctx context.Context, s *Streams, entries []wire.ListingEntry, nam
 		e := entries[i]
 		h := &tar.Header{Name: names[i], Mode: int64(e.Mode & 0o777), ModTime: time.Unix(e.ModTimeSec, 0),
 			Typeflag: tar.TypeReg, Size: conv.Int64(e.Size), Format: tar.FormatPAX}
-		if e.Type == wire.EntryDir {
+		switch e.Type {
+		case wire.EntryDir:
 			h.Typeflag, h.Name, h.Size = tar.TypeDir, names[i]+"/", 0
+		case wire.EntrySymlink:
+			h.Typeflag, h.Linkname, h.Size = tar.TypeSymlink, e.LinkTarget, 0
 		}
 		return tw.WriteHeader(h)
 	}

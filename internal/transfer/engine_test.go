@@ -45,7 +45,7 @@ func runTransfer(t *testing.T, sendOpts SendOptions, recvOpts RecvOptions) (send
 // fileTransfer sends srcDir's contents into dstDir and returns both errors.
 func fileTransfer(t *testing.T, srcPaths []string, dstDir string, mutate func(*RecvOptions)) (error, error) {
 	t.Helper()
-	sources, err := Walk(srcPaths, nil)
+	sources, err := Walk(srcPaths, nil, LinkPreserve)
 	if err != nil {
 		t.Fatalf("Walk: %v", err)
 	}
@@ -173,7 +173,7 @@ func TestEngine_SourceShrinksMidSend(t *testing.T) {
 	src, dst := t.TempDir(), t.TempDir()
 	sp := filepath.Join(src, "growing.bin")
 	writeFile(t, sp, randBytes(3*wire.MaxChunkSize))
-	sources, err := Walk([]string{sp}, nil)
+	sources, err := Walk([]string{sp}, nil, LinkPreserve)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +238,7 @@ func TestEngine_DotSendsContentsNotWrapper(t *testing.T) {
 	// Walk(".") with cwd = src must root entries at their own names, never at
 	// src's basename.
 	t.Chdir(src)
-	sources, err := Walk([]string{"."}, nil)
+	sources, err := Walk([]string{"."}, nil, LinkPreserve)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -586,7 +586,7 @@ func TestEngine_UnreadableSourceSkippedRestArrive(t *testing.T) {
 	writeFile(t, gone, randBytes(1024))
 	keep := randBytes(wire.MaxChunkSize + 3)
 	writeFile(t, filepath.Join(src, "tree", "keep.bin"), keep)
-	sources, err := Walk([]string{filepath.Join(src, "tree")}, nil)
+	sources, err := Walk([]string{filepath.Join(src, "tree")}, nil, LinkPreserve)
 	if err != nil {
 		t.Fatalf("Walk: %v", err)
 	}
@@ -622,7 +622,7 @@ func passwordTransfer(t *testing.T, senderPass string, mutate func(*RecvOptions)
 	src := t.TempDir()
 	dst = t.TempDir()
 	writeFile(t, filepath.Join(src, "gated.txt"), []byte("payload"))
-	sources, err := Walk([]string{filepath.Join(src, "gated.txt")}, nil)
+	sources, err := Walk([]string{filepath.Join(src, "gated.txt")}, nil, LinkPreserve)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -828,7 +828,7 @@ func TestEngine_FileModeHonoursUmask(t *testing.T) {
 	_ = os.Chmod(filepath.Join(src, "t", "open.sh"), 0o777)
 	_ = os.Chmod(filepath.Join(src, "t", "none.txt"), 0o000)
 	t.Cleanup(func() { _ = os.Chmod(filepath.Join(src, "t", "none.txt"), 0o644) })
-	sources, err := Walk([]string{filepath.Join(src, "t")}, nil)
+	sources, err := Walk([]string{filepath.Join(src, "t")}, nil, LinkPreserve)
 	if err != nil {
 		t.Fatal(err)
 	}

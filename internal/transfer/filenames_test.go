@@ -260,7 +260,7 @@ func TestWalkReport_SkipsDanglingLinksInsideFolders(t *testing.T) {
 	if err := os.Symlink("../gone/cli.js", link); err != nil {
 		t.Fatal(err)
 	}
-	srcs, skips, err := WalkReport([]string{root}, nil)
+	srcs, skips, err := WalkReport([]string{root}, nil, LinkFollow)
 	if err != nil {
 		t.Fatalf("WalkReport = %v", err)
 	}
@@ -272,7 +272,7 @@ func TestWalkReport_SkipsDanglingLinksInsideFolders(t *testing.T) {
 			t.Errorf("the broken link is still in the listing")
 		}
 	}
-	if _, _, err := WalkReport([]string{link}, nil); !errors.Is(err, fserrors.ErrUnsendableSymlink) {
+	if _, _, err := WalkReport([]string{link}, nil, LinkFollow); !errors.Is(err, fserrors.ErrUnsendableSymlink) {
 		t.Errorf("a broken link named directly = %v, want E036", err)
 	}
 }

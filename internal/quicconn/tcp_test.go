@@ -82,7 +82,7 @@ func TestTCP_LoopbackTransfer(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(src, "payload.bin"), payload, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	items, err := transfer.Walk([]string{filepath.Join(src, "payload.bin")}, nil)
+	items, err := transfer.Walk([]string{filepath.Join(src, "payload.bin")}, nil, transfer.LinkPreserve)
 	if err != nil {
 		t.Fatal(err)
 	}

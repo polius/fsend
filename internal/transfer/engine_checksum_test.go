@@ -13,7 +13,7 @@ import (
 
 func checksumTransfer(t *testing.T, srcPaths []string, dstDir string, mutate func(*RecvOptions)) (error, error) {
 	t.Helper()
-	sources, err := Walk(srcPaths, nil)
+	sources, err := Walk(srcPaths, nil, LinkPreserve)
 	if err != nil {
 		t.Fatalf("Walk: %v", err)
 	}
