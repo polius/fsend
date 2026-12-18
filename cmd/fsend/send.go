@@ -511,13 +511,16 @@ func newSenderProgress(f *flags, plan *sendPlan) (closeFn func(), progressFn fun
 		func(fi uint32, b uint64) {
 			ensureBar()
 			setLabel(fi)
-			// Clamp: on a retry the sender can report a byte count below the
-			// prior attempt's high-water mark (prev persists across attempts),
-			// and unsigned subtraction would wrap into a huge negative bar.
-			d := uint64(0)
-			if b > prev[fi] {
-				d = b - prev[fi]
+			// Never move the mark back: on a retry the sender can report a
+			// byte count below the prior attempt's high-water mark (a file
+			// restarted from 0, or resumed below what an earlier attempt
+			// sent). Those bytes were already counted, and counting them
+			// again pushed the bar and the summary's moved total past the
+			// file size.
+			if b <= prev[fi] {
+				return
 			}
+			d := b - prev[fi]
 			prev[fi] = b
 			bar.Add(int64(d))
 			advance(int64(d))
@@ -549,7 +552,8 @@ func newSenderProgress(f *flags, plan *sendPlan) (closeFn func(), progressFn fun
 		func() {
 			// A retry reclassifies against the receiver and re-fires onSkip, so
 			// the file tallies must start fresh; moved bytes are keyed per file
-			// (prev map) and self-correct, so they persist.
+			// (prev map) and only ever count upward, so they persist without
+			// being counted twice.
 			s.skippedFiles = 0
 			s.keptFiles = 0
 		}
