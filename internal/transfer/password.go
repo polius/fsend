@@ -121,6 +121,11 @@ func receiverPasswordHandshake(s *Streams, opts RecvOptions) error {
 			}
 			password, err = opts.PromptPass(attempt)
 			if err != nil {
+				// The sender is blocked reading this attempt's response: with
+				// no frame it waits out the connection timeouts before the
+				// next round can start. Say the prompt went unanswered, as
+				// the no-prompt branch above does.
+				declineTransfer(s, wire.ErrCodePasswordRequired, "the receiver did not enter a password")
 				return fmt.Errorf("recv: read password: %w", err)
 			}
 		}
