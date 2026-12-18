@@ -37,6 +37,9 @@ type relayFixture struct {
 
 func newRelayFixture(t *testing.T, withWS bool) *relayFixture {
 	t.Helper()
+	// These tests pin the UDP-first order; the TCP-first default has its
+	// own test below.
+	t.Setenv("FSEND_RELAY_TRANSPORT", "udp")
 	old := relayUDPWait
 	relayUDPWait = 200 * time.Millisecond
 	t.Cleanup(func() { relayUDPWait = old })
@@ -256,5 +259,21 @@ func quicTransfer(t *testing.T, listenPC, dialPC net.PacketConn, n int) {
 	}
 	if !bytes.Equal(got, payload) {
 		t.Fatalf("payload mismatch: got %d bytes, want %d", len(got), len(payload))
+	}
+}
+
+// TCP first: with the stream fallback available, the relay link is the TCP
+// one even though UDP would answer - it measured about twice the QUIC
+// throughput (99 vs 48 MB/s on loopback).
+func TestDialRelay_PrefersTCP(t *testing.T) {
+	f := newRelayFixture(t, true)
+	t.Setenv("FSEND_RELAY_TRANSPORT", "auto")
+	pc, info, err := f.dial(t, f.sender.SessionID, f.sender.RoleToken, true)
+	if err != nil {
+		t.Fatalf("dialRelay: %v", err)
+	}
+	_ = pc.Close()
+	if info.Kind != connpath.KindRelay || !strings.Contains(info.RelayAddr, "TCP") {
+		t.Fatalf("path = %+v, want the relay over TCP", info)
 	}
 }
