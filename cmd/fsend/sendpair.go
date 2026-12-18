@@ -781,16 +781,20 @@ func senderQUICAccept(ctx context.Context, pc net.PacketConn, secret string, bud
 func runSendParallel(ctx context.Context, f *flags, plan *sendPlan, code string, cfg *config.Config, waitSpin *uxlog.Spinner) error {
 	sess := &sendSession{key: codeKey(code), budget: newPairBudget(code)}
 	transferDropped := false
-	pwMisses := 0
 	for {
 		err := runSendOnce(ctx, f, plan, sess, cfg, waitSpin)
-		// A receiver who ran out of password tries (or had none) can rerun
-		// with the right one: keep the code alive instead of ending the
-		// session. No data was read yet, so even a stdin stream can wait.
-		// Bounded, so a leaked code can't buy unlimited password guesses.
-		if ctx.Err() == nil && pwMisses < maxPasswordRounds-1 &&
+		// The budget is shared by PAKE and password failures: once it is
+		// spent the code is dead, however the last failure surfaced (a
+		// receiver close can arrive before its password error).
+		if ctx.Err() == nil && sess.budget.failures() >= maxPairAuthFailures {
+			return fserrors.ErrTooManyPairingFailures
+		}
+		// A receiver that had no password, or mistyped one, can rerun with
+		// the right one while budget remains. Each wrong password was
+		// charged (OnPasswordFail), so retries can't multiply the Argon2id
+		// work a code holder can force.
+		if ctx.Err() == nil &&
 			(errors.Is(err, fserrors.ErrWrongPassword) || errors.Is(err, fserrors.ErrPasswordRequired)) {
-			pwMisses++
 			if !f.quiet {
 				uxlog.Status(uxlog.Warn(), passwordMissNotice(err)+" — still waiting")
 				uxlog.LineCommand("They can rerun with the right password:", "fsend "+code)
@@ -870,6 +874,11 @@ func runSendOnce(ctx context.Context, f *flags, plan *sendPlan, sess *sendSessio
 	// swaps, so the defer must close over the variable, not its value at
 	// defer-time.
 	defer func() { waitSpin.Stop() }()
+
+	// A wrong password spends the code's shared three-strike budget,
+	// exactly as a failed PAKE does. Charge the code, not the current
+	// key: pairing has already switched the session to its resume key.
+	charge := func() bool { return sess.budget.failPassword() }
 
 	key, resumed := sess.current()
 	round := &sendRound{key: key, resume: resumed}
@@ -1103,9 +1112,9 @@ func runSendOnce(ctx context.Context, f *flags, plan *sendPlan, sess *sendSessio
 	}
 
 	if winner.lan != nil {
-		return runSenderTransferOverLAN(ctx, f, plan, winner.lan)
+		return runSenderTransferOverLAN(ctx, f, plan, winner.lan, charge)
 	}
-	return runSenderTransferOverInternet(ctx, f, plan, winner.server)
+	return runSenderTransferOverInternet(ctx, f, plan, winner.server, charge)
 }
 
 // startWaitSpinner returns a quiet-aware spinner. In --quiet mode we
@@ -1134,10 +1143,10 @@ const reacceptTimeout = 5 * time.Second
 // on the same listener (the receiver's own retry loop re-Dials).
 //
 // The re-Accept passes no budget: the listener now runs on the
-// full-strength resume key (SetSecret after pairing), so a failure here
-// is not a guess at the code and must not spend what is left of the
-// three. The budget itself lives on the send session and is untouched.
-func runSenderTransferOverLAN(ctx context.Context, f *flags, plan *sendPlan, pair *lanSenderPairing) error {
+// full-strength resume key (SetSecret after pairing), so a failed PAKE
+// there is not a guess at the code. Password failures still charge the
+// code's budget through OnPasswordFail.
+func runSenderTransferOverLAN(ctx context.Context, f *flags, plan *sendPlan, pair *lanSenderPairing, charge func() bool) error {
 	defer pair.cleanup()
 	return runSenderTransferLoop(ctx, f, plan, connpath.FromLAN(), pair.firstRes, func(ctx context.Context) (*quicconn.AcceptResult, error) {
 		acceptCtx, cancel := context.WithTimeout(ctx, reacceptTimeout)
@@ -1147,7 +1156,7 @@ func runSenderTransferOverLAN(ctx context.Context, f *flags, plan *sendPlan, pai
 			return nil, fmt.Errorf("QUIC accept: %w", err)
 		}
 		return res, nil
-	})
+	}, charge)
 }
 
 // runSenderTransferOverInternet is the internet-path counterpart. Same
@@ -1156,7 +1165,7 @@ func runSenderTransferOverLAN(ctx context.Context, f *flags, plan *sendPlan, pai
 // underlying PacketConn is preserved across attempts). As on LAN, the
 // listener runs on the resume key here, so the re-Accept spends no code
 // guesses.
-func runSenderTransferOverInternet(ctx context.Context, f *flags, plan *sendPlan, pair *internetSenderPairing) error {
+func runSenderTransferOverInternet(ctx context.Context, f *flags, plan *sendPlan, pair *internetSenderPairing, charge func() bool) error {
 	defer pair.cleanup()
 	err := runSenderTransferLoop(ctx, f, plan, pair.pathInfo, pair.firstRes, func(ctx context.Context) (*quicconn.AcceptResult, error) {
 		acceptCtx, cancel := context.WithTimeout(ctx, reacceptTimeout)
@@ -1166,7 +1175,7 @@ func runSenderTransferOverInternet(ctx context.Context, f *flags, plan *sendPlan
 			return nil, fmt.Errorf("QUIC accept: %w", err)
 		}
 		return res, nil
-	})
+	}, charge)
 	if pair.pathInfo.Kind == connpath.KindRelay {
 		return classifyRelayDrop(ctx, pair.sigClient, pair.sessionID, pair.roleToken, err)
 	}
@@ -1178,7 +1187,7 @@ func runSenderTransferOverInternet(ctx context.Context, f *flags, plan *sendPlan
 // attempts call reaccept to get a fresh paired connection. Wrapping
 // both paths in this helper keeps the two transfer entry points purely
 // declarative.
-func runSenderTransferLoop(ctx context.Context, f *flags, plan *sendPlan, pathInfo connpath.Info, firstRes *quicconn.AcceptResult, reaccept func(context.Context) (*quicconn.AcceptResult, error)) error {
+func runSenderTransferLoop(ctx context.Context, f *flags, plan *sendPlan, pathInfo connpath.Info, firstRes *quicconn.AcceptResult, reaccept func(context.Context) (*quicconn.AcceptResult, error), charge func() bool) error {
 	closeProg, progressFn, onResume, onSkip, stats, onStreamingEOF, resetCounts := newSenderProgress(f, plan)
 	defer closeProg()
 
@@ -1332,6 +1341,7 @@ func runSenderTransferLoop(ctx context.Context, f *flags, plan *sendPlan, pathIn
 				OnStreamingEOF:  onStreamingEOF,
 				OnPeer:          peer,
 				OnPasswordOK:    passOK,
+				OnPasswordFail:  charge,
 				OnAccepted:      accepted,
 				OnSourceSkipped: onUnreadable,
 				OnSourceChanged: onChanged,

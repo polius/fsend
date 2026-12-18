@@ -60,6 +60,11 @@ type SendOptions struct {
 	// OnPasswordOK fires once the receiver has proved it holds the
 	// transfer password (password sends only).
 	OnPasswordOK func()
+	// OnPasswordFail is told of each wrong password and reports whether the
+	// code's budget is spent; true ends the session. The password gate shares
+	// the code's three-strike budget so retries can't multiply the Argon2id
+	// work a code holder can force.
+	OnPasswordFail func() bool
 	// OnAccepted fires when the receiver has actually agreed to the
 	// transfer. For file sends the HELLO reply only lets the listing
 	// through — the receiver decides after seeing it — so this fires once
@@ -173,7 +178,7 @@ func send(ctx context.Context, s *Streams, opts SendOptions, negotiated *uint8) 
 		if !ack.Caps.Has(wire.CapPasswordPSK) {
 			return fmt.Errorf("%w: the receiver uses the old password handshake; update both sides", fserrors.ErrIncompatibleVersion)
 		}
-		if err := senderPasswordHandshake(s, opts.Password); err != nil {
+		if err := senderPasswordHandshake(s, opts.Password, opts.OnPasswordFail); err != nil {
 			return err
 		}
 		if opts.OnPasswordOK != nil {

@@ -783,6 +783,26 @@ func TestPassword_NoBarCollisionOnPrompt(t *testing.T) {
 	assertFilesEqual(t, srcFile, filepath.Join(dst, "secret.txt"))
 }
 
+// A wrong password spends the same budget as a wrong code: after three
+// the sender must exit (E046), not keep waiting for another receiver.
+func TestPassword_WrongAttemptsShareCodeBudget(t *testing.T) {
+	requireE2E(t)
+	xdg := h.newXDG(t)
+	src := filepath.Join(t.TempDir(), "f.txt")
+	writeRandom(t, src, 1024)
+	s := h.startSender(t, xdg, "--password=rightpass", src)
+	t.Cleanup(func() { _ = s.cmd.Process.Kill() })
+	code := s.waitForCode(t, 5*time.Second)
+	for i := 0; i < 3; i++ {
+		if _, _, exit := h.runFsendIn(t, xdg, t.TempDir(), "--yes", "--password=wrongpass", code); exit == 0 {
+			t.Fatalf("wrong password %d succeeded", i+1)
+		}
+	}
+	if exit := s.wait(t, 8*time.Second); exit != 46 {
+		t.Fatalf("sender exit = %d, want 46 (E046)\n%s", exit, s.stderr.String())
+	}
+}
+
 // runFsendIn runs fsend in dir with args (no positional code prepended).
 // Used by tests that drove the sender manually and need a vanilla
 // receiver call.
