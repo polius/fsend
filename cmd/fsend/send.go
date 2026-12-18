@@ -522,9 +522,12 @@ func newSenderProgress(f *flags, plan *sendPlan) (closeFn func(), progressFn fun
 			}
 			d := b - prev[fi]
 			prev[fi] = b
-			bar.Add(int64(d))
-			advance(int64(d))
-			s.moved += int64(d)
+			// d is a byte delta bounded by the file size, and the listing
+			// caps every size and the total at MaxInt64 (validateListing).
+			step := int64(d) //nolint:gosec // G115: bounded by the listing's MaxInt64 cap
+			bar.Add(step)
+			advance(step)
+			s.moved += step
 		},
 		func(fi uint32, offset, total uint64) {
 			if offset > prev[fi] {
