@@ -753,11 +753,6 @@ func onAccepted(f *flags) {
 	}
 }
 
-// maxPasswordRounds caps the pairing rounds a password-protected send
-// offers: each round allows transfer.PasswordAttempts tries, so a leaked
-// code buys at most rounds×attempts online guesses.
-const maxPasswordRounds = 3
-
 // passwordMissNotice names a round that ended on the password.
 func passwordMissNotice(err error) string {
 	who := sendState.peerName()

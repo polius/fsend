@@ -41,8 +41,10 @@ const (
 
 // senderPasswordHandshake runs up to PasswordAttempts password exchanges.
 // Each mismatch below the cap answers with a WrongPassword error and a
-// fresh challenge; the final mismatch closes the stream.
-func senderPasswordHandshake(s *Streams, password string) error {
+// fresh challenge; the final mismatch closes the stream. charge, when set,
+// is told of each mismatch and reports whether the code's budget is now
+// spent; when it is, the handshake ends with ErrTooManyPairingFailures.
+func senderPasswordHandshake(s *Streams, password string, charge func() bool) error {
 	for attempt := 1; ; attempt++ {
 		var nonce [32]byte
 		if _, err := io.ReadFull(rand.Reader, nonce[:]); err != nil {
@@ -84,9 +86,17 @@ func senderPasswordHandshake(s *Streams, password string) error {
 			}
 			return nil
 		}
+		// Charge the KDF before answering: a receiver that hangs up mid-write
+		// still cost this attempt.
+		exhausted := charge != nil && charge()
 		_ = wire.WriteControl(s.Control, wire.TypeError, &wire.ErrorFrame{
 			Code: wire.ErrCodeWrongPassword, Message: "wrong password",
 		})
+		if exhausted {
+			_ = s.Control.Close()
+			_, _ = io.Copy(io.Discard, s.Control)
+			return fserrors.ErrTooManyPairingFailures
+		}
 		if attempt == PasswordAttempts {
 			_ = s.Control.Close()
 			_, _ = io.Copy(io.Discard, s.Control)

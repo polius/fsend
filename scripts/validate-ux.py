@@ -869,8 +869,10 @@ def s4_password():
     has_text(s, 'code block says a password is needed', sp, 'they need the password too')
     ansi_only(s, sp + rv)
     grid_ok(s, sp + rv)
-    # R4: a receiver out of password tries; the sender's notice fits 80 and
-    # 40 columns as a headline and a faint line (widths_ok checks the rest).
+    # R4: wrong-password sessions. Each receiver run is its own session, so
+    # the shared three-strike budget keeps the code alive long enough for the
+    # sender's notice to render at 80 and 40 columns, then kills it on the
+    # third. widths_ok checks the rest of the lines.
     for cols in (80, 40):
         snd = PtyRun([H.bin, 'small.txt', '--password'], d, feed=[(2.0, b'\n')], runtime=30, cols=cols)
         snd.start()
@@ -880,13 +882,17 @@ def s4_password():
             RESULTS.append((s, f'{cols} cols: sender produced no code', 'TIMEOUT', False))
             continue
         time.sleep(0.5)
-        rcv = PtyRun([H.bin, code_m.group(1), '--out', 'recv_out'], d,
-                     feed=[(3.0, b'nope1\n'), (5.0, b'nope2\n'), (7.0, b'nope3\n')], runtime=20, cols=cols)
-        rcv.start(); rcv.join()
-        snd.wait_for(r'They can rerun', timeout=15)  # a loaded runner is slow here
+        for i in range(3):
+            rcv = PtyRun([H.bin, code_m.group(1), '--out', 'recv_out', '--password=wrongpw'],
+                         d, runtime=15, cols=cols)
+            rcv.start(); rcv.join()
+            if i == 1:
+                snd.wait_for(r'They can rerun', timeout=15)  # a loaded runner is slow here
+        snd.wait_for(r'too many failed attempts', timeout=15)
         snd.stop()
         has_text(s, f'{cols} cols: wrong-password headline', snd.text, 'still waiting')
         has_text(s, f'{cols} cols: the rerun on a faint line', snd.text, 'They can rerun')
+        has_text(s, f'{cols} cols: the third strike ends the code', snd.text, 'too many failed attempts')
         if cols == 40:
             has_text(s, '40 cols: rerun command intact on its own row', snd.text,
                      '      fsend ' + code_m.group(1))

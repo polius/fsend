@@ -50,6 +50,16 @@ func (b *pairBudget) fail(key string) bool {
 	return b.fails >= maxPairAuthFailures
 }
 
+// failPassword charges a failed password attempt to the code itself. The
+// password gate runs after a successful PAKE has switched the session to
+// its resume key, so fail(key) would never charge it.
+func (b *pairBudget) failPassword() bool {
+	if b == nil {
+		return false
+	}
+	return b.fail(b.code)
+}
+
 // failures reports the charged failures so far (tests and UX).
 func (b *pairBudget) failures() int {
 	if b == nil {

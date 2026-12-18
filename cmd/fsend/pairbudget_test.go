@@ -38,6 +38,20 @@ func TestPairBudget_ResumeSecretNotCharged(t *testing.T) {
 	}
 }
 
+// The password gate runs after pairing switched the session to its
+// resume key; its failures still charge the code.
+func TestPairBudget_FailCodeChargesAfterResume(t *testing.T) {
+	b := newPairBudget("abc-defg-jkm")
+	for i := 1; i <= maxPairAuthFailures; i++ {
+		if got, want := b.failPassword(), i == maxPairAuthFailures; got != want {
+			t.Fatalf("failPassword %d = %v, want %v", i, got, want)
+		}
+	}
+	if got := b.failures(); got != maxPairAuthFailures {
+		t.Fatalf("failures = %d, want %d", got, maxPairAuthFailures)
+	}
+}
+
 // TestPairBudget_KillsCodeOverQUIC is the transport-level guarantee:
 // three wrong codes on fresh connections kill the listener's code, a
 // fourth is refused, and the budget is the sender's, not the peer's.

@@ -656,6 +656,29 @@ func TestEngine_PasswordRetriesWithinCap(t *testing.T) {
 	}
 }
 
+// The password gate shares the code's budget: once the charge callback is
+// spent, the handshake ends with ErrTooManyPairingFailures instead of
+// offering another attempt.
+func TestEngine_PasswordFailChargeEndsSession(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(src, "gated.txt"), []byte("payload"))
+	sources, err := Walk([]string{filepath.Join(src, "gated.txt")}, nil, LinkPreserve)
+	if err != nil {
+		t.Fatal(err)
+	}
+	charged := 0
+	sendErr, _ := runTransfer(t,
+		SendOptions{Mode: wire.ModeFiles, Sources: sources, Password: "right",
+			OnPasswordFail: func() bool { charged++; return charged >= 2 }},
+		RecvOptions{TargetDir: dst, PromptPass: func(int) (string, error) { return "wrong", nil }})
+	if !errors.Is(sendErr, fserrors.ErrTooManyPairingFailures) {
+		t.Fatalf("send = %v, want ErrTooManyPairingFailures", sendErr)
+	}
+	if charged != 2 {
+		t.Errorf("charged %d times, want 2 (no attempt after the budget is spent)", charged)
+	}
+}
+
 // PasswordAttempts wrong tries abort with ErrWrongPassword on both sides.
 func TestEngine_PasswordExhaustedAborts(t *testing.T) {
 	prompts := 0
