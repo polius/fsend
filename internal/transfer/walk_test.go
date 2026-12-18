@@ -51,7 +51,9 @@ func TestWalk_PreserveSymlinks(t *testing.T) {
 		"dir-link": "real", "file-link": "real/inner.txt", "dangling": "nowhere", "loop": dir,
 	} {
 		s, ok := by[base+"/"+name]
-		if !ok || s.Entry.Type != wire.EntrySymlink || s.Entry.LinkTarget != want {
+		// The target is carried verbatim, so it keeps the platform's
+		// separators (Windows stores and returns backslashes).
+		if !ok || s.Entry.Type != wire.EntrySymlink || filepath.ToSlash(s.Entry.LinkTarget) != filepath.ToSlash(want) {
 			t.Errorf("%s = %+v, want a link to %q", name, s.Entry, want)
 		}
 	}
