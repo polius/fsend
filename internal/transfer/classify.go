@@ -139,6 +139,10 @@ type classifier struct {
 	// incoming version is then up to date from the start.
 	policy ConflictPolicy
 
+	// allowSymlinks is true when both peers advertised CapSymlinks: only then
+	// may the listing carry link entries (wire.EntrySymlink).
+	allowSymlinks bool
+
 	// Per-directory memos for the ancestor checks: a tree's entries share
 	// their parents, so each folder is examined once per receive instead of
 	// once per entry under it (500,000 entries six deep was 12 s of Lstat).
@@ -217,13 +221,14 @@ func (c *classifier) run(entries []wire.ListingEntry) ([]entryPlan, error) {
 		return nil, err
 	}
 	for _, e := range entries {
-		// Only files and folders: the honest sender dereferences symlinks
-		// and never emits anything else (walk.go). A symlink entry (type 2)
-		// would be a malicious sender planting a link that a later write
-		// traverses to escape targetDir, which the lexical path checks here
-		// can't see through; any other type is just as unknown.
-		if !e.Type.Valid() {
-			return nil, fmt.Errorf("%w: peer sent an entry of type %d (%q); fsend accepts only files and folders", fserrors.ErrPathTraversal, e.Type, e.RelativePath)
+		// Only files, folders and negotiated links: the sender never emits
+		// anything else. A symlink entry without CapSymlinks on both sides
+		// (or type 2, the retired one) would be a malicious sender planting a
+		// link that a later write traverses to escape targetDir, which the
+		// lexical path checks here can't see through; any other type is just
+		// as unknown.
+		if !e.Type.Valid() || (e.Type == wire.EntrySymlink && !c.allowSymlinks) {
+			return nil, fmt.Errorf("%w: peer sent an entry of type %d (%q); fsend accepts only files, folders and negotiated links", fserrors.ErrPathTraversal, e.Type, e.RelativePath)
 		}
 		rel, err := SanitizeRelativePath(e.RelativePath)
 		if err != nil {
@@ -275,10 +280,88 @@ func (c *classifier) run(entries []wire.ListingEntry) ([]entryPlan, error) {
 		p.blockedAncestor = c.linkAbove(target)
 		plans = append(plans, p)
 	}
+	if err := checkPlansChildless(plans); err != nil {
+		return nil, err
+	}
 	if err := c.hashResumePrefixes(plans); err != nil {
 		return nil, err
 	}
 	return plans, nil
+}
+
+// checkPlansChildless runs checkLinksChildless on classified plans.
+func checkPlansChildless(plans []entryPlan) error {
+	var links []int
+	for i := range plans {
+		if plans[i].entry.Type == wire.EntrySymlink {
+			links = append(links, i)
+		}
+	}
+	if len(links) == 0 {
+		return nil
+	}
+	paths := make([]string, len(plans))
+	for i := range plans {
+		paths[i] = plans[i].rel
+	}
+	return checkLinksChildless(paths, links)
+}
+
+// checkLinksChildless rejects a listing where an entry lives under a symlink
+// entry (links indexes paths). A preserving sender never descends into a
+// link, so a child means a crafted listing aiming a later write through the
+// link (the classic tar attack). The receiver also refuses to write through
+// a link, but keeping the listing itself free of the shape means the two
+// guarantees don't depend on each other.
+func checkLinksChildless(paths []string, links []int) error {
+	isLink := make(map[string]struct{}, len(links))
+	for _, i := range links {
+		isLink[paths[i]] = struct{}{}
+	}
+	// One verdict per folder, so a deep tree is walked once per directory,
+	// not once per entry.
+	underLink := make(map[string]bool)
+	for _, p := range paths {
+		var chain []string
+		bad := false
+		for d := filepath.Dir(p); d != "." && d != string(filepath.Separator); d = filepath.Dir(d) {
+			if v, ok := underLink[d]; ok {
+				bad = v
+				break
+			}
+			chain = append(chain, d)
+			if _, isLink := isLink[d]; isLink {
+				bad = true
+				break
+			}
+		}
+		for _, d := range chain {
+			underLink[d] = bad
+		}
+		if bad {
+			return fmt.Errorf("%w: entry %q lives under a symlink entry", fserrors.ErrPathTraversal, p)
+		}
+	}
+	return nil
+}
+
+// maxLinkTarget bounds a link target. Linux's PATH_MAX is 4096; a target is
+// stored in the link's inode, not resolved by fsend, so this only keeps a
+// hostile sender from spending receiver memory.
+const maxLinkTarget = 4096
+
+// linkTargetHazard reports why a link target can't be created here at all;
+// "" means it is worth handing to the OS (which may still refuse it).
+func linkTargetHazard(target string) string {
+	switch {
+	case target == "":
+		return "empty link target"
+	case strings.IndexByte(target, 0) >= 0:
+		return "link target contains a NUL byte"
+	case len(target) > maxLinkTarget:
+		return fmt.Sprintf("link target longer than %d bytes", maxLinkTarget)
+	}
+	return ""
 }
 
 // context is the classifier's ctx, never nil.
@@ -373,8 +456,33 @@ func (c *classifier) classifyOne(e wire.ListingEntry, rel, target string) entryP
 		}
 		return p
 
-	// Only files reach here: classify() refuses every type but files and
-	// folders (wire.EntryType.Valid) before this point.
+	// Links carry no data: they are compared by target and created after
+	// every file, so a target in this tree already exists (which Windows
+	// needs to tell a file link from a folder one).
+	case wire.EntrySymlink:
+		if reason := linkTargetHazard(e.LinkTarget); reason != "" {
+			p.disp, p.skipReason = dispRefused, reason
+			return p
+		}
+		switch {
+		case exists && st.Mode()&os.ModeSymlink != 0:
+			if cur, err := os.Readlink(target); err == nil && cur == e.LinkTarget {
+				p.disp = dispIdentical
+			} else {
+				p.disp = dispDiffers
+			}
+		case exists:
+			p.disp = dispConflict
+			if st.IsDir() {
+				p.nonEmptyDir = dirHasEntries(target)
+			}
+		case c.fileAbove(target):
+			p.disp = dispConflict
+		}
+		return p
+
+	// Only files reach here: classify() refuses every other type before
+	// this point.
 
 	default: // EntryFile
 		// Precedence: identical/verify target → resume → differ/conflict → new.

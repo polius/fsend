@@ -170,7 +170,11 @@ func collectPlan(f *flags, paths []string) (*sendPlan, error) {
 		return nil, errExcludeMisuse()
 	}
 
-	sources, skips, err := transfer.WalkReport(paths, f.excludes)
+	links, err := parseLinkPolicy(f.links)
+	if err != nil {
+		return nil, err
+	}
+	sources, skips, err := transfer.WalkReport(paths, f.excludes, links)
 	if err != nil {
 		return nil, mapLocalReadErr(err)
 	}
@@ -226,6 +230,19 @@ func resolvedBase(p string) string {
 		return filepath.Base(abs)
 	}
 	return filepath.Base(p)
+}
+
+// parseLinkPolicy maps --links to the walk's policy.
+func parseLinkPolicy(s string) (transfer.LinkPolicy, error) {
+	switch s {
+	case "", "preserve":
+		return transfer.LinkPreserve, nil
+	case "follow":
+		return transfer.LinkFollow, nil
+	case "skip":
+		return transfer.LinkSkip, nil
+	}
+	return 0, fmt.Errorf("%w: invalid --links %q (expected preserve, follow or skip)", fserrors.ErrUsage, s)
 }
 
 func errExcludeMisuse() error {

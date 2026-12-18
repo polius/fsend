@@ -97,10 +97,41 @@ func TestSend_Directory(t *testing.T) {
 	}
 }
 
-// A broken link at the top level of a contents send (`fsend .`) is skipped
-// and reported like one deeper in the tree, instead of stopping the send
-// with E036: the rest arrives, the sender lists the link and exits E050.
-// Named directly, the same link is still E036.
+// Links round-trip by default: file, folder and dangling links arrive as
+// the same links (nothing is followed), and the send succeeds.
+func TestSend_SymlinksPreserved(t *testing.T) {
+	requireE2E(t)
+	src, dst := t.TempDir(), t.TempDir()
+	root := filepath.Join(src, "tree")
+	if err := os.MkdirAll(filepath.Join(root, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("alpha\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range []struct{ name, target string }{
+		{"file-link", "a.txt"}, {"dir-link", "sub"}, {"dangling", "gone.txt"},
+	} {
+		if err := os.Symlink(l.target, filepath.Join(root, l.name)); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+	}
+	r := h.runPair(t, []string{root}, dst, []string{"--yes"}, "")
+	r.requireSuccess(t)
+	for name, want := range map[string]string{"file-link": "a.txt", "dir-link": "sub", "dangling": "gone.txt"} {
+		got, err := os.Readlink(filepath.Join(dst, "tree", name))
+		if err != nil || got != want {
+			t.Errorf("%s: readlink = %q, %v; want %q", name, got, err, want)
+		}
+	}
+	assertFilesEqual(t, filepath.Join(root, "a.txt"), filepath.Join(dst, "tree", "a.txt"))
+}
+
+// In follow mode, a broken link at the top level of a contents send
+// (`fsend .`) is skipped and reported like one deeper in the tree, instead
+// of stopping the send with E036: the rest arrives, the sender lists the
+// link and exits E050. Named directly, the same link is still E036. (The
+// default now preserves links; this pins the --links=follow behavior.)
 func TestSend_BrokenLinkAtTopOfContentsSend(t *testing.T) {
 	requireE2E(t)
 	src, dst := t.TempDir(), t.TempDir()
@@ -110,7 +141,7 @@ func TestSend_BrokenLinkAtTopOfContentsSend(t *testing.T) {
 	if err := os.Symlink("gone.txt", filepath.Join(src, "latest")); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	r := h.runPair(t, []string{src + string(os.PathSeparator) + "."}, dst, []string{"--yes"}, "")
+	r := h.runPair(t, []string{"--links=follow", src + string(os.PathSeparator) + "."}, dst, []string{"--yes"}, "")
 	if r.senderExitCode != 50 || r.receiverExitCode != 0 {
 		t.Fatalf("exits: sender=%d receiver=%d, want 50 (E050) and 0\n--- sender stderr ---\n%s\n--- receiver stderr ---\n%s",
 			r.senderExitCode, r.receiverExitCode, r.senderErr, r.receiverErr)
@@ -123,7 +154,7 @@ func TestSend_BrokenLinkAtTopOfContentsSend(t *testing.T) {
 		t.Error("the broken link arrived as something")
 	}
 
-	_, stderr, code := h.runFsend(t, h.newXDG(t), filepath.Join(src, "latest"))
+	_, stderr, code := h.runFsend(t, h.newXDG(t), "--links=follow", filepath.Join(src, "latest"))
 	if code != 36 || !strings.Contains(stderr, "E036") {
 		t.Errorf("a broken link named directly: exit %d, want 36 (E036)\n%s", code, stderr)
 	}

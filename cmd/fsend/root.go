@@ -31,6 +31,7 @@ type flags struct {
 	passArg  string // shared with receive-side: sender requires, receiver supplies
 	hostname string
 	excludes []string // glob patterns; applied when bundling a directory archive
+	links    string   // symlink policy: preserve (default) | follow | skip
 	preview  bool     // list what would be sent (CSV), then exit — no transfer
 	as       string   // file name for a piped stream on the receiver's disk
 
@@ -163,6 +164,8 @@ func rootCmd() *cobra.Command {
 	c.Flags().StringVar(&f.server, "server", "", "use this server for this run only (not saved)")
 	c.Flags().StringSliceVar(&f.excludes, "exclude", nil,
 		"glob patterns to skip when bundling a directory (repeatable or comma-separated)")
+	c.Flags().StringVar(&f.links, "links", "preserve",
+		"symlinks in a folder: preserve (send the link), follow (send its target), skip")
 
 	// Mode override
 	c.Flags().BoolVar(&f.forceSend, "send", false, "force send mode (skip auto-detect)")
@@ -329,6 +332,8 @@ const advancedHelpTemplate = `fsend — advanced options
 MORE FLAGS
   --checksum             Decide identical files by content hash, not
                          size+mtime (like rsync -c)
+  --links <mode>         Symlinks in a folder: preserve (default: send
+                         the link), follow (send its target), skip
   --manifest <file>      Write a CSV record (path,size,status,sha256) of the
                          received files to <file>
   --device-name <name>   Device name shown to the peer (default: hostname)
@@ -938,6 +943,9 @@ func startReceive(f *flags, c string) error {
 	}
 	if f.as != "" {
 		return fmt.Errorf("%w: --as is a send-side flag and has no effect when receiving", fserrors.ErrUsage)
+	}
+	if f.links != "" && f.links != "preserve" {
+		return fmt.Errorf("%w: --links is a send-side flag and has no effect when receiving", fserrors.ErrUsage)
 	}
 	// An explicit --receive (or FSEND_CODE) deserves the same tolerance
 	// auto-detect has for dictated and chat-mangled codes — the more

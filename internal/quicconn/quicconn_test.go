@@ -93,7 +93,7 @@ func TestQUIC_LoopbackTransfer(t *testing.T) {
 	defer ln.Close()
 	listenAddr := ln.ln.Addr().String()
 
-	items, err := transfer.Walk([]string{srcPath}, nil)
+	items, err := transfer.Walk([]string{srcPath}, nil, transfer.LinkPreserve)
 	if err != nil {
 		t.Fatalf("Walk: %v", err)
 	}

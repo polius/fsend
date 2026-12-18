@@ -65,12 +65,14 @@ type PasswordVerified struct {
 type ListingEntry struct {
 	Index        uint32
 	RelativePath string // forward-slash; no leading slash, drive, UNC, or .. segments
-	Size         uint64 // bytes (0 for dirs and empty files)
+	Size         uint64 // bytes (0 for dirs, links and empty files)
 	ModTimeSec   int64  // unix seconds
 	Mode         uint32 // unix perm bits
 	Type         EntryType
-	// SymlinkTarget (gob field) is gone with the symlink entry type; gob
-	// skips it if an old peer ever sends one.
+	// LinkTarget is where a Type == EntrySymlink entry points, verbatim as
+	// the sender's filesystem stored it (absolute or relative). Set only for
+	// symlink entries; the receiver creates the link, it never follows it.
+	LinkTarget string
 }
 
 // Decision is the receiver's per-entry verdict, batched into

@@ -24,7 +24,7 @@ func TestWalk_FifoArgErrors(t *testing.T) {
 		t.Skipf("mkfifo unsupported here: %v", err)
 	}
 
-	_, err := Walk([]string{pipe}, nil)
+	_, err := Walk([]string{pipe}, nil, LinkPreserve)
 	if !errors.Is(err, fserrors.ErrUsage) {
 		t.Fatalf("want ErrUsage, got %v", err)
 	}
@@ -43,7 +43,7 @@ func TestWalk_SocketArgErrors(t *testing.T) {
 	}
 	defer l.Close()
 
-	_, err = Walk([]string{sock}, nil)
+	_, err = Walk([]string{sock}, nil, LinkPreserve)
 	if !errors.Is(err, fserrors.ErrUsage) {
 		t.Fatalf("want ErrUsage, got %v", err)
 	}
@@ -62,7 +62,7 @@ func TestWalk_FifoInsideFolderSkipped(t *testing.T) {
 		t.Skipf("mkfifo unsupported here: %v", err)
 	}
 
-	srcs, err := Walk([]string{dir}, nil)
+	srcs, err := Walk([]string{dir}, nil, LinkPreserve)
 	if err != nil {
 		t.Fatalf("fifo inside a folder must not fail the walk: %v", err)
 	}
@@ -86,7 +86,7 @@ func TestWalk_UnreadableFileArgErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err := Walk([]string{locked}, nil)
+	_, err := Walk([]string{locked}, nil, LinkPreserve)
 	if !errors.Is(err, fs.ErrPermission) {
 		t.Fatalf("want a permission error, got %v", err)
 	}

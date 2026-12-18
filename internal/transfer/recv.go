@@ -265,6 +265,7 @@ func (r *receiver) run(ctx context.Context, hello *wire.SenderHello, entries []w
 	s, opts := r.s, r.opts
 	r.ps.sweep()
 	r.cls.ctx = ctx
+	r.cls.allowSymlinks = hello.Caps.Has(wire.CapSymlinks) && opts.caps().Has(wire.CapSymlinks)
 	plans, err := r.cls.run(entries)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -328,9 +329,11 @@ func (r *receiver) run(ctx context.Context, hello *wire.SenderHello, entries []w
 	defer func() { _ = r.commit.flush() }()
 
 	// Materialize structural entries (dirs, empty files) we're creating;
-	// data files are opened lazily during the data phase.
+	// data files are opened lazily during the data phase, and links are
+	// made at the end (see below).
 	expected := 0
 	byIndex := make(map[uint32]*entryPlan, len(plans))
+	var links []*entryPlan
 	for i := range plans {
 		p := &plans[i]
 		byIndex[p.entry.Index] = p
@@ -347,6 +350,10 @@ func (r *receiver) run(ctx context.Context, hello *wire.SenderHello, entries []w
 			expected++
 			continue
 		}
+		if p.entry.Type == wire.EntrySymlink {
+			links = append(links, p)
+			continue
+		}
 		if err := r.materialize(p); err != nil {
 			return err
 		}
@@ -357,6 +364,28 @@ func (r *receiver) run(ctx context.Context, hello *wire.SenderHello, entries []w
 	}
 	if err := r.commit.flush(); err != nil {
 		return err
+	}
+	// Links last: their targets in this tree now exist (Windows needs that to
+	// tell a file link from a folder one), and no write ever runs beside a
+	// link. Their folders are synced before "saved" is reported, as a file's
+	// are.
+	var made []*entryPlan
+	linkDirs := make(map[string]struct{}, len(links))
+	for _, p := range links {
+		created, err := r.materializeLink(p)
+		if err != nil {
+			return err
+		}
+		if created {
+			made = append(made, p)
+			linkDirs[filepath.Dir(p.target)] = struct{}{}
+		}
+	}
+	syncDirs(linkDirs)
+	for _, p := range made {
+		if opts.OnFileDone != nil {
+			opts.OnFileDone(p.target, "")
+		}
 	}
 	r.dirs.restore()
 	restoreDirMeta(plans)
@@ -1506,13 +1535,64 @@ func (r *receiver) materialize(p *entryPlan) error {
 		}
 		return r.commit.add(pendingFile{f: f, partial: path, plan: p})
 	default:
-		// Defense in depth: classify already refuses every other type (a
-		// symlink entry among them). Never create anything else from peer
-		// input — a planted link lets a later write traverse out of the
-		// receive dir. Fail closed.
-		declineTransfer(r.s, wire.ErrCodeProtocolError, "only files and folders are accepted")
+		// Defense in depth: classify already refuses every other type.
+		// Never create anything else from peer input. Fail closed.
+		declineTransfer(r.s, wire.ErrCodeProtocolError, "only files, folders and links are accepted")
 		return fmt.Errorf("%w: entry of type %d %q", fserrors.ErrPathTraversal, p.entry.Type, p.entry.RelativePath)
 	}
+}
+
+// materializeLink creates one preserved symlink, after every file and folder
+// of the transfer. The link is inert: nothing here follows it, and a later
+// write can never run beside it (checkLinksChildless keeps the listing free
+// of entries under a link). created reports that the link now exists.
+func (r *receiver) materializeLink(p *entryPlan) (created bool, err error) {
+	target := p.target
+	if p.needsConsent() {
+		if st, err := os.Lstat(target); err == nil {
+			if st.IsDir() {
+				// Never RemoveAll: os.Remove only succeeds on an empty folder.
+				if err := os.Remove(target); err != nil {
+					r.skipAtWrite(p, filepath.ToSlash(p.rel), "a folder with files is in the way", "")
+					return false, nil
+				}
+			} else if err := os.Remove(target); err != nil {
+				r.skipAtWrite(p, filepath.ToSlash(p.rel), peerSafe("remove", p.rel, err), "")
+				return false, nil
+			}
+		}
+	}
+	if err := r.readyDir(filepath.Dir(target)); err != nil {
+		return false, r.writeFail("mkdir", p.rel, err)
+	}
+	if err := os.Symlink(p.entry.LinkTarget, target); err != nil {
+		switch {
+		case os.IsExist(err):
+			// A file appeared here during the transfer: it is the user's.
+			r.skipAtWrite(p, filepath.ToSlash(p.rel), "a file appeared here during the transfer; yours was kept",
+				"a file appeared there during the transfer; the receiver's was kept")
+		case isNameErr(err):
+			r.skipAtWrite(p, filepath.ToSlash(p.rel), nameRefusedReason, "")
+		default:
+			r.skipAtWrite(p, filepath.ToSlash(p.rel), symlinkCreateReason(err), "")
+		}
+		return false, nil
+	}
+	return true, nil
+}
+
+// symlinkCreateReason explains a refused link creation. The usual cause on
+// Windows is the privilege a symlink needs; elsewhere it is a filesystem
+// that does not support links (FAT, some network mounts).
+func symlinkCreateReason(err error) string {
+	var pe *os.LinkError
+	if errors.As(err, &pe) {
+		err = pe.Err
+	}
+	if runtime.GOOS == "windows" {
+		return "this system refused the link (Windows needs Developer Mode or admin): " + err.Error()
+	}
+	return "this filesystem refused the link: " + err.Error()
 }
 
 // restoreDirMeta gives each received directory the sender's mode and

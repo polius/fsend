@@ -18,7 +18,7 @@ func TestVerifiedCountReachesBothSides(t *testing.T) {
 	writeFile(t, filepath.Join(src, "b.txt"), []byte("bravo"))
 	writeFile(t, filepath.Join(src, "empty.txt"), nil)
 
-	sources, err := Walk([]string{src}, nil)
+	sources, err := Walk([]string{src}, nil, LinkPreserve)
 	if err != nil {
 		t.Fatalf("Walk: %v", err)
 	}
@@ -46,7 +46,7 @@ func TestVerifiedCountOldReceiverDoesNotReport(t *testing.T) {
 	dst := t.TempDir()
 	writeFile(t, filepath.Join(src, "a.txt"), []byte("alpha"))
 
-	sources, err := Walk([]string{src}, nil)
+	sources, err := Walk([]string{src}, nil, LinkPreserve)
 	if err != nil {
 		t.Fatalf("Walk: %v", err)
 	}

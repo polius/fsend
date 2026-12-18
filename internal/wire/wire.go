@@ -60,9 +60,14 @@ const (
 	// sender can't tell how many files were checked (old receivers send
 	// no count), so it simply omits the verification line.
 	CapVerifiedCount Capability = 1 << 4
+	// CapSymlinks: the peer accepts TypeEntrySymlink listing entries and
+	// creates the links they describe. A sender with links to offer must
+	// not send them to a peer without it (an old receiver refuses the
+	// whole listing), so it refuses the pairing instead and says why.
+	CapSymlinks Capability = 1 << 5
 
 	// CapsSupported is the bitmap this build advertises.
-	CapsSupported = CapSkipReasons | CapCompressedListing | CapWriteRefusals | CapPasswordPSK | CapVerifiedCount
+	CapsSupported = CapSkipReasons | CapCompressedListing | CapWriteRefusals | CapPasswordPSK | CapVerifiedCount | CapSymlinks
 )
 
 // Has reports whether c includes every bit of want.
@@ -133,15 +138,20 @@ type EntryType uint8
 
 // EntryType values. 2 was a symlink entry: no release ever sent one and
 // every receiver since 1.10 refuses it as an attack. Never reuse it.
+// EntrySymlink (3) is the negotiated replacement: it exists only for peers
+// that both advertised CapSymlinks, and its target rides in LinkTarget.
 const (
-	EntryFile EntryType = 0
-	EntryDir  EntryType = 1
+	EntryFile    EntryType = 0
+	EntryDir     EntryType = 1
+	EntrySymlink EntryType = 3
 )
 
 // Valid reports whether t is an entry type this protocol defines. A
 // receiver refuses a listing with any other (Valid is the security check
 // that used to reject symlink entries, and now rejects every unknown type).
-func (t EntryType) Valid() bool { return t == EntryFile || t == EntryDir }
+// Whether an EntrySymlink is allowed at all is the caller's negotiation
+// check: it is valid on the wire, not universally accepted.
+func (t EntryType) Valid() bool { return t == EntryFile || t == EntryDir || t == EntrySymlink }
 
 // DecisionAction is the receiver's per-entry verdict in the classify phase.
 // The sender only learns what to do (send / skip / resume), never why.

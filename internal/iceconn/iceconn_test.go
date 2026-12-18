@@ -158,7 +158,7 @@ func TestICE_LoopbackThenQUIC(t *testing.T) {
 	}
 	defer senderLn.Close()
 
-	items, err := transfer.Walk([]string{srcPath}, nil)
+	items, err := transfer.Walk([]string{srcPath}, nil, transfer.LinkPreserve)
 	if err != nil {
 		t.Fatal(err)
 	}

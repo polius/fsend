@@ -56,7 +56,7 @@ func frameVersions(t *testing.T, b []byte) [][2]byte {
 func TestSend_NewerBuildSettlesOnCurrentVersion(t *testing.T) {
 	src, dst := t.TempDir(), t.TempDir()
 	writeFile(t, filepath.Join(src, "a.txt"), []byte("hello across versions"))
-	sources, err := Walk([]string{filepath.Join(src, "a.txt")}, nil)
+	sources, err := Walk([]string{filepath.Join(src, "a.txt")}, nil, LinkPreserve)
 	if err != nil {
 		t.Fatal(err)
 	}
