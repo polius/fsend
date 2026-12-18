@@ -1122,8 +1122,11 @@ func startWaitSpinner(f *flags, msg string) *uxlog.Spinner {
 
 // reacceptTimeout bounds a mid-transfer re-Accept: if the receiver exited
 // terminally, an unbounded Accept would hang "retrying…" until Ctrl-C
-// instead of exhausting the retry budget.
-const reacceptTimeout = 15 * time.Second
+// instead of exhausting the retry budget. A receiver that is coming back
+// has the address already and re-dials within a couple of round trips, so
+// a short grace is enough; the 15 s it used to be only stretched the wait
+// of a receiver rerun while the sender was detecting the drop anyway.
+const reacceptTimeout = 5 * time.Second
 
 // runSenderTransferOverLAN runs the transfer protocol on a paired LAN
 // connection. The first attempt uses the AcceptResult captured at pair
