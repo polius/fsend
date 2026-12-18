@@ -9,7 +9,7 @@ require (
 	github.com/adrg/xdg v0.5.3
 	github.com/coder/websocket v1.8.16
 	github.com/klauspost/compress v1.20.5
-	github.com/mattn/go-runewidth v0.0.32
+	github.com/mattn/go-runewidth v0.0.33
 	github.com/oklog/ulid/v2 v2.1.2
 	github.com/pion/ice/v4 v4.4.10
 	github.com/pion/mdns/v2 v2.2.2
