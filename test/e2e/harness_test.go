@@ -417,6 +417,28 @@ func (s *senderProc) signal(t *testing.T, sig os.Signal) {
 	}
 }
 
+// exited reports whether the sender has already finished, without blocking
+// (starting the single Wait goroutine if it isn't running yet), and the
+// process status once it has. A test waiting on the sender's output uses it
+// to fail on a dead sender instead of polling out its whole budget: a
+// process that exited prints nothing more, and its status is the evidence.
+func (s *senderProc) exited(t *testing.T) (done bool, status string) {
+	t.Helper()
+	s.waitOnce.Do(func() {
+		s.waitDone = make(chan struct{})
+		go func() {
+			s.waitErr = s.cmd.Wait()
+			close(s.waitDone)
+		}()
+	})
+	select {
+	case <-s.waitDone:
+		return true, s.cmd.ProcessState.String()
+	default:
+		return false, ""
+	}
+}
+
 // wait blocks until the sender exits or timeout elapses. On timeout the
 // process is killed and -1 is returned. Safe to call multiple times —
 // subsequent calls observe the same waitDone channel and never touch
