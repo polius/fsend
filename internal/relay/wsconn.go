@@ -97,7 +97,13 @@ func ProbeSTUN(ctx context.Context, relayAddr string) (*net.UDPAddr, error) {
 	if err != nil {
 		return nil, err
 	}
-	pc, err := net.ListenUDP("udp", nil)
+	// Dial rather than listen on a wildcard: the socket must own its port
+	// specifically on the relay's address family. macOS's ephemeral
+	// allocator can hand a dual-stack wildcard socket ([::]:0) a port
+	// already bound to a specific IPv4 address, and the kernel then
+	// delivers the relay's replies to that more-specific socket - the
+	// probe times out while the relay answers every request.
+	pc, err := net.DialUDP("udp", nil, raddr)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +114,7 @@ func ProbeSTUN(ctx context.Context, relayAddr string) (*net.UDPAddr, error) {
 	}
 	buf := make([]byte, 1500)
 	for {
-		if _, err := pc.WriteTo(req.Raw, raddr); err != nil {
+		if _, err := pc.Write(req.Raw); err != nil {
 			return nil, err
 		}
 		dl := time.Now().Add(500 * time.Millisecond)
@@ -117,7 +123,7 @@ func ProbeSTUN(ctx context.Context, relayAddr string) (*net.UDPAddr, error) {
 		}
 		_ = pc.SetReadDeadline(dl)
 		for {
-			n, _, err := pc.ReadFrom(buf)
+			n, err := pc.Read(buf)
 			if err != nil {
 				break
 			}
