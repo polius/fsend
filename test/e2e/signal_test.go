@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -382,9 +383,8 @@ func waitForStderr(s *senderProc, substr string, budget time.Duration) bool {
 	return false
 }
 
-// waitForLostContact waits for the sender's "Lost contact with" notice. A
-// sender that exits is reported at once with its exit code, instead of
-// polling the whole budget for output a dead process can never produce.
+// waitForLostContact waits for the sender's "Lost contact with" notice,
+// failing at once with its status if it exits first.
 func waitForLostContact(t *testing.T, s *senderProc, budget time.Duration) bool {
 	t.Helper()
 	deadline := time.Now().Add(budget)
@@ -392,12 +392,42 @@ func waitForLostContact(t *testing.T, s *senderProc, budget time.Duration) bool 
 		if strings.Contains(s.stderr.String(), "Lost contact with") {
 			return true
 		}
-		if done, status := s.exited(t); done {
+		if done, status := s.exited(); done {
 			t.Fatalf("sender exited before reporting the lost receiver (%s)\n--- sender stderr ---\n%s", status, s.stderr.String())
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
 	return false
+}
+
+// exited must be non-blocking while the sender runs and report its status
+// once it exits.
+func TestSignal_SenderExited(t *testing.T) {
+	s := &senderProc{cmd: exec.Command("sh", "-c", "sleep 0.3; exit 7")}
+	if err := s.cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.cmd.Process.Kill() })
+	if done, status := s.exited(); done {
+		t.Fatalf("exited before the process did (%s)", status)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		done, status := s.exited()
+		if done {
+			if !strings.Contains(status, "exit status 7") {
+				t.Fatalf("status = %q, want exit status 7", status)
+			}
+			if got := s.wait(t, time.Second); got != 7 {
+				t.Fatalf("wait after exited = %d, want 7", got)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("exited never reported the finished process")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // A receiver that dies uncleanly (SIGKILL — crash, power loss, network
@@ -454,16 +484,23 @@ func TestSignal_ReceiverKilledCodeStaysLive(t *testing.T) {
 	}
 	_ = r1.Wait()
 
-	// Idle timeout (2 s) + bounded re-accepts (5 s each) + backoff, with
-	// headroom: the suite runs this in parallel with everything else, and
-	// the wait flaked on macOS/386 CI at 60 s with the sender silent.
-	if !waitForLostContact(t, s, 2*time.Minute) {
-		// SIGQUIT makes a stuck sender print its goroutines, to show
-		// where; a dead one has already been reported by the helper.
+	// ~16 s nominal (idle 2 s + two 5 s re-accepts + backoff); 60 s is
+	// headroom for a loaded runner.
+	if !waitForLostContact(t, s, 60*time.Second) {
+		// SIGQUIT dumps a stuck sender's goroutines. Its relay to every
+		// thread can take 10 s, so wait that long; an exited sender was
+		// already reported by the helper.
 		_ = s.cmd.Process.Signal(syscall.SIGQUIT)
-		waitForStderr(s, "goroutine ", 5*time.Second)
+		dumped := waitForStderr(s, "goroutine ", 15*time.Second)
 		time.Sleep(500 * time.Millisecond) // the rest of the dump
-		t.Fatalf("sender never reported the lost receiver\n--- sender stderr ---\n%s", s.stderr.String())
+		// Distinguish a process that exited from one too wedged to dump.
+		state := "the sender is alive but printed no goroutine dump"
+		if done, status := s.exited(); done {
+			state = "the sender exited (" + status + ")"
+		} else if dumped {
+			state = "the sender dumped its goroutines but is still running"
+		}
+		t.Fatalf("sender never reported the lost receiver (%s)\n--- sender stderr ---\n%s", state, s.stderr.String())
 	}
 	// The user-facing retry notice must carry a rounded wait, not the raw
 	// jittered duration ("618.167744ms").

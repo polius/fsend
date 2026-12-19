@@ -417,13 +417,8 @@ func (s *senderProc) signal(t *testing.T, sig os.Signal) {
 	}
 }
 
-// exited reports whether the sender has already finished, without blocking
-// (starting the single Wait goroutine if it isn't running yet), and the
-// process status once it has. A test waiting on the sender's output uses it
-// to fail on a dead sender instead of polling out its whole budget: a
-// process that exited prints nothing more, and its status is the evidence.
-func (s *senderProc) exited(t *testing.T) (done bool, status string) {
-	t.Helper()
+// startWait launches the single cmd.Wait goroutine, once.
+func (s *senderProc) startWait() {
 	s.waitOnce.Do(func() {
 		s.waitDone = make(chan struct{})
 		go func() {
@@ -431,6 +426,12 @@ func (s *senderProc) exited(t *testing.T) (done bool, status string) {
 			close(s.waitDone)
 		}()
 	})
+}
+
+// exited reports, without blocking, whether the sender has finished, and
+// its process status once it has.
+func (s *senderProc) exited() (done bool, status string) {
+	s.startWait()
 	select {
 	case <-s.waitDone:
 		return true, s.cmd.ProcessState.String()
@@ -445,13 +446,7 @@ func (s *senderProc) exited(t *testing.T) (done bool, status string) {
 // cmd.ProcessState concurrently with the Wait goroutine that owns it.
 func (s *senderProc) wait(t *testing.T, timeout time.Duration) int {
 	t.Helper()
-	s.waitOnce.Do(func() {
-		s.waitDone = make(chan struct{})
-		go func() {
-			s.waitErr = s.cmd.Wait()
-			close(s.waitDone)
-		}()
-	})
+	s.startWait()
 	select {
 	case <-s.waitDone:
 		return exitCodeOrZero(s.waitErr)
