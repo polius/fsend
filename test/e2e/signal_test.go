@@ -382,6 +382,24 @@ func waitForStderr(s *senderProc, substr string, budget time.Duration) bool {
 	return false
 }
 
+// waitForLostContact waits for the sender's "Lost contact with" notice. A
+// sender that exits is reported at once with its exit code, instead of
+// polling the whole budget for output a dead process can never produce.
+func waitForLostContact(t *testing.T, s *senderProc, budget time.Duration) bool {
+	t.Helper()
+	deadline := time.Now().Add(budget)
+	for time.Now().Before(deadline) {
+		if strings.Contains(s.stderr.String(), "Lost contact with") {
+			return true
+		}
+		if done, status := s.exited(t); done {
+			t.Fatalf("sender exited before reporting the lost receiver (%s)\n--- sender stderr ---\n%s", status, s.stderr.String())
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	return false
+}
+
 // A receiver that dies uncleanly (SIGKILL — crash, power loss, network
 // gone) must not strand the sender: after the QUIC idle timeout and the
 // bounded re-accept retries, the sender reports the lost contact
@@ -436,10 +454,12 @@ func TestSignal_ReceiverKilledCodeStaysLive(t *testing.T) {
 	}
 	_ = r1.Wait()
 
-	// Idle timeout (2 s) + bounded re-accepts (5 s each) + backoff.
-	if !waitForStderr(s, "Lost contact with", 60*time.Second) {
-		// Failed once on macOS CI with no retry notice at all: SIGQUIT
-		// makes the stuck sender print its goroutines, to show where.
+	// Idle timeout (2 s) + bounded re-accepts (5 s each) + backoff, with
+	// headroom: the suite runs this in parallel with everything else, and
+	// the wait flaked on macOS/386 CI at 60 s with the sender silent.
+	if !waitForLostContact(t, s, 2*time.Minute) {
+		// SIGQUIT makes a stuck sender print its goroutines, to show
+		// where; a dead one has already been reported by the helper.
 		_ = s.cmd.Process.Signal(syscall.SIGQUIT)
 		waitForStderr(s, "goroutine ", 5*time.Second)
 		time.Sleep(500 * time.Millisecond) // the rest of the dump
