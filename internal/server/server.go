@@ -290,6 +290,7 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /v1/relay/allocate", s.allocateRelay)
 	m.HandleFunc("GET /v1/relay/status", s.relayStatus)
 	m.HandleFunc("GET /v1/relay/ws", s.relayWebSocket)
+	m.HandleFunc("GET /v1/auth/check", s.authCheck)
 	// /health is the legacy combined probe (kept for existing monitors and
 	// the documented Docker HEALTHCHECK); /healthz is pure liveness (always
 	// 200 — the process is up); /readyz is readiness (503 while a wired
@@ -391,6 +392,13 @@ func (s *Server) withServerAuth(inner http.Handler) http.Handler {
 		case "/health", "/healthz", "/readyz", "/":
 			inner.ServeHTTP(w, r)
 			return
+		case "/v1/relay/ws":
+			if r.Header.Get(AuthHeader) == "" &&
+				r.URL.Query().Get("session_id") != "" &&
+				extractRelayWSTicket(r) != "" {
+				inner.ServeHTTP(w, r)
+				return
+			}
 		}
 		got := r.Header.Get(AuthHeader)
 		if !authTokenEqual(s.cfg.ServerPassword, got) {
@@ -400,6 +408,13 @@ func (s *Server) withServerAuth(inner http.Handler) http.Handler {
 			return
 		}
 		inner.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) authCheck(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, AuthCheckResponse{
+		Authenticated:    true,
+		PasswordRequired: s.cfg.ServerPassword != "",
 	})
 }
 
@@ -522,6 +537,16 @@ func (s *Server) allocateRelay(w http.ResponseWriter, r *http.Request) {
 		sess.relayTokenSet = true
 	}
 	relayTok := sess.relayToken
+	wsTicket := ""
+	if s.relayTCPFallback() != nil && s.relayAllocator.Forwarding() {
+		t, err := sess.mintWSTicket(time.Now())
+		if err != nil {
+			s.mu.Unlock()
+			writeJSONError(w, http.StatusInternalServerError, "alloc failed")
+			return
+		}
+		wsTicket = t
+	}
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, RelayAllocateResponse{
 		RelayAddr:          s.relayAddrFor(r),
@@ -529,6 +554,7 @@ func (s *Server) allocateRelay(w http.ResponseWriter, r *http.Request) {
 		TTLSeconds:         int(s.cfg.PairedTTL.Seconds()),
 		ForwardingDisabled: !s.relayAllocator.Forwarding(),
 		TCPFallback:        s.relayTCPFallback() != nil,
+		WSTicket:           wsTicket,
 	})
 }
 

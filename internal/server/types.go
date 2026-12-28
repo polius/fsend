@@ -115,6 +115,16 @@ type RelayAllocateResponse struct {
 	ForwardingDisabled bool   `json:"forwarding_disabled,omitempty"`
 	BudgetExhausted    bool   `json:"budget_exhausted,omitempty"`
 	TCPFallback        bool   `json:"tcp_fallback,omitempty"`
+	// WSTicket is a single-use, short-lived credential for browser clients
+	// that cannot attach Authorization or X-Fsend-Auth headers to a WebSocket
+	// upgrade and instead offer it via Sec-WebSocket-Protocol.
+	WSTicket string `json:"ws_ticket,omitempty"`
+}
+
+// AuthCheckResponse is the body of GET /v1/auth/check.
+type AuthCheckResponse struct {
+	Authenticated    bool `json:"authenticated"`
+	PasswordRequired bool `json:"password_required"`
 }
 
 // RelayAddrHeader carries the relay's UDP address on the response to the
@@ -192,5 +202,11 @@ type session struct {
 	// for the relay's source-addr de-mux to pair them.
 	relayToken    relay.Token
 	relayTokenSet bool
+	wsTickets     []wsTicketEntry
 	waiters       chan struct{}
+}
+
+type wsTicketEntry struct {
+	ticket  string
+	expires time.Time
 }

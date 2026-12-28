@@ -40,9 +40,16 @@ type WSLink struct {
 // ConnectWS opens the WebSocket to wsURL without registering. ctx bounds
 // the dial only.
 func ConnectWS(ctx context.Context, wsURL string, header http.Header) (*WSLink, error) {
+	return ConnectWSWithSubprotocols(ctx, wsURL, header, nil)
+}
+
+// ConnectWSWithSubprotocols opens the WebSocket to wsURL with optional
+// subprotocols (used by browser clients to present single-use tickets)
+// without registering. ctx bounds the dial only.
+func ConnectWSWithSubprotocols(ctx context.Context, wsURL string, header http.Header, subprotocols []string) (*WSLink, error) {
 	// On success the body is the upgraded connection, owned by ws;
 	// wsDialErr closes it on failure.
-	ws, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: header}) //nolint:bodyclose
+	ws, resp, err := dialRelayWS(ctx, wsURL, header, subprotocols) //nolint:bodyclose
 	if err != nil {
 		return nil, wsDialErr(resp, err)
 	}
@@ -68,7 +75,7 @@ func (l *WSLink) Close() { _ = l.pc.Close() }
 // to wsURL, has the server echo a message, and returns the response
 // headers (the server names its UDP relay address there).
 func ProbeWS(ctx context.Context, wsURL string, header http.Header) (http.Header, error) {
-	ws, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: header}) //nolint:bodyclose // see DialWS
+	ws, resp, err := dialRelayWS(ctx, wsURL, header, nil) //nolint:bodyclose // see DialWS
 	if err != nil {
 		return nil, wsDialErr(resp, err)
 	}

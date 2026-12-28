@@ -24,6 +24,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -131,14 +132,26 @@ func (c *Client) slotFor(codeStr string) string {
 // scheme is preserved as-is — callers control TLS via the URL.
 func New(baseURL, clientVersion string) *Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.DialContext = (&net.Dialer{Timeout: connectTimeout, KeepAlive: 30 * time.Second}).DialContext
-	tr.TLSHandshakeTimeout = connectTimeout
+	if runtime.GOOS != "js" {
+		tr.DialContext = (&net.Dialer{Timeout: connectTimeout, KeepAlive: 30 * time.Second}).DialContext
+		tr.TLSHandshakeTimeout = connectTimeout
+	}
 	return &Client{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		hc:      &http.Client{Timeout: DefaultRequestTimeout, Transport: tr},
 		version: clientVersion,
 		clock:   time.Now,
 	}
+}
+
+// CheckAuth verifies that the client's configured server password (if any)
+// is accepted by the server without creating a pairing session.
+func (c *Client) CheckAuth(ctx context.Context) (*server.AuthCheckResponse, error) {
+	var out server.AuthCheckResponse
+	if err := c.do(ctx, http.MethodGet, "/v1/auth/check", nil, &out, nil); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // WithPassword attaches a shared-secret server password that the client

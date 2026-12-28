@@ -462,6 +462,17 @@ func iceEstablish(parent context.Context, sig *signaling.Client, sessionID, role
 	)
 	if controlling {
 		dctx, dcancel := context.WithTimeout(ctx, iceBudget)
+		stopDecisionWatch := make(chan struct{})
+		go func() {
+			select {
+			case c := <-decision:
+				if c == pathChoiceRelay {
+					debugf("ICE: remote peer requested relay; skipping direct wait")
+					dcancel()
+				}
+			case <-stopDecisionWatch:
+			}
+		}()
 		cutoff := time.AfterFunc(noSrflxCutoff, func() {
 			if !srflx.Load() {
 				debugf("ICE: no server-reflexive candidate on either side after %s; using the relay", uxlog.HumanDuration(noSrflxCutoff))
@@ -469,6 +480,7 @@ func iceEstablish(parent context.Context, sig *signaling.Client, sessionID, role
 			}
 		})
 		conn, dialErr = agent.Dial(dctx)
+		close(stopDecisionWatch)
 		cutoff.Stop()
 		dcancel()
 		if dialErr == nil {
