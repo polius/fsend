@@ -209,6 +209,46 @@ func TestPreferredLocalIP(t *testing.T) {
 	}
 }
 
+func TestGroupRawIfAddrs(t *testing.T) {
+	raw := []rawIfAddr{
+		{
+			name:      "lo",
+			index:     1,
+			up:        true,
+			loopback:  true,
+			running:   true,
+			multicast: true,
+			ipNet:     &net.IPNet{IP: net.IPv4(127, 0, 0, 1), Mask: net.CIDRMask(8, 32)},
+		},
+		{
+			name:      "wlan0",
+			index:     3,
+			up:        true,
+			broadcast: true,
+			running:   true,
+			multicast: true,
+			ipNet:     &net.IPNet{IP: net.IPv4(192, 168, 1, 42), Mask: net.CIDRMask(24, 32)},
+		},
+		{
+			name:      "wlan0",
+			index:     3,
+			up:        true,
+			multicast: true,
+			ipNet:     &net.IPNet{IP: net.ParseIP("2001:db8::42"), Mask: net.CIDRMask(64, 128)},
+		},
+	}
+	grouped := groupRawIfAddrs(raw)
+	if len(grouped) != 2 {
+		t.Fatalf("len(grouped) = %d, want 2", len(grouped))
+	}
+	if grouped[1].iface.Name != "wlan0" || len(grouped[1].addrs) != 2 {
+		t.Fatalf("unexpected wlan0 grouping: %+v", grouped[1])
+	}
+	if !discoveryIface(grouped[1].iface, grouped[1].addrs) {
+		t.Fatal("expected grouped wlan0 interface to qualify for mDNS discovery")
+	}
+}
+
 // TestVirtualIface pins the tunnel/bridge filter: VPN and container
 // interfaces must be excluded from announcement, real hardware kept.
 func TestVirtualIface(t *testing.T) {

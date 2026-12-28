@@ -111,28 +111,36 @@ func discoveryIface(ifc net.Interface, addrs []net.Addr) bool {
 //
 // Fewer interfaces, fewer stalls — and none of the skipped ones can carry
 // a legitimate fsend peer anyway.
-func discoveryInterfaces() []net.Interface {
-	ifaces, err := net.Interfaces()
+func discoveryInterfacesWithAddrs() []ifaceWithAddrs {
+	entries, err := systemInterfaces()
 	if err != nil {
 		return nil
 	}
-	var out []net.Interface
-	for i := range ifaces {
-		addrs, err := ifaces[i].Addrs()
-		if err != nil {
-			continue
-		}
-		if discoveryIface(ifaces[i], addrs) {
-			out = append(out, ifaces[i])
+	var out []ifaceWithAddrs
+	for i := range entries {
+		if discoveryIface(entries[i].iface, entries[i].addrs) {
+			out = append(out, entries[i])
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
-		li, lj := out[i].Flags&net.FlagLoopback != 0, out[j].Flags&net.FlagLoopback != 0
+		li, lj := out[i].iface.Flags&net.FlagLoopback != 0, out[j].iface.Flags&net.FlagLoopback != 0
 		if li != lj {
 			return li
 		}
-		return out[i].Index < out[j].Index
+		return out[i].iface.Index < out[j].iface.Index
 	})
+	return out
+}
+
+func discoveryInterfaces() []net.Interface {
+	entries := discoveryInterfacesWithAddrs()
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]net.Interface, len(entries))
+	for i := range entries {
+		out[i] = entries[i].iface
+	}
 	return out
 }
 
@@ -335,23 +343,23 @@ func queryOn(ctx context.Context, c string, timeout time.Duration, extra func(ne
 	}
 	name := names[0]
 
-	ifaces := discoveryInterfaces()
+	entries := discoveryInterfacesWithAddrs()
 	if extra != nil {
-		kept := ifaces[:0]
-		for _, ifc := range ifaces {
-			addrs, err := ifc.Addrs()
-			if err != nil {
-				continue
-			}
-			if extra(ifc, addrs) {
-				kept = append(kept, ifc)
+		kept := entries[:0]
+		for _, entry := range entries {
+			if extra(entry.iface, entry.addrs) {
+				kept = append(kept, entry)
 			}
 		}
-		ifaces = kept
+		entries = kept
 	}
-	if len(ifaces) == 0 {
+	if len(entries) == 0 {
 		closePacketConns(v4Conn, v6Conn)
 		return nil, fmt.Errorf("landisc: query: no usable interface for %s", name)
+	}
+	ifaces := make([]net.Interface, len(entries))
+	for i := range entries {
+		ifaces[i] = entries[i].iface
 	}
 
 	type outcome struct {
@@ -516,13 +524,15 @@ func onLinkSubnet(ip net.IP) bool {
 	if ip == nil {
 		return false
 	}
-	addrs, err := net.InterfaceAddrs()
+	entries, err := systemInterfaces()
 	if err != nil {
 		return false
 	}
-	for _, a := range addrs {
-		if ipnet, ok := a.(*net.IPNet); ok && ipnet.Contains(ip) {
-			return true
+	for _, entry := range entries {
+		for _, a := range entry.addrs {
+			if ipnet, ok := a.(*net.IPNet); ok && ipnet.Contains(ip) {
+				return true
+			}
 		}
 	}
 	return false
@@ -546,12 +556,8 @@ func LocalPeer(addr net.Addr) bool {
 	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsPrivate() {
 		return true
 	}
-	for _, ifc := range discoveryInterfaces() {
-		addrs, err := ifc.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
+	for _, entry := range discoveryInterfacesWithAddrs() {
+		for _, a := range entry.addrs {
 			if ipnet, ok := a.(*net.IPNet); ok && ipnet.Contains(ip) {
 				return true
 			}
@@ -571,20 +577,16 @@ func LocalPeer(addr net.Addr) bool {
 // Falls back to 127.0.0.1 if nothing else is available — useful for
 // loopback-only test environments.
 func PreferredLocalIP() net.IP {
-	ifaces, err := net.Interfaces()
+	entries, err := systemInterfaces()
 	if err != nil {
 		return net.IPv4(127, 0, 0, 1)
 	}
 	var v4, v4Any, v6 net.IP
-	for i := range ifaces {
-		if virtualIface(ifaces[i].Name) {
+	for i := range entries {
+		if virtualIface(entries[i].iface.Name) {
 			continue
 		}
-		addrs, err := ifaces[i].Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
+		for _, a := range entries[i].addrs {
 			ipnet, ok := a.(*net.IPNet)
 			if !ok || ipnet.IP.IsLoopback() {
 				continue
