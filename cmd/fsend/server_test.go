@@ -164,6 +164,9 @@ func clearServerEnv(t *testing.T) {
 		"FSEND_METRICS_ADDR",
 		"FSEND_LOG_FORMAT",
 		"FSEND_STATE_FILE",
+		"FSEND_SERVER_PASSWORD",
+		"FSEND_SERVER_PASSWORD_FILE",
+		"FSEND_SERVER_REQUIRE_PASSWORD",
 	} {
 		os.Unsetenv(k)
 	}
@@ -175,11 +178,62 @@ func TestUnknownServerEnv(t *testing.T) {
 		"FSEND_SERVER_MAX_SESSION_PER_IP=10", // typo: SESSION
 		"FSEND_LOG_LEVEL=debug",
 		"FSEND_SERVER_PASSWORD_FILE=/run/secrets/pw",
+		"FSEND_SERVER_REQUIRE_PASSWORD=true",
 		"PATH=/bin",
 	})
 	if len(got) != 1 || got[0] != "FSEND_SERVER_MAX_SESSION_PER_IP" {
 		t.Errorf("unknownServerEnv = %v, want only the typo", got)
 	}
+}
+
+func TestServerRequirePasswordPolicy(t *testing.T) {
+	t.Run("missing password rejected via env", func(t *testing.T) {
+		clearServerEnv(t)
+		t.Setenv("FSEND_SERVER_REQUIRE_PASSWORD", "true")
+		if _, err := loadServerConfig(); err == nil {
+			t.Fatal("expected loadServerConfig to fail when password is required but unset")
+		}
+	})
+
+	t.Run("short password rejected via env", func(t *testing.T) {
+		clearServerEnv(t)
+		t.Setenv("FSEND_SERVER_REQUIRE_PASSWORD", "true")
+		t.Setenv("FSEND_SERVER_PASSWORD", "too-short-15chr")
+		if _, err := loadServerConfig(); err == nil {
+			t.Fatal("expected loadServerConfig to reject password shorter than 16 bytes")
+		}
+	})
+
+	t.Run("strong password accepted via env", func(t *testing.T) {
+		clearServerEnv(t)
+		t.Setenv("FSEND_SERVER_REQUIRE_PASSWORD", "true")
+		t.Setenv("FSEND_SERVER_PASSWORD", "0123456789abcdef")
+		cfg, err := loadServerConfig()
+		if err != nil {
+			t.Fatalf("loadServerConfig: %v", err)
+		}
+		if !cfg.requirePassword || cfg.serverPassword != "0123456789abcdef" {
+			t.Fatalf("unexpected config: requirePassword=%v", cfg.requirePassword)
+		}
+	})
+
+	t.Run("cli flag rejects missing password", func(t *testing.T) {
+		clearServerEnv(t)
+		cmd := serverCmd()
+		cmd.SetArgs([]string{"--require-password"})
+		if err := cmd.Execute(); err == nil {
+			t.Fatal("expected --require-password without password to fail")
+		}
+	})
+
+	t.Run("cli flag conflicts with health-check", func(t *testing.T) {
+		clearServerEnv(t)
+		cmd := serverCmd()
+		cmd.SetArgs([]string{"--health-check", "--require-password"})
+		if err := cmd.Execute(); err == nil {
+			t.Fatal("expected --health-check --require-password conflict to fail")
+		}
+	})
 }
 
 func TestServerLoadConfigDefaults(t *testing.T) {
