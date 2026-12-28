@@ -22,6 +22,7 @@ import (
 	"github.com/polius/fsend/internal/connpath"
 	"github.com/polius/fsend/internal/conv"
 	"github.com/polius/fsend/internal/fserrors"
+	"github.com/polius/fsend/internal/qrcode"
 	"github.com/polius/fsend/internal/transfer"
 	"github.com/polius/fsend/internal/uxlog"
 	"github.com/polius/fsend/internal/wire"
@@ -373,6 +374,7 @@ func printSendArtifact(f *flags, c string, plan *sendPlan, installHint bool) *ux
 	uxlog.Blank()
 	copied := copyCommand(f, "fsend "+c)
 	renderCodeBlock(os.Stderr, c, f.passArg != "", copied)
+	renderSendQRBlock(os.Stderr, f, c)
 	uxlog.Blank()
 	return uxlog.StartSpinner("Waiting for receiver", uxlog.HintCancel)
 }
@@ -1058,4 +1060,21 @@ func fitSkippedRow(row string, cols int) []string {
 		return []string{uxlog.Clip(row, avail)}
 	}
 	return []string{uxlog.Clip(name, avail), uxlog.Clip(reason, avail)}
+}
+
+func renderSendQRBlock(w io.Writer, f *flags, shareCode string) {
+	if !f.qr {
+		return
+	}
+	srv := withServerOverride(loadConfig(true)).EffectiveServer()
+	uri := qrcode.FormatQRPayload(shareCode, srv, f.local || f.mode == modeLocal)
+	grid, err := qrcode.EncodeQRMatrix(uri)
+	if err != nil {
+		return
+	}
+	out := uxlog.On(w)
+	out.Blank()
+	for _, line := range qrcode.RenderTerminalLines(grid, uxlog.ColorFor(w)) {
+		out.Line(line)
+	}
 }

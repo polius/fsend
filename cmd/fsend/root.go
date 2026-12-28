@@ -14,6 +14,7 @@ import (
 
 	"github.com/polius/fsend/internal/code"
 	"github.com/polius/fsend/internal/fserrors"
+	"github.com/polius/fsend/internal/qrcode"
 	"github.com/polius/fsend/internal/uxlog"
 	"github.com/polius/fsend/internal/version"
 )
@@ -58,6 +59,7 @@ type flags struct {
 	local bool
 
 	// Misc
+	qr        bool
 	quiet     bool
 	json      bool // NDJSON events on stdout; human output stays on stderr
 	debug     bool
@@ -192,6 +194,7 @@ func rootCmd() *cobra.Command {
 	// --local is the public face of --mode=local: no pairing server, relay,
 	// or update check at all, for when it is down or must not be used.
 	c.Flags().BoolVar(&f.local, "local", false, "local network only; no pairing server, relay, or update check")
+	c.Flags().BoolVar(&f.qr, "qr", false, "show a terminal QR code when sending")
 
 	c.AddCommand(serverCmd())
 	c.AddCommand(doctorCmd())
@@ -339,6 +342,7 @@ MORE FLAGS
   --device-name <name>   Device name shown to the peer (default: hostname)
   --send / --receive     Force a mode (skip code/path auto-detect);
                          bare --receive asks for the code
+  --qr                   Show a terminal QR code when sending
   --debug                Verbose logging to stderr (also: FSEND_DEBUG=1)
 
 SERVER
@@ -594,7 +598,7 @@ const connectShowSentinel = ":show:"
 // line would silently not run. allowYes exempts --yes, which --uninstall
 // documents as skipping its confirmation prompt.
 func maintenanceGuard(cmd *cobra.Command, f *flags, name string, allowYes bool) error {
-	for _, conflict := range []string{"send", "receive", "text", "password", "yes", "out", "overwrite", "rename", "device-name", "exclude", "mode", "local", "checksum", "manifest", "preview", "json", "server", "as"} {
+	for _, conflict := range []string{"send", "receive", "text", "password", "yes", "out", "overwrite", "rename", "device-name", "exclude", "mode", "local", "checksum", "manifest", "preview", "json", "server", "as", "qr"} {
 		if conflict == "yes" && allowYes {
 			continue
 		}
@@ -619,7 +623,7 @@ func dispatch(cmd *cobra.Command, f *flags) error {
 	// surprised by "I asked for both --connect and --send and only the
 	// first ran."
 	if cmd.Flags().Changed("connect") {
-		for _, conflict := range []string{"send", "receive", "text", "password", "yes", "out", "overwrite", "rename", "device-name", "exclude", "mode", "local", "update", "check", "uninstall", "checksum", "manifest", "preview", "json", "server", "as"} {
+		for _, conflict := range []string{"send", "receive", "text", "password", "yes", "out", "overwrite", "rename", "device-name", "exclude", "mode", "local", "update", "check", "uninstall", "checksum", "manifest", "preview", "json", "server", "as", "qr"} {
 			if cmd.Flags().Changed(conflict) {
 				return fmt.Errorf("%w: --connect cannot be combined with --%s", fserrors.ErrUsage, conflict)
 			}
@@ -828,8 +832,31 @@ func dispatch(cmd *cobra.Command, f *flags) error {
 		return runSend(f, f.posArgs)
 	}
 
-	// Single arg: code-vs-path auto-detect.
+	// Single arg: code-vs-path auto-detect (including fsend:// and https:// share URIs).
 	arg := f.posArgs[0]
+	lowerArg := strings.ToLower(strings.TrimSpace(arg))
+	isShareURI := strings.HasPrefix(lowerArg, "fsend://")
+	if !isShareURI && (strings.HasPrefix(lowerArg, "https://") || strings.HasPrefix(lowerArg, "http://")) {
+		if _, statErr := os.Lstat(arg); statErr != nil {
+			isShareURI = true
+		}
+	}
+	if isShareURI {
+		c, srv, loc, err := qrcode.ParseQRPayload(arg)
+		if err != nil {
+			return fmt.Errorf("%w: %v", fserrors.ErrInvalidCodeFormat, err)
+		}
+		if loc && !cmd.Flags().Changed("local") {
+			f.local = true
+			f.mode = modeLocal
+		}
+		if srv != "" && !cmd.Flags().Changed("server") && f.server == "" {
+			if serr := setServerOverride(srv); serr != nil {
+				return serr
+			}
+		}
+		return startReceive(f, c)
+	}
 	if code.IsCode(arg) {
 		// Code regex match. If a file with that name exists in CWD, prompt.
 		if _, err := os.Stat(arg); err == nil {
@@ -940,6 +967,9 @@ func startReceive(f *flags, c string) error {
 	}
 	if f.preview {
 		return fmt.Errorf("%w: --preview is a send-side flag and has no effect when receiving", fserrors.ErrUsage)
+	}
+	if f.qr {
+		return fmt.Errorf("%w: --qr is a send-side flag and has no effect when receiving", fserrors.ErrUsage)
 	}
 	if f.as != "" {
 		return fmt.Errorf("%w: --as is a send-side flag and has no effect when receiving", fserrors.ErrUsage)
