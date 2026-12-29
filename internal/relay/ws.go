@@ -23,6 +23,16 @@ const wsQueue = 256
 // Caddy cuts a backend read after 30 s) and detects a dead TCP peer.
 const wsPingInterval = 15 * time.Second
 
+// WSSubprotocol is the WebSocket subprotocol negotiated by browser clients.
+// Browsers cannot attach Authorization headers to a WebSocket upgrade, so
+// they offer this protocol plus a single-use ticket (see
+// WSTicketSubprotocolPrefix) instead.
+const WSSubprotocol = "fsend.v1"
+
+// WSTicketSubprotocolPrefix prefixes the single-use authorization ticket a
+// browser client offers in Sec-WebSocket-Protocol.
+const WSTicketSubprotocolPrefix = "fsend.ticket."
+
 // wsLink is one WebSocket peer's outbound side.
 type wsLink struct {
 	out  chan []byte
@@ -135,5 +145,8 @@ func (s *Server) ProbeWS(w http.ResponseWriter, r *http.Request) {
 // acceptWS upgrades r. net/http clears its ReadTimeout deadline on hijack,
 // so a long-lived link isn't cut (TestRelayWS_OutlivesReadTimeout).
 func acceptWS(w http.ResponseWriter, r *http.Request) (*websocket.Conn, error) {
-	return websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
+	return websocket.Accept(w, r, &websocket.AcceptOptions{
+		Subprotocols:    []string{WSSubprotocol},
+		CompressionMode: websocket.CompressionDisabled,
+	})
 }

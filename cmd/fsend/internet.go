@@ -54,10 +54,12 @@ const pathDecisionWait = 5 * time.Second
 // The sender (ICE controlling side) publishes which path it chose as a
 // pseudo-candidate on the signaling channel, so both sides agree even when
 // ICE completes right at the budget edge on one clock and not the other.
+// The constants live in signaling because browser clients speak the same
+// protocol.
 const (
-	pathChoicePrefix = "fsend-path "
-	pathChoiceICE    = pathChoicePrefix + "ice"
-	pathChoiceRelay  = pathChoicePrefix + "relay"
+	pathChoicePrefix = signaling.PathChoicePrefix
+	pathChoiceICE    = signaling.PathChoiceICE
+	pathChoiceRelay  = signaling.PathChoiceRelay
 )
 
 // signalingClient builds a client pointed at the configured server.
@@ -109,25 +111,13 @@ func serverHostname(addr string) string {
 	return addr
 }
 
-// serverBaseURL maps a configured server address to an http(s) base URL:
-// HTTPS for non-local addresses, HTTP for localhost so dev loops work
-// without a cert. A user-supplied URL is preserved as-is.
+// serverBaseURL maps a configured server address to an http(s) base URL.
 func serverBaseURL(addr string) string {
-	if !strings.HasPrefix(addr, "http://") && !strings.HasPrefix(addr, "https://") {
-		if isLocalAddr(addr) {
-			return "http://" + addr
-		}
-		return "https://" + addr
-	}
-	return addr
+	return signaling.BaseURL(addr)
 }
 
 func isLocalAddr(addr string) bool {
-	h, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		h = addr
-	}
-	return h == "" || h == "localhost" || h == "127.0.0.1" || h == "::1"
+	return signaling.IsLocalAddr(addr)
 }
 
 // joinRetryBudget caps how long the receiver waits for the sender to
@@ -462,6 +452,20 @@ func iceEstablish(parent context.Context, sig *signaling.Client, sessionID, role
 	)
 	if controlling {
 		dctx, dcancel := context.WithTimeout(ctx, iceBudget)
+		// A peer that cannot do ICE (a browser, or a relay-only client)
+		// publishes the relay choice up front; stop waiting for a direct
+		// path as soon as it arrives.
+		stopDecisionWatch := make(chan struct{})
+		go func() {
+			select {
+			case c := <-decision:
+				if c == pathChoiceRelay {
+					debugf("ICE: remote peer requested relay; skipping direct wait")
+					dcancel()
+				}
+			case <-stopDecisionWatch:
+			}
+		}()
 		cutoff := time.AfterFunc(noSrflxCutoff, func() {
 			if !srflx.Load() {
 				debugf("ICE: no server-reflexive candidate on either side after %s; using the relay", uxlog.HumanDuration(noSrflxCutoff))
@@ -469,6 +473,7 @@ func iceEstablish(parent context.Context, sig *signaling.Client, sessionID, role
 			}
 		})
 		conn, dialErr = agent.Dial(dctx)
+		close(stopDecisionWatch)
 		cutoff.Stop()
 		dcancel()
 		if dialErr == nil {

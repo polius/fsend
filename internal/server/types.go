@@ -115,6 +115,10 @@ type RelayAllocateResponse struct {
 	ForwardingDisabled bool   `json:"forwarding_disabled,omitempty"`
 	BudgetExhausted    bool   `json:"budget_exhausted,omitempty"`
 	TCPFallback        bool   `json:"tcp_fallback,omitempty"`
+	// WSTicket is a single-use, short-lived credential for browser clients
+	// that cannot attach HTTP auth headers to a WebSocket upgrade. They
+	// offer it through Sec-WebSocket-Protocol instead.
+	WSTicket string `json:"ws_ticket,omitempty"`
 }
 
 // RelayAddrHeader carries the relay's UDP address on the response to the
@@ -193,4 +197,12 @@ type session struct {
 	relayToken    relay.Token
 	relayTokenSet bool
 	waiters       chan struct{}
+	// wsTickets are browser WebSocket auth tickets minted alongside the
+	// relay allocation. Guarded by Server.mu like the rest of the session.
+	wsTickets []wsTicketEntry
+}
+
+type wsTicketEntry struct {
+	ticket  string
+	expires time.Time
 }

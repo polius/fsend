@@ -297,6 +297,11 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /health", s.health)
 	m.HandleFunc("GET /healthz", s.liveness)
 	m.HandleFunc("GET /readyz", s.readiness)
+	// Browser client: self-contained app served same-origin with the API.
+	m.HandleFunc("GET /browser", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/browser/", http.StatusMovedPermanently)
+	})
+	m.Handle("GET /browser/", browserHandler())
 	// {$} matches exactly "/" so unknown paths still 404.
 	m.HandleFunc("GET /{$}", s.root)
 	var h http.Handler = m
@@ -388,7 +393,20 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 func (s *Server) withServerAuth(inner http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/health", "/healthz", "/readyz", "/":
+		case "/health", "/healthz", "/readyz", "/", "/browser":
+			inner.ServeHTTP(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/browser/") {
+			inner.ServeHTTP(w, r)
+			return
+		}
+		// Browser WebSocket upgrades cannot carry X-Fsend-Auth. A ticket is
+		// minted only by an authenticated allocateRelay call, so presenting
+		// a well-formed ticket lets relayWebSocket do the real check.
+		if r.URL.Path == "/v1/relay/ws" &&
+			r.URL.Query().Get("session_id") != "" &&
+			extractRelayWSTicket(r) != "" {
 			inner.ServeHTTP(w, r)
 			return
 		}
@@ -522,6 +540,16 @@ func (s *Server) allocateRelay(w http.ResponseWriter, r *http.Request) {
 		sess.relayTokenSet = true
 	}
 	relayTok := sess.relayToken
+	wsTicket := ""
+	if s.relayTCPFallback() != nil {
+		t, err := sess.mintWSTicket(time.Now())
+		if err != nil {
+			s.mu.Unlock()
+			writeJSONError(w, http.StatusInternalServerError, "alloc failed")
+			return
+		}
+		wsTicket = t
+	}
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, RelayAllocateResponse{
 		RelayAddr:          s.relayAddrFor(r),
@@ -529,6 +557,7 @@ func (s *Server) allocateRelay(w http.ResponseWriter, r *http.Request) {
 		TTLSeconds:         int(s.cfg.PairedTTL.Seconds()),
 		ForwardingDisabled: !s.relayAllocator.Forwarding(),
 		TCPFallback:        s.relayTCPFallback() != nil,
+		WSTicket:           wsTicket,
 	})
 }
 

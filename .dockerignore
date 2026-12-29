@@ -3,7 +3,8 @@
 docs
 test
 deploy
-scripts
+scripts/*
+!scripts/build-web.sh
 *.md
 LICENSE
 dist

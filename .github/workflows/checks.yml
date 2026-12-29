@@ -335,6 +335,32 @@ jobs:
       - run: sudo ip link set lo multicast on
       - run: python3 scripts/validate-ux.py
 
+  # Builds the WebAssembly browser client, embeds it in the server binary,
+  # and drives it in real headless Chromium against a password-protected
+  # local server and the CLI: both directions, text and binary payloads,
+  # byte verification and declining an offer.
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: ./scripts/build-web.sh
+      - run: go build -o "$RUNNER_TEMP/fsend" ./cmd/fsend
+      - run: npm ci
+        working-directory: test/browser
+      - run: npx playwright install --with-deps chromium
+        working-directory: test/browser
+      - run: node e2e.mjs
+        working-directory: test/browser
+        env:
+          FSEND_BIN: ${{ runner.temp }}/fsend
+
   # Lint the workflows themselves: actionlint for correctness, zizmor for
   # security (injection, permissions, unpinned actions, credential leaks).
   workflows:
@@ -403,7 +429,7 @@ jobs:
   # job above passed, so new jobs are gated without touching repo settings.
   ci-ok:
     if: always()
-    needs: [test, test-386, cross-build, test-freebsd, race, lint, govulncheck, fuzz, deadcode, snapshot, install-sh, install-ps1, ux, workflows, coverage, docker]
+    needs: [test, test-386, cross-build, test-freebsd, race, lint, govulncheck, fuzz, deadcode, snapshot, install-sh, install-ps1, ux, browser, workflows, coverage, docker]
     runs-on: ubuntu-latest
     steps:
       - env:
