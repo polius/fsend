@@ -208,15 +208,63 @@ async function waitBrowserSend(page, timeoutMs = 30000) {
   );
 }
 
+async function startGeneratedBrowserSend(page, size, serverURL, serverPassword) {
+  return page.evaluate(
+    async ({ size, serverURL, serverPassword }) => {
+      const data = new Uint8Array(size);
+      for (let off = 0; off < size; off += 65536) {
+        crypto.getRandomValues(data.subarray(off, Math.min(off + 65536, size)));
+      }
+      const digest = await crypto.subtle.digest("SHA-256", data);
+      const hash = Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+      const file = new File([data], "resume-b2b.bin", { lastModified: 1700000000 });
+      window.__sendCode = null;
+      window.__sendDone = null;
+      window.fsend
+        .send(file, {
+          server: serverURL,
+          serverPassword,
+          onCode: (code) => {
+            window.__sendCode = code;
+          },
+        })
+        .then((r) => {
+          window.__sendDone = { ok: true, r };
+        })
+        .catch((e) => {
+          window.__sendDone = { ok: false, error: String(e) };
+        });
+      const start = Date.now();
+      while (!window.__sendCode && !window.__sendDone && Date.now() - start < 15000) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      return { code: window.__sendCode, hash, size };
+    },
+    { size, serverURL, serverPassword },
+  );
+}
+
 async function startBrowserReceive(page, code, serverURL, opts = {}) {
   return page.evaluate(
     ({ code, serverURL, opts }) => {
       window.__recvDone = null;
+      window.__lastOffer = null;
       window.fsend
         .receive(code, {
           server: serverURL,
           serverPassword: opts.serverPassword,
-          accept: opts.accept === false ? () => false : undefined,
+          accept:
+            opts.accept === false
+              ? () => false
+              : opts.acceptAsync
+                ? async (offer) => {
+                    window.__lastOffer = offer;
+                    await new Promise((r) => setTimeout(r, 10));
+                    return true;
+                  }
+                : undefined,
         })
         .then((r) => {
           window.__recvDone = { ok: true, r };
@@ -362,6 +410,56 @@ try {
     assert.match(cliTextSender.output(), /direct over internet/, cliTextSender.output());
     console.log("ok: CLI -> browser text (direct)");
 
+    // Two concurrent sends from the same page/worker.
+    const multiCodes = await page.evaluate(
+      async ({ serverURL, serverPassword }) => {
+        window.__multiCodes = [null, null];
+        window.__multiDone = [null, null];
+        const start = (i, text) =>
+          window.fsend
+            .send(text, {
+              server: serverURL,
+              serverPassword,
+              onCode: (code) => {
+                window.__multiCodes[i] = code;
+              },
+            })
+            .then((r) => {
+              window.__multiDone[i] = { ok: true, r };
+            })
+            .catch((e) => {
+              window.__multiDone[i] = { ok: false, error: String(e) };
+            });
+        Promise.all([start(0, `multi one ${Math.random()}`), start(1, `multi two ${Math.random()}`)]);
+        const wait = Date.now();
+        while ((!window.__multiCodes[0] || !window.__multiCodes[1]) && Date.now() - wait < 15000) {
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        return [...window.__multiCodes];
+      },
+      { serverURL, serverPassword },
+    );
+    assert.ok(multiCodes[0] && multiCodes[1], JSON.stringify(multiCodes));
+    assert.notEqual(multiCodes[0], multiCodes[1]);
+    const multiResults = await Promise.all(
+      multiCodes.map((c, i) =>
+        runCli(["--yes", "--out", path.join(root, `${browserName}-multi-${i}`), c], { env: clientEnv }),
+      ),
+    );
+    for (const res of multiResults) {
+      assert.equal(res.code, 0, res.output);
+      assert.match(res.output, /multi (one|two) /, res.output);
+    }
+    const multiDone = await page.evaluate(async () => {
+      const start = Date.now();
+      while (!window.__multiDone.every(Boolean) && Date.now() - start < 30000) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      return window.__multiDone;
+    });
+    assert.equal(multiDone.every((r) => r && r.ok), true, JSON.stringify(multiDone));
+    console.log("ok: concurrent sends share one worker");
+
     // CLI -> browser single file (auto OPFS -> download).
     const dlBytes = randomBytes(96 * 1024 + 13);
     const dlSource = path.join(root, `cli-single-${browserName}.bin`);
@@ -369,12 +467,15 @@ try {
     const cliFileSender = startProc(["--server", serverURL, dlSource], { env: clientEnv });
     const cliFileCode = await waitForCode(cliFileSender);
     const downloadPromise = page.waitForEvent("download", { timeout: 30000 });
-    await startBrowserReceive(page, cliFileCode, serverURL, { serverPassword });
+    await startBrowserReceive(page, cliFileCode, serverURL, { serverPassword, acceptAsync: true });
     const download1 = await downloadPromise;
     browserRecv = await waitBrowserReceive(page);
     assert.equal(browserRecv.ok, true, JSON.stringify(browserRecv));
     assert.equal(browserRecv.r.files.length, 1);
     assert.equal(browserRecv.r.files[0].path, path.basename(dlSource));
+    const offered = await page.evaluate(() => window.__lastOffer);
+    assert.equal(offered?.entries?.length, 1, JSON.stringify(offered));
+    assert.equal(offered.entries[0].path, path.basename(dlSource));
     const saved1 = path.join(root, `saved-${browserName}-single.bin`);
     await download1.saveAs(saved1);
     assert.equal(sha256(await fs.readFile(saved1)), sha256(dlBytes));
@@ -407,6 +508,137 @@ try {
     assert.equal((await cliFolderSender.exit).code, 0, cliFolderSender.output());
     assert.match(cliFolderSender.output(), /direct over internet/, cliFolderSender.output());
     console.log("ok: CLI -> browser folder (direct, zip verified)");
+
+    // CLI -> browser receiver page reload mid-transfer: the OPFS partial
+    // and resume key survive the reload and the transfer resumes in place.
+    {
+      const resumeBytes = randomBytes(16 * 1024 * 1024 + 12345);
+      const resumeSrc = path.join(root, `resume-${browserName}.bin`);
+      await fs.writeFile(resumeSrc, resumeBytes);
+      const resumeSender = startProc(["--server", serverURL, resumeSrc], {
+        env: { ...clientEnv, FSEND_QUIC_IDLE_TIMEOUT: "3s" },
+      });
+      const resumeCode = await waitForCode(resumeSender);
+      const resumeDirName =
+        "fsend-" +
+        createHash("sha256").update(`${serverURL}|${resumeCode}`).digest("hex").slice(0, 24);
+      const resumePage = await openPage(context, pageURL);
+      const reloaded = resumePage.page.waitForEvent("load", { timeout: 60000 });
+      await resumePage.page.evaluate(
+        ({ code, serverURL, serverPassword }) => {
+          window.__resumeReloaded = false;
+          window.fsend
+            .receive(code, {
+              server: serverURL,
+              serverPassword,
+              onProgress: (p) => {
+                if (!window.__resumeReloaded && p.transferred >= 1024 * 1024) {
+                  window.__resumeReloaded = true;
+                  setTimeout(() => location.reload(), 0);
+                }
+              },
+            })
+            .catch(() => {});
+        },
+        { code: resumeCode, serverURL, serverPassword },
+      );
+      await reloaded;
+      await resumePage.page.waitForFunction(() => !!window.fsend, undefined, { timeout: 30000 });
+      const persisted = await resumePage.page.evaluate(
+        async ({ dirName, key }) => {
+          let opfs = 0;
+          try {
+            const root = await navigator.storage.getDirectory();
+            const dir = await root.getDirectoryHandle(dirName);
+            if (typeof dir.entries === "function") {
+              for await (const [name, handle] of dir.entries()) {
+                if (handle.kind !== "file" || !name.endsWith(".part")) continue;
+                const file = await handle.getFile();
+                if (file.size > opfs) opfs = file.size;
+              }
+            }
+          } catch {}
+          if (opfs >= 1024 * 1024) return { kind: "opfs", bytes: opfs };
+          try {
+            const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
+            const ns = Array.from(new Uint8Array(digest))
+              .map((b) => b.toString(16).padStart(2, "0"))
+              .join("");
+            const db = await new Promise((resolve, reject) => {
+              const req = indexedDB.open("fsend-browser-v1", 1);
+              req.onsuccess = () => resolve(req.result);
+              req.onerror = () => reject(req.error);
+            });
+            const entries = await new Promise((resolve, reject) => {
+              const tx = db.transaction("entries", "readonly");
+              const range = IDBKeyRange.bound(`p|${ns}|`, `p|${ns}|\uffff`);
+              const req = tx.objectStore("entries").openCursor(range);
+              const out = [];
+              req.onsuccess = () => {
+                const cursor = req.result;
+                if (!cursor) return resolve(out);
+                let size = 0;
+                if (cursor.value instanceof ArrayBuffer) size = cursor.value.byteLength;
+                else if (cursor.value && cursor.value.byteLength) size = cursor.value.byteLength;
+                out.push({ key: String(cursor.key), size });
+                cursor.continue();
+              };
+              req.onerror = () => reject(req.error);
+            });
+            const bytes = entries.reduce((n, e) => n + e.size, 0);
+            return { kind: "indexeddb", bytes };
+          } catch (e) {
+            return { kind: "error", bytes: opfs, error: String(e) };
+          }
+        },
+        { dirName: resumeDirName, key: `${serverURL}|${resumeCode}` },
+      );
+      assert.ok(
+        persisted.bytes >= 1024 * 1024,
+        `expected durable partial storage, got ${JSON.stringify(persisted)}`,
+      );
+      const resumeDownloadPromise = resumePage.page.waitForEvent("download", { timeout: 60000 });
+      await resumePage.page.evaluate(
+        ({ code, serverURL, serverPassword }) => {
+          window.__resumeFirstProgress = null;
+          window.__resumeDone = null;
+          window.fsend
+            .receive(code, {
+              server: serverURL,
+              serverPassword,
+              onProgress: (p) => {
+                if (window.__resumeFirstProgress === null) window.__resumeFirstProgress = p;
+              },
+            })
+            .then((r) => {
+              window.__resumeDone = { ok: true, r };
+            })
+            .catch((e) => {
+              window.__resumeDone = { ok: false, error: String(e) };
+            });
+        },
+        { code: resumeCode, serverURL, serverPassword },
+      );
+      const resumeDownload = await resumeDownloadPromise;
+      const resumeResult = await resumePage.page.evaluate(async () => {
+        const start = Date.now();
+        while (!window.__resumeDone && Date.now() - start < 60000) {
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        return { done: window.__resumeDone, first: window.__resumeFirstProgress };
+      });
+      assert.equal(resumeResult.done?.ok, true, JSON.stringify(resumeResult));
+      assert.ok(
+        resumeResult.first && resumeResult.first.transferred >= 1024 * 1024,
+        `expected receive to resume from a partial offset, got ${JSON.stringify(resumeResult.first)}`,
+      );
+      const savedResume = path.join(root, `saved-resume-${browserName}.bin`);
+      await resumeDownload.saveAs(savedResume);
+      assert.equal(sha256(await fs.readFile(savedResume)), sha256(resumeBytes));
+      assert.equal((await resumeSender.exit).code, 0, resumeSender.output());
+      await resumePage.page.close();
+      console.log(`ok: CLI -> browser resumes after receiver page reload (${persisted.kind} partial)`);
+    }
 
     // Browser -> browser file transfer in a second tab.
     const page2 = await openPage(context, pageURL);
@@ -477,11 +709,11 @@ try {
     // Memory fallback sink (hide OPFS + FS Access).
     if (browserName === "chromium") {
       const pageMem = await context.newPage();
-      await pageMem.goto(pageURL, { waitUntil: "load" });
+      const noStorageWorker = new URL("/test/browser/no-storage-worker.js", pageURL);
+      await pageMem.goto(`${pageURL}?worker=${encodeURIComponent(noStorageWorker.pathname)}`, { waitUntil: "load" });
       await pageMem.waitForFunction(() => !!window.fsend);
       await pageMem.evaluate(() => {
         window.showDirectoryPicker = undefined;
-        Object.defineProperty(navigator, "storage", { value: {}, configurable: true });
       });
       const cliMemSender = startProc(["--server", serverURL, dlSource], { env: clientEnv });
       const cliMemCode = await waitForCode(cliMemSender);
@@ -577,6 +809,156 @@ try {
       assert.ok(cancel.code);
       assert.equal(cancel.aborted, true);
       console.log("ok: AbortSignal cancels a waiting send");
+
+      // Cancelling an active receive aborts it and clears staged partials and
+      // the resume key.
+      const cancelBytes = randomBytes(16 * 1024 * 1024 + 7);
+      const cancelSrc = path.join(root, "cancel-receive.bin");
+      await fs.writeFile(cancelSrc, cancelBytes);
+      const cancelSender = startProc(["--server", serverURL, cancelSrc], {
+        env: { ...clientEnv, FSEND_QUIC_IDLE_TIMEOUT: "3s" },
+      });
+      const cancelCode = await waitForCode(cancelSender);
+      const cancelReceive = await page.evaluate(
+        async ({ serverURL, serverPassword, code }) => {
+          const ac = new AbortController();
+          const p = window.fsend
+            .receive(code, {
+              server: serverURL,
+              serverPassword,
+              signal: ac.signal,
+              onProgress: (pr) => {
+                if (!ac.signal.aborted && pr.transferred >= 1024 * 1024) ac.abort();
+              },
+            })
+            .then(() => ({ ok: true }))
+            .catch((e) => ({ ok: false, name: e.name, error: String(e) }));
+          const start = Date.now();
+          while (!ac.signal.aborted && Date.now() - start < 30000) {
+            await new Promise((r) => setTimeout(r, 20));
+          }
+          if (!ac.signal.aborted) ac.abort();
+          const res = await p;
+          return { res, aborted: ac.signal.aborted };
+        },
+        { serverURL, serverPassword, code: cancelCode },
+      );
+      if (cancelSender.proc.exitCode === null) cancelSender.proc.kill("SIGKILL");
+      await cancelSender.exit;
+      assert.equal(cancelReceive.res.ok, false, JSON.stringify(cancelReceive));
+      assert.equal(cancelReceive.res.name, "AbortError", JSON.stringify(cancelReceive));
+      const cancelDirName =
+        "fsend-" +
+        createHash("sha256").update(`${serverURL}|${cancelCode}`).digest("hex").slice(0, 24);
+      const cleanup = await page.evaluate(async ({ dirName }) => {
+        let opfsGone = false;
+        try {
+          const root = await navigator.storage.getDirectory();
+          await root.getDirectoryHandle(dirName);
+          opfsGone = false;
+        } catch {
+          opfsGone = true;
+        }
+        const resumeKeys = Object.keys(localStorage).filter((k) => k.startsWith("fsend.resume."));
+        return { opfsGone, resumeKeys };
+      }, { dirName: cancelDirName });
+      assert.equal(cleanup.opfsGone, true, JSON.stringify(cleanup));
+      assert.deepEqual(cleanup.resumeKeys, [], JSON.stringify(cleanup));
+      console.log("ok: AbortSignal cancels an active receive and clears state");
+
+      // Browser -> browser over the relay, with the receiver reloading
+      // mid-transfer and resuming from durable storage.
+      const relayBefore = await relayAllocCount();
+      const bbSender = await openPage(context, pageURL);
+      await bbSender.page.evaluate(() => {
+        window.RTCPeerConnection = undefined;
+      });
+      const bbSent = await startGeneratedBrowserSend(
+        bbSender.page,
+        8 * 1024 * 1024 + 17,
+        serverURL,
+        serverPassword,
+      );
+      assert.ok(bbSent.code, JSON.stringify(bbSent));
+      const bbReceiver = await openPage(context, pageURL);
+      await bbReceiver.page.evaluate(() => {
+        window.RTCPeerConnection = undefined;
+      });
+      const bbReloaded = bbReceiver.page.waitForEvent("load", { timeout: 60000 });
+      await bbReceiver.page.evaluate(
+        ({ code, serverURL, serverPassword }) => {
+          window.__bbReloaded = false;
+          window.fsend
+            .receive(code, {
+              server: serverURL,
+              serverPassword,
+              onProgress: (p) => {
+                if (!window.__bbReloaded && p.transferred >= 1024 * 1024) {
+                  window.__bbReloaded = true;
+                  setTimeout(() => location.reload(), 0);
+                }
+              },
+            })
+            .catch(() => {});
+        },
+        { code: bbSent.code, serverURL, serverPassword },
+      );
+      await bbReloaded;
+      await bbReceiver.page.waitForFunction(() => !!window.fsend, undefined, { timeout: 30000 });
+      await bbReceiver.page.evaluate(() => {
+        window.showDirectoryPicker = undefined;
+        window.RTCPeerConnection = undefined;
+      });
+      const bbDownloadP = bbReceiver.page.waitForEvent("download", { timeout: 60000 });
+      await bbReceiver.page.evaluate(
+        ({ code, serverURL, serverPassword }) => {
+          window.__bbDone = null;
+          window.__bbFirst = null;
+          window.fsend
+            .receive(code, {
+              server: serverURL,
+              serverPassword,
+              onProgress: (p) => {
+                if (!window.__bbFirst) window.__bbFirst = p;
+              },
+            })
+            .then((r) => {
+              window.__bbDone = { ok: true, r };
+            })
+            .catch((e) => {
+              window.__bbDone = { ok: false, error: String(e) };
+            });
+        },
+        { code: bbSent.code, serverURL, serverPassword },
+      );
+      const bbDownload = await bbDownloadP;
+      const bbSaved = path.join(root, "saved-b2b-resume.bin");
+      await bbDownload.saveAs(bbSaved);
+      assert.equal(sha256(await fs.readFile(bbSaved)), bbSent.hash);
+      const bbRecvResult = await bbReceiver.page.evaluate(async () => {
+        const start = Date.now();
+        while (!window.__bbDone && Date.now() - start < 60000) {
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        return { done: window.__bbDone, first: window.__bbFirst };
+      });
+      assert.equal(bbRecvResult.done?.ok, true, JSON.stringify(bbRecvResult));
+      assert.ok(
+        bbRecvResult.first && bbRecvResult.first.transferred >= 1024 * 1024,
+        `expected browser->browser resume offset, got ${JSON.stringify(bbRecvResult.first)}`,
+      );
+      const bbSendDone = await bbSender.page.evaluate(async () => {
+        const start = Date.now();
+        while (!window.__sendDone && Date.now() - start < 60000) {
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        return window.__sendDone;
+      });
+      assert.equal(bbSendDone?.ok, true, JSON.stringify(bbSendDone));
+      assert.ok((await relayAllocCount()) > relayBefore, "expected relay allocations");
+      await bbSender.page.close();
+      await bbReceiver.page.close();
+      console.log("ok: browser -> browser receiver resume over relay");
     }
 
     assert.deepEqual(pageErrors, [], pageErrors.map(String).join("\n"));

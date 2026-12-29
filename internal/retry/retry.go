@@ -219,6 +219,13 @@ func IsTransient(err error) bool {
 	if errors.As(err, &streamErr) && streamErr.Remote {
 		return true
 	}
+	// A closed packet transport (QUIC's transport-closed wrapper unwraps to
+	// net.ErrClosed) is an abrupt connection loss; QUIC's own application and
+	// stream errors above take precedence so deliberate remote cancels stay
+	// terminal.
+	if errors.Is(err, quic.ErrTransportClosed) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
 
 	// String fallbacks. The typed match above should catch these, but a
 	// quic-go error that loses its type through a non-%w wrap would slip
@@ -237,6 +244,8 @@ func IsTransient(err error) bool {
 	//     e.g. across a network change. A fresh agent can recover.
 	//   - the errno texts: errno values lost through a non-%w wrap.
 	if s := err.Error(); strings.Contains(s, "idle timeout") ||
+		strings.Contains(s, "quic: transport closed") ||
+		strings.Contains(s, "sending payload data in non-established state") ||
 		strings.Contains(s, "no candidate pairs available") ||
 		strings.Contains(s, "network is unreachable") ||
 		strings.Contains(s, "no route to host") ||
@@ -246,6 +255,8 @@ func IsTransient(err error) bool {
 		strings.Contains(s, "use of closed network connection") ||
 		strings.Contains(s, "Application error 0x") ||
 		strings.Contains(s, "canceled by remote") ||
+		strings.Contains(s, "webrtc connection closed") ||
+		strings.Contains(s, "webrtc: connection closed") ||
 		strings.Contains(s, "failed to write STUN message to ICE connection") {
 		return true
 	}

@@ -182,6 +182,11 @@ func TestIsTransient_Classification(t *testing.T) {
 			fmt.Errorf("wire: writing chunk payload: %w", &quic.StreamError{StreamID: 3, Remote: true}), true},
 		{"quic_stream_cancel_typed_local_not_transient",
 			&quic.StreamError{StreamID: 3, Remote: false}, false},
+		{"quic_transport_closed_transient",
+			fmt.Errorf("recv: chunk: %w", quic.ErrTransportClosed), true},
+		{"net_closed_transient", fmt.Errorf("write: %w", net.ErrClosed), true},
+		{"quic_transport_closed_string_transient",
+			errors.New("quic: transport closed: abort chunk"), true},
 
 		// pion/ice STUN-demux false positive: a QUIC datagram's encrypted
 		// bytes 4..7 randomly matched the STUN magic cookie, so

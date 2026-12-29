@@ -88,6 +88,13 @@ func callAwait(obj js.Value, method string, args ...any) (js.Value, error) {
 	return awaitJS(v)
 }
 
+// AwaitJSValue waits for v if it is a Promise, returning non-promise values
+// unchanged. It lets a JS callback invoked from Go resolve asynchronously
+// while the calling Go goroutine yields to the browser event loop.
+func AwaitJSValue(v js.Value) (js.Value, error) {
+	return awaitJS(v)
+}
+
 // jsFileReader reads slices of a browser File via JS promises. It
 // implements SourceReader so the existing transfer sender can hash/read it.
 type jsFileReader struct {

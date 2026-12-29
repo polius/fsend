@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,8 +9,8 @@ import (
 	"time"
 
 	"github.com/polius/fsend/internal/atomicfile"
-	"github.com/polius/fsend/internal/code"
 	"github.com/polius/fsend/internal/config"
+	"github.com/polius/fsend/internal/resume"
 )
 
 // pairKey names one pairing. rendezvous drives discovery (mDNS name, LAN
@@ -25,27 +24,17 @@ type pairKey struct {
 	secret     string
 }
 
-func codeKey(c string) pairKey { return pairKey{rendezvous: c, secret: c} }
+func codeKey(c string) pairKey {
+	k := resume.CodeKey(c)
+	return pairKey{rendezvous: k.Rendezvous, secret: k.Secret}
+}
 
 // resumeKey derives the post-PAKE key from a session binding. The
 // rendezvous is code-shaped, so discovery treats it like any code; the
 // secret carries the binding's full 256 bits.
 func resumeKey(binding []byte) pairKey {
-	mac := func(label string) []byte {
-		h := hmac.New(sha256.New, binding)
-		h.Write([]byte(label))
-		return h.Sum(nil)
-	}
-	r := mac("fsend-resume-rendezvous-v1")
-	letters := make([]byte, code.Length)
-	for i := range letters {
-		letters[i] = code.Alphabet[int(r[i])%len(code.Alphabet)]
-	}
-	l := string(letters)
-	return pairKey{
-		rendezvous: l[:3] + "-" + l[3:7] + "-" + l[7:],
-		secret:     hex.EncodeToString(mac("fsend-resume-pake-v1")),
-	}
+	k := resume.FromBinding(binding)
+	return pairKey{rendezvous: k.Rendezvous, secret: k.Secret}
 }
 
 // resumeTTL bounds how long a receiver keeps a resume key on disk. A

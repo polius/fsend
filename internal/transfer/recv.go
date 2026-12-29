@@ -103,6 +103,10 @@ type RecvOptions struct {
 	// TargetDir: raw bytes for a single file or stream, a tar archive for a
 	// folder or several files.
 	Sink io.Writer
+	// ResumableSink, when non-nil, receives ModeFiles per file with
+	// persistent partials and resume decisions. Takes precedence over Sink
+	// for ModeFiles; ModeStream still uses Sink.
+	ResumableSink ResumableSink
 
 	// withoutCaps drops capability bits from what this receiver advertises
 	// and uses — tests stand in for an older build with it.
@@ -220,6 +224,9 @@ func recvFiles(ctx context.Context, s *Streams, hello *wire.SenderHello, opts Re
 		return err
 	}
 
+	if opts.ResumableSink != nil {
+		return recvFilesResumable(ctx, s, hello, entries, opts)
+	}
 	if opts.Sink != nil {
 		return recvFilesToSink(ctx, s, hello, entries, opts)
 	}

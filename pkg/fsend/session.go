@@ -28,6 +28,8 @@ import (
 	"github.com/polius/fsend/internal/fserrors"
 	"github.com/polius/fsend/internal/quicconn"
 	"github.com/polius/fsend/internal/relay"
+	"github.com/polius/fsend/internal/resume"
+	"github.com/polius/fsend/internal/retry"
 	"github.com/polius/fsend/internal/server"
 	"github.com/polius/fsend/internal/signaling"
 	"github.com/polius/fsend/internal/transfer"
@@ -39,9 +41,12 @@ import (
 const (
 	relayDialTimeout     = 15 * time.Second
 	joinRetryBudget      = 6 * time.Second
+	resumeJoinBudget     = 90 * time.Second
 	acceptTimeout        = 60 * time.Second
 	sessionTimeout       = 3 * time.Second
-	webrtcConnectTimeout = 6 * time.Second
+	webrtcConnectTimeout = 4 * time.Second
+	peerCancelGrace      = 250 * time.Millisecond
+	maxTransferAttempts  = 4
 )
 
 // SourceReader is the stream interface a FileSource opener must implement.
@@ -87,9 +92,10 @@ type SendResult struct {
 
 // OfferEntry describes one incoming file.
 type OfferEntry struct {
-	Path string
-	Kind string // "file"
-	Size uint64
+	Index uint32
+	Path  string
+	Kind  string // "file"
+	Size  uint64
 }
 
 // Offer is shown to Accept before any payload bytes are written.
@@ -117,6 +123,7 @@ type ReceiveOptions struct {
 	OnProgress     func(Progress)
 	OnText         func(string)
 	Sink           Sink
+	ResumableSink  ResumableSink
 }
 
 // ReceiveResult reports a completed receive.
@@ -140,15 +147,47 @@ type Sink interface {
 	Abort(error) error
 }
 
+// PartialFile is an existing partial stored by a ResumableSink.
+type PartialFile interface {
+	Size() uint64
+	io.ReaderAt
+	io.Closer
+}
+
+// PartialWriter writes/resumes a partial file.
+type PartialWriter interface {
+	Write([]byte) error
+	Truncate(uint64) error
+	Close() error
+	Abort() error
+}
+
+// ResumableSink persists partial files so a receive can resume after a
+// connection drop or page reload.
+type ResumableSink interface {
+	OpenDir(path string) error
+	OpenPartial(path string, size uint64, modTime int64) (PartialFile, bool, error)
+	OpenPartialWriter(path string, size uint64, modTime int64, offset uint64, resume bool) (PartialWriter, error)
+	CommitPartial(path string, size uint64, modTime int64) error
+	DiscardPartial(path string, size uint64, modTime int64) error
+	IsComplete(path string, size uint64, modTime int64) (bool, error)
+	Finish() error
+	Abort(error) error
+}
+
 // GenerateCode returns a fresh fsend share code.
 func GenerateCode() (string, error) { return code.Generate() }
 
-func newSignalingClient(serverAddr, serverPassword string) *signaling.Client {
+func signalingBaseURL(serverAddr string) string {
 	addr := strings.TrimSpace(serverAddr)
 	if addr == "" {
 		addr = config.DefaultServer
 	}
-	return signaling.New(signaling.BaseURL(addr), version.Version).
+	return signaling.BaseURL(addr)
+}
+
+func newSignalingClient(serverAddr, serverPassword string) *signaling.Client {
+	return signaling.New(signalingBaseURL(serverAddr), version.Version).
 		WithPassword(strings.TrimRight(serverPassword, "\r\n")).
 		WithBrowser()
 }
@@ -198,6 +237,9 @@ func setupRelay(ctx context.Context, sig *signaling.Client, sessionID, roleToken
 // answer for a sender) and falls back to the WebSocket relay. The receiver
 // always offers and the sender always answers, so no glare negotiation is
 // needed.
+// wrapTestPacketConn is a test-only fault-injection hook; nil in production.
+var wrapTestPacketConn func(net.PacketConn) net.PacketConn
+
 func directOrRelay(ctx context.Context, sig *signaling.Client, sessionID, roleToken, relayAddr string, forwardingDisabled, offer bool) (net.PacketConn, bool, error) {
 	wctx, cancel := context.WithTimeout(ctx, webrtcConnectTimeout)
 	ex := webrtc.NewSignalingExchange(sig, sessionID, roleToken)
@@ -210,6 +252,9 @@ func directOrRelay(ctx context.Context, sig *signaling.Client, sessionID, roleTo
 	}
 	cancel()
 	if err == nil {
+		if wrapTestPacketConn != nil {
+			pc = wrapTestPacketConn(pc)
+		}
 		return pc, true, nil
 	}
 	if ctx.Err() != nil {
@@ -219,6 +264,9 @@ func directOrRelay(ctx context.Context, sig *signaling.Client, sessionID, roleTo
 		return nil, false, fmt.Errorf("%w: WebRTC direct connection failed and this server has relay forwarding disabled", fserrors.ErrConnectFailed)
 	}
 	rc, rerr := setupRelay(ctx, sig, sessionID, roleToken)
+	if rerr == nil && wrapTestPacketConn != nil {
+		rc = wrapTestPacketConn(rc)
+	}
 	return rc, false, rerr
 }
 
@@ -260,10 +308,8 @@ func send(ctx context.Context, opts SendOptions, isText bool, files []FileSource
 		totalBytes  uint64
 		pathByIndex = make(map[uint32]string)
 		sizeByIndex = make(map[uint32]uint64)
-		stream      io.Reader
 	)
 	if isText {
-		stream = strings.NewReader(text)
 		displayName = "text"
 		totalBytes = uint64(len(text))
 	} else {
@@ -293,78 +339,18 @@ func send(ctx context.Context, opts SendOptions, isText bool, files []FileSource
 	}
 
 	sig := newSignalingClient(opts.Server, opts.ServerPassword)
-	created, err := sig.Create(ctx, shareCode)
-	if err != nil {
-		return nil, err
+	currentKey := resume.CodeKey(shareCode)
+	firstPaired := false
+	attempts := maxTransferAttempts
+	if isText {
+		attempts = 1
 	}
-	if opts.OnCode != nil {
-		opts.OnCode(shareCode)
-	}
-	consumed := false
-	defer func() {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), sessionTimeout)
-		defer cancel()
-		if consumed {
-			_ = sig.Consume(cleanupCtx, created.SessionID, created.RoleToken)
-			return
-		}
-		_ = sig.Delete(cleanupCtx, created.SessionID, created.RoleToken)
-	}()
-
-	for {
-		resp, err := sig.Wait(ctx, created.Code)
-		if err != nil {
-			return nil, err
-		}
-		if resp != nil {
-			break
-		}
-	}
-
-	// The browser side is the sender here, so it always answers the
-	// receiver's WebRTC offer. Fall back to the relay if WebRTC fails.
-	pc, isWebRTC, err := directOrRelay(ctx, sig, created.SessionID, created.RoleToken, created.RelayAddr, created.RelayForwardingDisabled, false)
-	if err != nil {
-		return nil, err
-	}
-	tr := quicconn.NewTransport(pc)
-	defer func() {
-		// Close the browser transport first so QUIC's final close packets
-		// do not hit an already-closed WebRTC channel (WebKit reports those
-		// sends as uncaught errors even if caught). A short linger lets the
-		// peer finish its final QUIC close/ack before the channel goes away.
-		if isWebRTC {
-			time.Sleep(200 * time.Millisecond)
-		}
-		_ = pc.Close()
-		_ = tr.Close()
-	}()
-	tlsCfg, err := quicconn.SenderTLSConfig()
-	if err != nil {
-		return nil, err
-	}
-	qln, err := tr.Listen(tlsCfg, quicconn.QuicConfig())
-	if err != nil {
-		return nil, fmt.Errorf("QUIC listen: %w", err)
-	}
-	ln := quicconn.NewListener(qln, shareCode)
-	defer func() { _ = ln.Close() }()
-
-	acceptCtx, cancelAccept := context.WithTimeout(ctx, acceptTimeout)
-	res, err := ln.Accept(acceptCtx)
-	cancelAccept()
-	if err != nil {
-		return nil, err
-	}
-	defer res.Close()
-
-	connCtx := ctx
-	if res.Conn != nil {
-		connCtx = res.Conn.Context()
-	}
-	var progMu sync.Mutex
-	perFile := make(map[uint32]uint64)
-	var overall uint64
+	var (
+		progMu  sync.Mutex
+		perFile = make(map[uint32]uint64)
+		overall uint64
+		fails   int
+	)
 	progress := func(index uint32, n uint64) {
 		if opts.OnProgress == nil {
 			return
@@ -387,29 +373,165 @@ func send(ctx context.Context, opts SendOptions, isText bool, files []FileSource
 		progMu.Unlock()
 		opts.OnProgress(p)
 	}
-	var fails int
-	err = transfer.Send(ctx, &res.Streams, transfer.SendOptions{
-		Conn:          connCtx,
-		Hostname:      deviceName(opts.DeviceName),
-		OS:            runtime.GOOS,
-		ClientVersion: version.Version,
-		Mode:          mode,
-		Sources:       sources,
-		Stream:        stream,
-		IsText:        isText,
-		DisplayName:   displayName,
-		Password:      opts.Password,
-		ProgressFn:    progress,
-		OnPasswordFail: func() bool {
-			fails++
-			return fails >= 3
-		},
-	})
-	if err != nil {
-		return nil, err
+
+	var lastErr error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		created, err := createWithRetry(ctx, sig, currentKey.Rendezvous, attempt > 1)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, err
+		}
+		if attempt == 1 && opts.OnCode != nil {
+			opts.OnCode(shareCode)
+		}
+		ended := false
+		endSession := func(consumed bool) {
+			if ended {
+				return
+			}
+			ended = true
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), sessionTimeout)
+			defer cancel()
+			if consumed {
+				_ = sig.Consume(cleanupCtx, created.SessionID, created.RoleToken)
+			} else {
+				_ = sig.Delete(cleanupCtx, created.SessionID, created.RoleToken)
+			}
+		}
+
+		// The first attempt may wait as long as the sender keeps the task
+		// alive; later attempts are re-pairing a dropped transfer, so bound
+		// how long we wait for the receiver to come back.
+		waitCtx := ctx
+		cancelWait := func() {}
+		if attempt > 1 {
+			waitCtx, cancelWait = context.WithTimeout(ctx, resumeJoinBudget)
+		}
+		var waitErr error
+		for {
+			resp, werr := sig.Wait(waitCtx, created.Code)
+			if werr != nil {
+				waitErr = werr
+				break
+			}
+			if resp != nil {
+				break
+			}
+		}
+		cancelWait()
+		if waitErr != nil {
+			endSession(false)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if attempt > 1 && errors.Is(waitErr, context.DeadlineExceeded) {
+				if lastErr != nil {
+					return nil, fmt.Errorf("%w: receiver did not reconnect: %v", fserrors.ErrTransientFailure, lastErr)
+				}
+				return nil, fmt.Errorf("%w: receiver did not reconnect: %v", fserrors.ErrTransientFailure, waitErr)
+			}
+			return nil, waitErr
+		}
+
+		attemptErr := func() error {
+			pc, isWebRTC, err := directOrRelay(ctx, sig, created.SessionID, created.RoleToken, created.RelayAddr, created.RelayForwardingDisabled, false)
+			if err != nil {
+				return err
+			}
+			tr := quicconn.NewTransport(pc)
+			defer func() {
+				if isWebRTC {
+					time.Sleep(200 * time.Millisecond)
+				}
+				_ = pc.Close()
+				_ = tr.Close()
+			}()
+			tlsCfg, err := quicconn.SenderTLSConfig()
+			if err != nil {
+				return err
+			}
+			qln, err := tr.Listen(tlsCfg, quicconn.QuicConfig())
+			if err != nil {
+				return fmt.Errorf("QUIC listen: %w", err)
+			}
+			ln := quicconn.NewListener(qln, currentKey.Secret)
+			defer func() { _ = ln.Close() }()
+			acceptCtx, cancelAccept := context.WithTimeout(ctx, acceptTimeout)
+			res, err := ln.Accept(acceptCtx)
+			cancelAccept()
+			if err != nil {
+				return err
+			}
+			defer res.Close()
+
+			if !firstPaired {
+				currentKey = resume.FromBinding(res.Streams.Binding)
+				firstPaired = true
+			}
+			var stream io.Reader
+			if isText {
+				stream = strings.NewReader(text)
+			}
+			connCtx := ctx
+			if res.Conn != nil {
+				connCtx = res.Conn.Context()
+			}
+			return transfer.Send(ctx, &res.Streams, transfer.SendOptions{
+				Conn:          connCtx,
+				Hostname:      deviceName(opts.DeviceName),
+				OS:            runtime.GOOS,
+				ClientVersion: version.Version,
+				Mode:          mode,
+				Sources:       sources,
+				Stream:        stream,
+				IsText:        isText,
+				DisplayName:   displayName,
+				Password:      opts.Password,
+				ProgressFn:    progress,
+				OnPasswordFail: func() bool {
+					fails++
+					return fails >= 3
+				},
+			})
+		}()
+
+		if attemptErr == nil {
+			endSession(true)
+			return &SendResult{Code: shareCode}, nil
+		}
+		// Delete (not consume) on failure: a later round re-creates a fresh
+		// session on the resume rendezvous, which must not be tombstoned.
+		endSession(false)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		lastErr = attemptErr
+		if firstPaired && attempt < attempts && retry.IsTransient(attemptErr) {
+			delay := time.Duration(500<<(attempt-1)) * time.Millisecond
+			if delay > 5*time.Second {
+				delay = 5 * time.Second
+			}
+			select {
+			case <-time.After(delay):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			continue
+		}
+		if firstPaired && retry.IsTransient(attemptErr) {
+			return nil, fmt.Errorf("%w: %v", fserrors.ErrTransientFailure, attemptErr)
+		}
+		return nil, attemptErr
 	}
-	consumed = true
-	return &SendResult{Code: shareCode}, nil
+	if lastErr != nil {
+		return nil, fmt.Errorf("%w: %v", fserrors.ErrTransientFailure, lastErr)
+	}
+	return nil, fserrors.ErrTransientFailure
 }
 
 func buildTransferSources(files []FileSource, pathByIndex map[uint32]string, sizeByIndex map[uint32]uint64) ([]transfer.Source, error) {
@@ -478,15 +600,18 @@ func buildTransferSources(files []FileSource, pathByIndex map[uint32]string, siz
 	return out, nil
 }
 
-func joinWithRetry(ctx context.Context, sig *signaling.Client, codeStr string) (*server.JoinSessionResponse, error) {
-	deadline := time.Now().Add(joinRetryBudget)
+// createWithRetry creates a session on rendezvous. A resumed rendezvous may
+// still hold the previous round's session for a moment (the peer's delete or
+// our own cleanup can race a lost response), so retry 409 for a short window.
+func createWithRetry(ctx context.Context, sig *signaling.Client, rendezvous string, retryConflict bool) (*signaling.CreateResult, error) {
+	deadline := time.Now().Add(10 * time.Second)
 	delay := 300 * time.Millisecond
 	for {
-		joined, err := sig.Join(ctx, codeStr)
+		created, err := sig.Create(ctx, rendezvous)
 		if err == nil {
-			return joined, nil
+			return created, nil
 		}
-		if !errors.Is(err, fserrors.ErrCodeNotFound) || time.Now().After(deadline) {
+		if !retryConflict || !errors.Is(err, fserrors.ErrCodeAlreadyClaimed) || time.Now().After(deadline) {
 			return nil, err
 		}
 		select {
@@ -500,8 +625,52 @@ func joinWithRetry(ctx context.Context, sig *signaling.Client, codeStr string) (
 	}
 }
 
+func joinWithRetry(ctx context.Context, sig *signaling.Client, rendezvous string, resumed bool) (*server.JoinSessionResponse, error) {
+	budget := joinRetryBudget
+	if resumed {
+		budget = resumeJoinBudget
+	}
+	deadline := time.Now().Add(budget)
+	delay := 500 * time.Millisecond
+	var lastRetryable error
+	for {
+		joined, err := sig.Join(ctx, rendezvous)
+		if err == nil {
+			return joined, nil
+		}
+		throttled := lastRetryable != nil && errors.Is(err, fserrors.ErrRateLimited)
+		if throttled {
+			err = lastRetryable
+		}
+		retryable := !throttled && (errors.Is(err, fserrors.ErrCodeNotFound) ||
+			(resumed && errors.Is(err, fserrors.ErrCodeAlreadyClaimed)))
+		if !retryable || time.Now().After(deadline) {
+			return nil, err
+		}
+		lastRetryable = err
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(delay):
+		}
+		if delay < 4*time.Second {
+			delay *= 2
+		}
+	}
+}
+
+func offerSize(offer Offer, path string) uint64 {
+	for _, e := range offer.Entries {
+		if e.Path == path {
+			return e.Size
+		}
+	}
+	return 0
+}
+
 // Receive joins a sender, receives its text or files through the automatic
-// sink, and returns the delivered metadata.
+// sink, and returns the delivered metadata. File/folder transfers resume
+// automatically after a connection drop or receiver page reload.
 func Receive(ctx context.Context, opts ReceiveOptions) (*ReceiveResult, error) {
 	codeStr := strings.ToLower(strings.TrimSpace(opts.Code))
 	if err := code.Validate(codeStr); err != nil {
@@ -512,98 +681,264 @@ func Receive(ctx context.Context, opts ReceiveOptions) (*ReceiveResult, error) {
 	}
 
 	sig := newSignalingClient(opts.Server, opts.ServerPassword)
-	joined, err := joinWithRetry(ctx, sig, codeStr)
-	if err != nil {
-		return nil, err
+	serverKey := signalingBaseURL(opts.Server)
+	originalCode := codeStr
+	currentKey := resume.CodeKey(codeStr)
+	resumed := false
+	if k, ok := resumeLoad(serverKey, originalCode); ok {
+		currentKey = k
+		resumed = true
 	}
-	deleteOnFailure := true
-	defer func() {
-		if !deleteOnFailure {
+	loadedResume := resumed
+	acceptedOnce := false
+	filesByPath := make(map[string]FileInfo)
+	var fileOrder []string
+	var progMu sync.Mutex
+	perFile := make(map[uint32]uint64)
+	var overall, overallTotal uint64
+	pathByIndex := make(map[uint32]string)
+	sizeByIndex := make(map[uint32]uint64)
+	progress := func(index uint32, n uint64) {
+		if opts.OnProgress == nil {
 			return
 		}
+		progMu.Lock()
+		prev := perFile[index]
+		perFile[index] = n
+		if n >= prev {
+			overall += n - prev
+		} else {
+			overall -= prev - n
+		}
+		p := Progress{
+			Path:               pathByIndex[index],
+			Transferred:        n,
+			Total:              sizeByIndex[index],
+			OverallTransferred: overall,
+			OverallTotal:       overallTotal,
+		}
+		progMu.Unlock()
+		opts.OnProgress(p)
+	}
+
+	cleanupFailure := func(err error) {
+		resumeForget(serverKey, originalCode)
+		if opts.ResumableSink != nil {
+			_ = opts.ResumableSink.Abort(err)
+		}
+	}
+	sleepRetry := func(attempt int) error {
+		delay := time.Duration(500<<(attempt-1)) * time.Millisecond
+		if delay > 5*time.Second {
+			delay = 5 * time.Second
+		}
+		select {
+		case <-time.After(delay):
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	for attempt := 1; attempt <= maxTransferAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			if loadedResume {
+				cleanupFailure(err)
+			}
+			return nil, err
+		}
+		joined, err := joinWithRetry(ctx, sig, currentKey.Rendezvous, resumed)
+		if err != nil {
+			if ctx.Err() != nil {
+				if loadedResume {
+					cleanupFailure(ctx.Err())
+				}
+				return nil, ctx.Err()
+			}
+			cleanupFailure(err)
+			return nil, err
+		}
+		joinedResumed := resumed
+		var (
+			attemptResumable bool
+			attemptFiles     []FileInfo
+			attemptText      string
+			offer            Offer
+		)
+		attemptErr := func() error {
+			// Receiver always offers WebRTC; fall back to the relay if it fails.
+			pc, isWebRTC, err := directOrRelay(ctx, sig, joined.SessionID, joined.RoleToken, joined.RelayAddr, joined.RelayForwardingDisabled, true)
+			if err != nil {
+				return err
+			}
+			tr := quicconn.NewTransport(pc)
+			defer func() {
+				if isWebRTC {
+					time.Sleep(200 * time.Millisecond)
+				}
+				_ = pc.Close()
+				_ = tr.Close()
+			}()
+			dialCtx, cancelDial := context.WithTimeout(ctx, relayDialTimeout)
+			qc, err := tr.Dial(dialCtx, relay.SyntheticPeer, quicconn.ReceiverTLSConfig(), quicconn.QuicConfig())
+			cancelDial()
+			if err != nil {
+				return fmt.Errorf("QUIC dial: %w", err)
+			}
+			res, err := quicconn.ReceiverHandshakeOver(ctx, tr, qc, currentKey.Secret)
+			if err != nil {
+				return err
+			}
+			defer res.Close()
+			if !resumed {
+				newKey := resume.FromBinding(res.Streams.Binding)
+				currentKey = newKey
+				resumeSave(serverKey, originalCode, newKey)
+				resumed = true
+			}
+
+			rw := newReceiverWriter(opts.Sink, opts.OnProgress)
+			recvOpts := transfer.RecvOptions{
+				Hostname:      deviceName(opts.DeviceName),
+				OS:            runtime.GOOS,
+				ClientVersion: version.Version,
+				Sink:          rw,
+				Password:      opts.Password,
+				Accept: func(hello wire.SenderHello, summary transfer.ClassifySummary) bool {
+					offer = offerFrom(hello, summary)
+					if hello.Mode == wire.ModeFiles && opts.ResumableSink != nil {
+						attemptResumable = true
+						progMu.Lock()
+						overallTotal = summary.OfferedBytes
+						for _, e := range offer.Entries {
+							sizeByIndex[e.Index] = e.Size
+							pathByIndex[e.Index] = e.Path
+						}
+						progMu.Unlock()
+					} else {
+						if err := rw.configure(hello, summary, offer); err != nil {
+							rw.setError(err)
+							return false
+						}
+					}
+					if acceptedOnce {
+						return true
+					}
+					if opts.Accept != nil && !opts.Accept(offer) {
+						return false
+					}
+					acceptedOnce = true
+					return true
+				},
+				OnFileDone: func(path, _ string) {
+					if _, ok := filesByPath[path]; !ok {
+						filesByPath[path] = FileInfo{Path: path, Size: offerSize(offer, path)}
+						fileOrder = append(fileOrder, path)
+					}
+				},
+				OnResume: func(idx uint32, offset, _ uint64) {
+					progress(idx, offset)
+				},
+			}
+			if opts.ResumableSink != nil {
+				recvOpts.ResumableSink = resumableAdapter{opts.ResumableSink}
+				recvOpts.ProgressFn = progress
+			}
+			if opts.Password != "" {
+				recvOpts.PromptPass = func(attempt int) (string, error) {
+					return "", fmt.Errorf("%w: password required", fserrors.ErrWrongPassword)
+				}
+			}
+			connCtx, stop := context.WithCancel(ctx)
+			defer stop()
+			if res.Conn != nil {
+				defer context.AfterFunc(res.Conn.Context(), stop)()
+			}
+			err = transfer.Recv(connCtx, &res.Streams, recvOpts)
+			if err != nil {
+				if ctx.Err() == nil && connCtx.Err() != nil && errors.Is(err, context.Canceled) {
+					// The connection died under us; bindCtx turns that into a
+					// bare context.Canceled, which would look like a user
+					// cancel. Recover the transport cause as a transient drop
+					// (unless the peer deliberately cancelled).
+					if res.PeerCancelled(peerCancelGrace) {
+						return fserrors.ErrPeerCancelled
+					}
+					err = fmt.Errorf("%w: connection lost: %v", fserrors.ErrConnectFailed, context.Cause(res.Conn.Context()))
+				}
+				if quicconn.IsCancelClose(err) {
+					return fserrors.ErrPeerCancelled
+				}
+				if attemptResumable {
+					// Keep partials in the resumable sink for the next attempt.
+					return err
+				}
+				abortErr := rw.abort(err)
+				if abortErr != nil && !errors.Is(err, fserrors.ErrReceiverDeclined) {
+					return fmt.Errorf("%w: %v", err, abortErr)
+				}
+				return err
+			}
+			if attemptResumable {
+				attemptFiles = make([]FileInfo, 0, len(fileOrder))
+				for _, p := range fileOrder {
+					attemptFiles = append(attemptFiles, filesByPath[p])
+				}
+				return nil
+			}
+			files, text, ferr := rw.finish()
+			if ferr != nil {
+				_ = rw.abort(ferr)
+				return ferr
+			}
+			if err := opts.Sink.Finish(); err != nil {
+				_ = opts.Sink.Abort(err)
+				return err
+			}
+			attemptFiles = files
+			attemptText = text
+			return nil
+		}()
+
+		if attemptErr == nil {
+			resumeForget(serverKey, originalCode)
+			if offer.Text && opts.OnText != nil {
+				opts.OnText(attemptText)
+			}
+			return &ReceiveResult{Files: attemptFiles, Text: attemptText}, nil
+		}
+
+		// Always release the joined session so the sender's next round can
+		// create a fresh one on the resume rendezvous.
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), sessionTimeout)
-		defer cancel()
 		_ = sig.Delete(cleanupCtx, joined.SessionID, joined.RoleToken)
-	}()
+		cancel()
 
-	// Receiver always offers WebRTC; fall back to the relay if it fails.
-	pc, isWebRTC, err := directOrRelay(ctx, sig, joined.SessionID, joined.RoleToken, joined.RelayAddr, joined.RelayForwardingDisabled, true)
-	if err != nil {
-		return nil, err
-	}
-	tr := quicconn.NewTransport(pc)
-	defer func() {
-		if isWebRTC {
-			time.Sleep(200 * time.Millisecond)
-		}
-		_ = pc.Close()
-		_ = tr.Close()
-	}()
-	dialCtx, cancelDial := context.WithTimeout(ctx, relayDialTimeout)
-	qc, err := tr.Dial(dialCtx, relay.SyntheticPeer, quicconn.ReceiverTLSConfig(), quicconn.QuicConfig())
-	cancelDial()
-	if err != nil {
-		return nil, fmt.Errorf("QUIC dial: %w", err)
-	}
-	res, err := quicconn.ReceiverHandshakeOver(ctx, tr, qc, codeStr)
-	if err != nil {
-		return nil, err
-	}
-	defer res.Close()
-
-	connCtx, stop := context.WithCancel(ctx)
-	defer stop()
-	if res.Conn != nil {
-		defer context.AfterFunc(res.Conn.Context(), stop)()
-	}
-
-	rw := newReceiverWriter(opts.Sink, opts.OnProgress)
-	var offer Offer
-	recvOpts := transfer.RecvOptions{
-		Hostname:      deviceName(opts.DeviceName),
-		OS:            runtime.GOOS,
-		ClientVersion: version.Version,
-		Sink:          rw,
-		Password:      opts.Password,
-		Accept: func(hello wire.SenderHello, summary transfer.ClassifySummary) bool {
-			offer = offerFrom(hello, summary)
-			if err := rw.configure(hello, summary, offer); err != nil {
-				rw.setError(err)
-				return false
+		if ctx.Err() != nil {
+			if loadedResume || joinedResumed || attemptResumable {
+				cleanupFailure(ctx.Err())
 			}
-			if opts.Accept != nil && !opts.Accept(offer) {
-				return false
+			return nil, ctx.Err()
+		}
+		canResume := joinedResumed || attemptResumable
+		if !canResume {
+			cleanupFailure(attemptErr)
+			return nil, attemptErr
+		}
+		if retry.IsTransient(attemptErr) && attempt < maxTransferAttempts {
+			if err := sleepRetry(attempt); err != nil {
+				cleanupFailure(err)
+				return nil, err
 			}
-			return true
-		},
-	}
-	if opts.Password != "" {
-		recvOpts.PromptPass = func(attempt int) (string, error) {
-			return "", fmt.Errorf("%w: password required", fserrors.ErrWrongPassword)
+			continue
 		}
-	}
-	err = transfer.Recv(connCtx, &res.Streams, recvOpts)
-	if err != nil {
-		abortErr := rw.abort(err)
-		if abortErr != nil && !errors.Is(err, fserrors.ErrReceiverDeclined) {
-			return nil, fmt.Errorf("%w: %v", err, abortErr)
+		cleanupFailure(attemptErr)
+		if retry.IsTransient(attemptErr) {
+			return nil, fmt.Errorf("%w: %v", fserrors.ErrTransientFailure, attemptErr)
 		}
-		return nil, err
+		return nil, attemptErr
 	}
-	files, text, err := rw.finish()
-	if err != nil {
-		_ = rw.abort(err)
-		return nil, err
-	}
-	if err := opts.Sink.Finish(); err != nil {
-		_ = opts.Sink.Abort(err)
-		return nil, err
-	}
-	deleteOnFailure = false
-	if offer.Text && opts.OnText != nil {
-		opts.OnText(text)
-	}
-	return &ReceiveResult{Files: files, Text: text}, nil
+	return nil, fserrors.ErrTransientFailure
 }
 
 func offerFrom(hello wire.SenderHello, summary transfer.ClassifySummary) Offer {
@@ -624,9 +959,10 @@ func offerFrom(hello wire.SenderHello, summary transfer.ClassifySummary) Offer {
 			continue
 		}
 		offer.Entries = append(offer.Entries, OfferEntry{
-			Path: f.RelativePath,
-			Kind: "file",
-			Size: f.Size,
+			Index: f.Index,
+			Path:  f.RelativePath,
+			Kind:  "file",
+			Size:  f.Size,
 		})
 	}
 	return offer

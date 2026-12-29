@@ -8,7 +8,9 @@
 <pre id="out"></pre>
 <script type="module">
 import { createFSend } from "/web/fsend.js";
-window.__ready = createFSend().then((fsend) => {
+const params = new URLSearchParams(location.search);
+const options = params.get("worker") ? { workerURL: params.get("worker") } : {};
+window.__ready = createFSend(options).then((fsend) => {
   window.fsend = fsend;
   return true;
 });

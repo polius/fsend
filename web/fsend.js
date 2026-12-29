@@ -1,63 +1,19 @@
-// fsend browser library: the Go/WASM fsend engine behind a small API.
+// fsend browser library: the Go/WASM fsend engine runs in a dedicated worker;
+// the main thread keeps the page responsive and owns WebRTC, downloads and
+// File System Access delivery.
 //
 //   import { createFSend } from "./fsend.js";
 //   const fsend = await createFSend();
 //   const { code } = await fsend.send(file, { onCode });
 //   const result = await fsend.receive(code);
 
-import { createAutoSink } from "./auto-sink.js";
-
-function loadScript(src) {
-  return new Promise((resolve, reject) => {
-    const el = document.createElement("script");
-    el.src = src;
-    el.onload = () => resolve();
-    el.onerror = () => reject(new Error(`failed to load ${src}`));
-    document.head.appendChild(el);
-  });
-}
+import { deliverFiles } from "./delivery.js";
 
 function abortError() {
   if (typeof DOMException === "function") return new DOMException("cancelled", "AbortError");
   const err = new Error("cancelled");
   err.name = "AbortError";
   return err;
-}
-
-function startJob(exportName, payload, opts) {
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    let id = "";
-    let onAbort = null;
-    const finish = (ok, value) => {
-      if (settled) return;
-      settled = true;
-      if (onAbort && opts.signal) opts.signal.removeEventListener("abort", onAbort);
-      if (ok) resolve(value);
-      else reject(value);
-    };
-    payload.onDone = (out) => {
-      if (out && out.ok) {
-        finish(true, out);
-        return;
-      }
-      const message = out && out.error ? String(out.error) : "fsend failed";
-      const err = new Error(message);
-      if (message.includes("context canceled")) err.name = "AbortError";
-      finish(false, err);
-    };
-    if (opts.signal) {
-      if (opts.signal.aborted) {
-        finish(false, abortError());
-        return;
-      }
-      onAbort = () => {
-        if (id) globalThis.__fsendCancel(id);
-      };
-      opts.signal.addEventListener("abort", onAbort, { once: true });
-    }
-    id = globalThis[exportName](payload);
-  });
 }
 
 function normalizeSources(input) {
@@ -75,26 +31,210 @@ function normalizeSources(input) {
   });
 }
 
+function createRTCBridge(worker) {
+  const pcs = new Map();
+  const dcs = new Map();
+  let nextDcId = 1;
+
+  const bindDC = (pcId, dcId, dc) => {
+    dcs.set(dcId, { pcId, dc });
+    dc.binaryType = "arraybuffer";
+    dc.onopen = () => worker.postMessage({ type: "rtc-dc-event", pcId, dcId, event: "open" });
+    dc.onclose = () => worker.postMessage({ type: "rtc-dc-event", pcId, dcId, event: "close" });
+    dc.onerror = () =>
+      worker.postMessage({ type: "rtc-dc-event", pcId, dcId, event: "error", message: "DataChannel error" });
+    dc.onmessage = (ev) => {
+      if (ev.data instanceof ArrayBuffer) {
+        worker.postMessage({ type: "rtc-dc-message", pcId, dcId, buf: ev.data }, [ev.data]);
+      }
+    };
+    if (dc.readyState === "open") {
+      queueMicrotask(() => worker.postMessage({ type: "rtc-dc-event", pcId, dcId, event: "open" }));
+    }
+  };
+
+  const setupPC = (pcId, pc) => {
+    pcs.set(pcId, pc);
+    pc.onicecandidate = (ev) => {
+      if (!ev.candidate) return;
+      let candidate;
+      try {
+        candidate = ev.candidate.toJSON();
+      } catch {
+        candidate = {
+          candidate: ev.candidate.candidate,
+          sdpMid: ev.candidate.sdpMid,
+          sdpMLineIndex: ev.candidate.sdpMLineIndex,
+          usernameFragment: ev.candidate.usernameFragment,
+        };
+      }
+      worker.postMessage({ type: "rtc-event", pcId, event: "icecandidate", candidate });
+    };
+    pc.onconnectionstatechange = () =>
+      worker.postMessage({
+        type: "rtc-event",
+        pcId,
+        event: "connectionstatechange",
+        state: pc.connectionState,
+      });
+    pc.ondatachannel = (ev) => {
+      const dc = ev.channel;
+      const dcId = "dc" + nextDcId++;
+      worker.postMessage({
+        type: "rtc-datachannel",
+        pcId,
+        dcId,
+        label: dc.label,
+        readyState: dc.readyState,
+      });
+      bindDC(pcId, dcId, dc);
+    };
+  };
+
+  const handle = (msg) => {
+    switch (msg.type) {
+      case "rtc-new": {
+        try {
+          const ctor = globalThis.RTCPeerConnection;
+          if (typeof ctor !== "function") throw new Error("RTCPeerConnection is not available");
+          setupPC(msg.pcId, new ctor(msg.cfg || {}));
+        } catch {
+          // The next rtc-call reports the real error and the Go transport
+          // falls back to the relay.
+        }
+        return;
+      }
+      case "rtc-call": {
+        (async () => {
+          try {
+            const pc = pcs.get(msg.pcId);
+            if (!pc) throw new Error("RTCPeerConnection is unavailable");
+            const args = msg.args || [];
+            let result = {};
+            switch (msg.method) {
+              case "createOffer": {
+                const offer = await pc.createOffer();
+                result = { type: offer.type, sdp: offer.sdp };
+                break;
+              }
+              case "createAnswer": {
+                const answer = await pc.createAnswer();
+                result = { type: answer.type, sdp: answer.sdp };
+                break;
+              }
+              case "setLocalDescription": {
+                await pc.setLocalDescription(args[0]);
+                const local = pc.localDescription;
+                result = {
+                  localDescription: local ? { type: local.type, sdp: local.sdp } : null,
+                };
+                break;
+              }
+              case "setRemoteDescription":
+                await pc.setRemoteDescription(args[0]);
+                break;
+              case "addIceCandidate":
+                await pc.addIceCandidate(args[0]);
+                break;
+              default:
+                throw new Error("unsupported WebRTC method: " + msg.method);
+            }
+            worker.postMessage({ type: "rtc-resp", reqId: msg.reqId, ok: true, result });
+          } catch (e) {
+            worker.postMessage({
+              type: "rtc-resp",
+              reqId: msg.reqId,
+              ok: false,
+              error: String((e && e.message) || e),
+            });
+          }
+        })();
+        return;
+      }
+      case "rtc-dc-create": {
+        const pc = pcs.get(msg.pcId);
+        if (!pc) {
+          worker.postMessage({
+            type: "rtc-dc-event",
+            pcId: msg.pcId,
+            dcId: msg.dcId,
+            event: "error",
+            message: "RTCPeerConnection is unavailable",
+          });
+          return;
+        }
+        try {
+          bindDC(msg.pcId, msg.dcId, pc.createDataChannel(msg.label, msg.opts || {}));
+        } catch (e) {
+          worker.postMessage({
+            type: "rtc-dc-event",
+            pcId: msg.pcId,
+            dcId: msg.dcId,
+            event: "error",
+            message: String((e && e.message) || e),
+          });
+        }
+        return;
+      }
+      case "rtc-dc-send": {
+        const entry = dcs.get(msg.dcId);
+        if (!entry) return;
+        try {
+          entry.dc.send(msg.buf);
+        } catch (e) {
+          worker.postMessage({
+            type: "rtc-dc-event",
+            pcId: entry.pcId,
+            dcId: msg.dcId,
+            event: "error",
+            message: String((e && e.message) || e),
+          });
+        }
+        return;
+      }
+      case "rtc-dc-close": {
+        const entry = dcs.get(msg.dcId);
+        if (entry) {
+          try {
+            entry.dc.close();
+          } catch {}
+        }
+        return;
+      }
+      case "rtc-close": {
+        const pc = pcs.get(msg.pcId);
+        if (pc) {
+          try {
+            pc.close();
+          } catch {}
+          pcs.delete(msg.pcId);
+        }
+        for (const [dcId, entry] of dcs) {
+          if (entry.pcId === msg.pcId) dcs.delete(dcId);
+        }
+        return;
+      }
+    }
+  };
+
+  const close = () => {
+    for (const pc of pcs.values()) {
+      try {
+        pc.close();
+      } catch {}
+    }
+    pcs.clear();
+    dcs.clear();
+  };
+
+  return { handle, close };
+}
+
 export async function createFSend(options = {}) {
   const base = options.baseURL ? new URL(options.baseURL, globalThis.location?.href) : new URL(".", import.meta.url);
+  const workerURL = options.workerURL ?? new URL("fsend-worker.js", base);
   const wasmExecURL = options.wasmExecURL ?? new URL("wasm_exec.js", base);
   const wasmURL = options.wasmURL ?? new URL("fsend.wasm", base);
-
-  if (!globalThis.Go) await loadScript(wasmExecURL.href);
-  const go = new globalThis.Go();
-  const response = await fetch(wasmURL, { cache: "no-store" });
-  if (!response.ok) throw new Error(`loading ${wasmURL}: HTTP ${response.status}`);
-  const { instance } = await WebAssembly.instantiateStreaming(response, go.importObject);
-
-  let resolveReady, rejectReady;
-  const ready = new Promise((resolve, reject) => {
-    resolveReady = resolve;
-    rejectReady = reject;
-  });
-  globalThis.__fsendReady = () => resolveReady();
-  go.run(instance).catch((err) => rejectReady(err));
-  await ready;
-  delete globalThis.__fsendReady;
 
   const defaults = {
     server: options.server ?? "",
@@ -102,29 +242,222 @@ export async function createFSend(options = {}) {
     deviceName: options.deviceName ?? "browser",
   };
 
+  let worker = null;
+  let rtc = null;
+  let workerReady = false;
+  let bootPromise = null;
+  let resolveBoot = null;
+  let rejectBoot = null;
+  let nextJobId = 1;
+  const jobs = new Map();
+
+  const failWorker = (err) => {
+    const reject = rejectBoot;
+    resolveBoot = null;
+    rejectBoot = null;
+    bootPromise = null;
+    workerReady = false;
+    if (rtc) {
+      rtc.close();
+      rtc = null;
+    }
+    if (worker) {
+      try {
+        worker.terminate();
+      } catch {}
+      worker = null;
+    }
+    if (reject) reject(err);
+    for (const [jobId, job] of jobs) {
+      cleanupJob(jobId, job);
+      job.reject(err);
+    }
+  };
+
+  const cleanupJob = (jobId, job) => {
+    jobs.delete(jobId);
+    if (job.onAbort && job.opts.signal) {
+      job.opts.signal.removeEventListener("abort", job.onAbort);
+    }
+  };
+
+  const storageRequest = (msg) => {
+    let value;
+    let error = null;
+    try {
+      const storage = globalThis.localStorage;
+      if (!storage) throw new Error("localStorage unavailable");
+      if (msg.type === "storage-load") value = storage.getItem(msg.key);
+      else if (msg.type === "storage-save") storage.setItem(msg.key, msg.value);
+      else if (msg.type === "storage-forget") storage.removeItem(msg.key);
+    } catch (e) {
+      error = String((e && e.message) || e);
+    }
+    const reply = { type: "storage-res", reqId: msg.reqId };
+    if (error) reply.error = error;
+    else reply.value = value === undefined ? null : value;
+    worker.postMessage(reply);
+  };
+
+  const acceptRequest = async (msg) => {
+    let accepted = false;
+    let error = null;
+    try {
+      const job = jobs.get(msg.jobId);
+      accepted = job && typeof job.opts.accept === "function" ? !!(await job.opts.accept(msg.offer)) : true;
+    } catch (e) {
+      error = String((e && e.message) || e);
+    }
+    const reply = { type: "api-accept-res", reqId: msg.reqId, accepted };
+    if (error) reply.error = error;
+    worker.postMessage(reply);
+  };
+
+  const deliverRequest = async (msg) => {
+    try {
+      const job = jobs.get(msg.jobId);
+      await deliverFiles({
+        files: msg.files || [],
+        dirs: msg.dirs || [],
+        picker: job ? job.picker : null,
+      });
+      worker.postMessage({ type: "sink-deliver-res", reqId: msg.reqId, ok: true });
+    } catch (e) {
+      worker.postMessage({
+        type: "sink-deliver-res",
+        reqId: msg.reqId,
+        ok: false,
+        error: String((e && e.message) || e),
+      });
+    }
+  };
+
+  const dispatch = (msg) => {
+    if (typeof msg.type === "string" && msg.type.startsWith("rtc-")) {
+      if (rtc) rtc.handle(msg);
+      return;
+    }
+    switch (msg.type) {
+      case "worker-ready": {
+        workerReady = true;
+        const resolve = resolveBoot;
+        resolveBoot = null;
+        rejectBoot = null;
+        if (resolve) resolve();
+        return;
+      }
+      case "worker-error": {
+        failWorker(new Error(msg.error || "fsend worker failed"));
+        return;
+      }
+      case "storage-load":
+      case "storage-save":
+      case "storage-forget":
+        storageRequest(msg);
+        return;
+      case "api-accept":
+        acceptRequest(msg);
+        return;
+      case "sink-deliver":
+        deliverRequest(msg);
+        return;
+      case "api-code": {
+        const job = jobs.get(msg.jobId);
+        if (job && typeof job.opts.onCode === "function") job.opts.onCode(msg.code);
+        return;
+      }
+      case "api-progress": {
+        const job = jobs.get(msg.jobId);
+        if (job && typeof job.opts.onProgress === "function") job.opts.onProgress(msg.p);
+        return;
+      }
+      case "api-done": {
+        const job = jobs.get(msg.jobId);
+        if (!job) return;
+        cleanupJob(msg.jobId, job);
+        const out = msg.out || {};
+        if (out.ok) {
+          job.resolve(out);
+        } else {
+          const message = out.error ? String(out.error) : "fsend failed";
+          const err = new Error(message);
+          if (job.aborted || message.includes("context canceled")) err.name = "AbortError";
+          job.reject(err);
+        }
+        return;
+      }
+    }
+  };
+
+  const ensureWorker = () => {
+    if (worker && workerReady) return Promise.resolve();
+    if (bootPromise) return bootPromise;
+    try {
+      worker = new Worker(workerURL, { type: "module" });
+    } catch (err) {
+      return Promise.reject(err);
+    }
+    rtc = createRTCBridge(worker);
+    worker.onmessage = (ev) => dispatch(ev.data || {});
+    worker.onerror = (ev) => failWorker(new Error((ev && ev.message) || "fsend worker failed"));
+    bootPromise = new Promise((resolve, reject) => {
+      resolveBoot = resolve;
+      rejectBoot = reject;
+    });
+    worker.postMessage({
+      type: "boot",
+      wasmExecURL: wasmExecURL.href,
+      wasmURL: wasmURL.href,
+    });
+    return bootPromise;
+  };
+
+  const startJob = (jobId, payload, opts, picker = null) => {
+    return new Promise((resolve, reject) => {
+      const job = { resolve, reject, opts, picker, aborted: false, onAbort: null };
+      jobs.set(jobId, job);
+      if (opts.signal) {
+        if (opts.signal.aborted) {
+          cleanupJob(jobId, job);
+          reject(abortError());
+          return;
+        }
+        job.onAbort = () => {
+          job.aborted = true;
+          if (worker) worker.postMessage({ type: "cancel", jobId });
+        };
+        opts.signal.addEventListener("abort", job.onAbort, { once: true });
+      }
+      worker.postMessage({ ...payload, jobId });
+    });
+  };
+
   return {
     async send(input, opts = {}) {
       let payload;
-      try {
-        if (typeof input === "string") {
-          payload = { text: input, files: [] };
-        } else {
-          payload = { text: null, files: normalizeSources(input) };
-        }
-      } catch (err) {
-        throw err;
+      if (typeof input === "string") {
+        payload = { text: input, files: [] };
+      } else {
+        payload = { text: null, files: normalizeSources(input) };
       }
+      if (opts.signal?.aborted) throw abortError();
+      await ensureWorker();
+      if (opts.signal?.aborted) throw abortError();
       const out = await startJob(
-        "__fsendStartSend",
+        "j" + nextJobId++,
         {
+          type: "send",
           text: payload.text,
-          files: payload.files,
+          files: payload.files.map((f) => ({
+            path: f.path,
+            size: f.size,
+            lastModified: f.lastModified,
+            file: f.file,
+          })),
           server: opts.server ?? defaults.server,
           serverPassword: opts.serverPassword ?? defaults.serverPassword,
           password: opts.password ?? "",
           deviceName: opts.deviceName ?? defaults.deviceName,
-          onCode: opts.onCode ? (code) => opts.onCode(code) : undefined,
-          onProgress: opts.onProgress ? (p) => opts.onProgress(p) : undefined,
         },
         opts,
       );
@@ -133,26 +466,45 @@ export async function createFSend(options = {}) {
 
     async receive(code, opts = {}) {
       if (typeof code !== "string" || !code.trim()) throw new Error("fsend.receive: code is required");
-      const sink = createAutoSink();
+      if (opts.signal?.aborted) throw abortError();
+      const codeStr = code.trim().toLowerCase();
+      const server = opts.server ?? defaults.server;
+      let picker = null;
+      if (
+        typeof window !== "undefined" &&
+        typeof window.showDirectoryPicker === "function" &&
+        typeof navigator !== "undefined" &&
+        navigator.userActivation?.isActive
+      ) {
+        try {
+          picker = window.showDirectoryPicker({ id: "fsend", mode: "readwrite" });
+          picker.catch(() => {});
+        } catch {
+          picker = null;
+        }
+      }
+      await ensureWorker();
+      if (opts.signal?.aborted) throw abortError();
       const out = await startJob(
-        "__fsendStartReceive",
+        "j" + nextJobId++,
         {
-          code: code.trim().toLowerCase(),
-          server: opts.server ?? defaults.server,
+          type: "receive",
+          code: codeStr,
+          server,
           serverPassword: opts.serverPassword ?? defaults.serverPassword,
           password: opts.password ?? "",
           deviceName: opts.deviceName ?? defaults.deviceName,
-          accept: opts.accept ? (offer) => !!opts.accept(offer) : undefined,
-          onProgress: opts.onProgress ? (p) => opts.onProgress(p) : undefined,
-          sink: sink.toGo(),
+          sinkKey: `${server}|${codeStr}`,
+          hasAccept: typeof opts.accept === "function",
         },
         opts,
+        picker,
       );
       const result = {
         files: out.files || [],
         text: out.text || null,
       };
-      if (result.text && opts.onText) opts.onText(result.text);
+      if (result.text && typeof opts.onText === "function") opts.onText(result.text);
       return result;
     },
   };

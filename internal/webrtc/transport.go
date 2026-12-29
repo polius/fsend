@@ -7,11 +7,13 @@ package webrtc
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"net"
 	"os"
 	"sync"
 	"time"
+
+	"github.com/polius/fsend/internal/fserrors"
 )
 
 // Signal is one opaque step of the WebRTC handshake exchanged through the
@@ -151,6 +153,7 @@ func (c *packetConn) WriteTo(b []byte, _ net.Addr) (int, error) {
 	}
 	pkt := append([]byte(nil), b...)
 	if err := c.sendFn(pkt); err != nil {
+		err = fmt.Errorf("%w: webrtc send: %v", fserrors.ErrConnectFailed, err)
 		c.shutdown(err)
 		return 0, err
 	}
@@ -186,7 +189,10 @@ func (c *packetConn) SetWriteDeadline(time.Time) error { return nil }
 var _ net.PacketConn = (*packetConn)(nil)
 
 // errClosed is used by implementations when their underlying peer closes.
-var errClosed = errors.New("webrtc: connection closed")
+// It wraps ErrConnectFailed so the retry classifier treats an unexpected
+// DataChannel close as a transient connection loss (a deliberate cancel is
+// signalled on the QUIC layer and matched before this fallback).
+var errClosed = fmt.Errorf("%w: webrtc connection closed", fserrors.ErrConnectFailed)
 
 type recvResult struct {
 	sig Signal

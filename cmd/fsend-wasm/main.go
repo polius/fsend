@@ -163,6 +163,7 @@ func startReceive(_ js.Value, args []js.Value) any {
 			Password:       stringOpt(opts, "password"),
 			DeviceName:     stringOpt(opts, "deviceName"),
 			Sink:           fsend.NewJSSink(opts.Get("sink")),
+			ResumableSink:  fsend.NewJSResumableSink(opts.Get("sink")),
 			Accept: func(offer fsend.Offer) bool {
 				if accept.Type() != js.TypeFunction {
 					return true
@@ -181,6 +182,15 @@ func startReceive(_ js.Value, args []js.Value) any {
 				}
 				obj.Set("entries", arr)
 				ret := accept.Invoke(obj)
+				if ret.Type() == js.TypeObject {
+					if then := ret.Get("then"); then.Type() == js.TypeFunction {
+						v, err := fsend.AwaitJSValue(ret)
+						if err != nil {
+							return false
+						}
+						ret = v
+					}
+				}
 				return ret.Type() == js.TypeBoolean && ret.Bool()
 			},
 			OnProgress: func(p fsend.Progress) {
