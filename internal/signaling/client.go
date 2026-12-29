@@ -389,6 +389,23 @@ func (c *Client) PullCandidates(ctx context.Context, sessionID, roleToken string
 	return &out, nil
 }
 
+// PushSignal sends one opaque WebRTC signaling message (SDP or ICE) for
+// this session side. The server stores it for the peer to pull.
+func (c *Client) PushSignal(ctx context.Context, sessionID, roleToken, payload string) error {
+	return c.do(ctx, http.MethodPost, "/v1/session/"+sessionID+"/signal",
+		server.SignalPushRequest{Payload: payload}, nil, withAuth(roleToken))
+}
+
+// PullSignal fetches peer signaling messages pushed after `since`.
+func (c *Client) PullSignal(ctx context.Context, sessionID, roleToken string, since int) ([]string, int, error) {
+	var out server.SignalPullResponse
+	path := fmt.Sprintf("/v1/session/%s/signal?since=%d", sessionID, since)
+	if err := c.do(ctx, http.MethodGet, path, nil, &out, withAuth(roleToken)); err != nil {
+		return nil, since, err
+	}
+	return out.Messages, out.NextSince, nil
+}
+
 // Delete cleans up a session after a successful handshake. roleToken
 // authenticates the caller as a party to the session — the server gates
 // the delete on it so a third party who learns a session ID can't tear

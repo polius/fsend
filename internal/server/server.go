@@ -116,6 +116,13 @@ const (
 	// pion typically gathers fewer than 10 (host + srflx pairs across
 	// interfaces); 64 is generous and still cheap to keep in memory.
 	maxCandidatesPerSide = 64
+
+	// maxSignalPayloadBytes and maxSignalsPerSide bound the opaque WebRTC
+	// signaling mailbox. A DataChannel-only SDP is a few KiB and a peer
+	// gathers a handful of ICE candidates; the limits stop a peer from
+	// filling the session table with unbounded strings.
+	maxSignalPayloadBytes = 12 << 10
+	maxSignalsPerSide     = 64
 )
 
 // Server implements the HTTP signaling layer.
@@ -286,6 +293,8 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /v1/session/{slot}/wait", s.waitSession)
 	m.HandleFunc("POST /v1/session/{id}/candidates", s.pushCandidates)
 	m.HandleFunc("GET /v1/session/{id}/candidates", s.pullCandidates)
+	m.HandleFunc("POST /v1/session/{id}/signal", s.pushSignal)
+	m.HandleFunc("GET /v1/session/{id}/signal", s.pullSignal)
 	m.HandleFunc("DELETE /v1/session/{id}", s.deleteSession)
 	m.HandleFunc("POST /v1/relay/allocate", s.allocateRelay)
 	m.HandleFunc("GET /v1/relay/status", s.relayStatus)
@@ -1014,6 +1023,84 @@ func (s *Server) pullCandidates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// pushSignal stores one opaque WebRTC signaling message for this side.
+func (s *Server) pushSignal(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body SignalPushRequest
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "bad json")
+		return
+	}
+	if len(body.Payload) == 0 || len(body.Payload) > maxSignalPayloadBytes {
+		writeJSONError(w, http.StatusRequestEntityTooLarge, "invalid signal payload")
+		return
+	}
+	tok := bearerToken(r)
+	s.mu.Lock()
+	sess, ok := s.byID[id]
+	if !ok {
+		s.mu.Unlock()
+		writeJSONError(w, http.StatusNotFound, "session not found")
+		return
+	}
+	side, ok := sess.sideForToken(tok)
+	if !ok {
+		s.mu.Unlock()
+		writeJSONError(w, http.StatusUnauthorized, "missing or invalid role token")
+		return
+	}
+	target := &sess.senderSignals
+	if side == "receiver" {
+		target = &sess.receiverSignals
+	}
+	if len(*target) >= maxSignalsPerSide {
+		s.mu.Unlock()
+		writeJSONError(w, http.StatusRequestEntityTooLarge, "signal queue full")
+		return
+	}
+	*target = append(*target, body.Payload)
+	s.mu.Unlock()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// pullSignal returns the peer's signaling messages pushed since `since`.
+func (s *Server) pullSignal(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	since := 0
+	if v := r.URL.Query().Get("since"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			since = n
+		}
+	}
+	tok := bearerToken(r)
+	s.mu.Lock()
+	sess, ok := s.byID[id]
+	if !ok {
+		s.mu.Unlock()
+		writeJSONError(w, http.StatusNotFound, "session not found")
+		return
+	}
+	side, ok := sess.sideForToken(tok)
+	if !ok {
+		s.mu.Unlock()
+		writeJSONError(w, http.StatusUnauthorized, "missing or invalid role token")
+		return
+	}
+	var theirs []string
+	if side == "sender" {
+		theirs = sess.receiverSignals
+	} else {
+		theirs = sess.senderSignals
+	}
+	if since > len(theirs) {
+		since = len(theirs)
+	}
+	out := append([]string(nil), theirs[since:]...)
+	next := len(theirs)
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, SignalPullResponse{Messages: out, NextSince: next})
 }
 
 func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {

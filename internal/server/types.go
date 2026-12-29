@@ -90,6 +90,20 @@ type CandidatesPullResponse struct {
 	NextSince  int      `json:"next_since"`
 }
 
+// SignalPushRequest is the body of POST /v1/session/<id>/signal.
+//
+// Payload is an opaque, bounded signaling message (WebRTC SDP or ICE
+// candidate JSON). The server stores and relays it without interpreting it.
+type SignalPushRequest struct {
+	Payload string `json:"payload"`
+}
+
+// SignalPullResponse is the body of GET /v1/session/<id>/signal.
+type SignalPullResponse struct {
+	Messages  []string `json:"messages"`
+	NextSince int      `json:"next_since"`
+}
+
 // RelayAllocateRequest is the body of POST /v1/relay/allocate.
 type RelayAllocateRequest struct {
 	SessionID string `json:"session_id"`
@@ -197,6 +211,10 @@ type session struct {
 	relayToken    relay.Token
 	relayTokenSet bool
 	waiters       chan struct{}
+	// senderSignals and receiverSignals are opaque peer-to-peer signaling
+	// messages (WebRTC SDP/ICE) exchanged through push/pullSignal.
+	senderSignals   []string
+	receiverSignals []string
 	// wsTickets are browser WebSocket auth tickets minted alongside the
 	// relay allocation. Guarded by Server.mu like the rest of the session.
 	wsTickets []wsTicketEntry
