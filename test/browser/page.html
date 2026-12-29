@@ -1,0 +1,17 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>fsend browser library</title></head>
+<body>
+<input id="files" type="file" multiple>
+<input id="folder" type="file" webkitdirectory multiple>
+<input id="code" type="text">
+<pre id="out"></pre>
+<script type="module">
+import { createFSend } from "/web/fsend.js";
+window.__ready = createFSend().then((fsend) => {
+  window.fsend = fsend;
+  return true;
+});
+</script>
+</body>
+</html>

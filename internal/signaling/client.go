@@ -54,6 +54,7 @@ type Client struct {
 	hc       *http.Client
 	version  string
 	password string // optional: self-hosted server's shared secret
+	browser  bool   // client runs in a browser and uses WebRTC transport
 
 	// pinned maps a created code to its slot, so a sender's /wait polls
 	// keep hitting the same slot across a UTC day boundary. senderTok holds
@@ -146,6 +147,13 @@ func New(baseURL, clientVersion string) *Client {
 	}
 }
 
+// WithBrowser marks this client as a browser client so the server tells its
+// peer that WebRTC DataChannel transport is available.
+func (c *Client) WithBrowser() *Client {
+	c.browser = true
+	return c
+}
+
 // WithPassword attaches a shared-secret server password that the client
 // presents in the X-Fsend-Auth header on every request. Empty disables
 // the header. Returns c so the call composes with New.
@@ -204,7 +212,7 @@ func (c *Client) Create(ctx context.Context, codeStr string) (*CreateResult, err
 		var out server.CreateSessionResponse
 		slot := c.slotFor(codeStr)
 		err := c.do(ctx, http.MethodPost, "/v1/session",
-			server.CreateSessionRequest{ClientVersion: c.version, Slot: slot}, &out, nil)
+			server.CreateSessionRequest{ClientVersion: c.version, Slot: slot, Browser: c.browser}, &out, nil)
 		if err == nil && slot != c.slotFor(codeStr) {
 			// That response showed our clock is on a different UTC day
 			// than the server's: receivers will look for the server's day.
@@ -213,7 +221,7 @@ func (c *Client) Create(ctx context.Context, codeStr string) (*CreateResult, err
 			slot = c.slotFor(codeStr)
 			out = server.CreateSessionResponse{}
 			err = c.do(ctx, http.MethodPost, "/v1/session",
-				server.CreateSessionRequest{ClientVersion: c.version, Slot: slot}, &out, nil)
+				server.CreateSessionRequest{ClientVersion: c.version, Slot: slot, Browser: c.browser}, &out, nil)
 		}
 		if err == nil {
 			c.pinMu.Lock()
@@ -271,7 +279,7 @@ func (c *Client) joinSlot(ctx context.Context, slot string, out *server.JoinSess
 	if _, err := rand.Read(n[:]); err != nil {
 		return fmt.Errorf("join nonce: %w", err)
 	}
-	req := server.JoinSessionRequest{ClientVersion: c.version, Nonce: hex.EncodeToString(n[:])}
+	req := server.JoinSessionRequest{ClientVersion: c.version, Browser: c.browser, Nonce: hex.EncodeToString(n[:])}
 	err := c.do(ctx, http.MethodPost, "/v1/session/"+slot+"/join", req, out, nil)
 	if mayHaveArrived(err) && ctx.Err() == nil {
 		*out = server.JoinSessionResponse{}

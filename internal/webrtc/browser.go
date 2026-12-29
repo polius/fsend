@@ -88,6 +88,48 @@ func jsCallSafe(fn js.Value, method string, args ...any) (val js.Value, err erro
 	return fn.Call(method, args...), nil
 }
 
+func jsNewSafe(ctor js.Value, args ...any) (val js.Value, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("webrtc: construct: %v", r)
+		}
+	}()
+	return ctor.New(args...), nil
+}
+
+func callPromise(fn js.Value, method string, args ...any) (js.Value, error) {
+	v, err := jsCallSafe(fn, method, args...)
+	if err != nil {
+		return js.Value{}, err
+	}
+	return awaitPromise(v)
+}
+
+var jsSafeSend js.Value
+
+func init() {
+	jsSafeSend = js.Global().Get("Function").New(
+		"dc", "pc", "arr",
+		"if (!dc || dc.readyState !== 'open') return 'closed';"+
+			" if (!pc || pc.__fsendClosed || pc.connectionState === 'closed' || pc.connectionState === 'failed') return 'closed';"+
+			" try { dc.send(arr); return ''; } catch (e) { return 'send failed: ' + (e && e.message || e); }",
+	)
+}
+
+func safeDataChannelSend(dc, pc js.Value, data js.Value) error {
+	// RTCDataChannel.send can throw (notably WebKit after close or under
+	// backpressure). Catch inside JS so syscall/js does not surface the
+	// exception as an uncaught page error.
+	msg := jsSafeSend.Invoke(dc, pc, data)
+	if msg.Type() == js.TypeString && msg.String() != "" {
+		if msg.String() == "closed" {
+			return errClosed
+		}
+		return fmt.Errorf("webrtc: %s", msg.String())
+	}
+	return nil
+}
+
 func newJSPeer(parent context.Context, opts Options, ex Exchange) (*jsPeer, error) {
 	cfg := js.Global().Get("Object").New()
 	if len(opts.ICEServers) > 0 {
@@ -99,7 +141,14 @@ func newJSPeer(parent context.Context, opts Options, ex Exchange) (*jsPeer, erro
 		}
 		cfg.Set("iceServers", arr)
 	}
-	pc := js.Global().Get("RTCPeerConnection").New(cfg)
+	ctor := js.Global().Get("RTCPeerConnection")
+	if ctor.Type() != js.TypeFunction {
+		return nil, fmt.Errorf("webrtc: RTCPeerConnection is not available")
+	}
+	pc, err := jsNewSafe(ctor, cfg)
+	if err != nil {
+		return nil, err
+	}
 	outCtx, outStop := context.WithCancel(parent)
 	p := &jsPeer{
 		pc:       pc,
@@ -192,6 +241,7 @@ func (p *jsPeer) close() error {
 		p.mu.Unlock()
 		// Detach JS handlers before releasing their Go callbacks; otherwise
 		// late ICE/connection events after close hit released functions.
+		p.pc.Set("__fsendClosed", true)
 		p.pc.Set("onicecandidate", js.Null())
 		p.pc.Set("onconnectionstatechange", js.Null())
 		p.pc.Set("ondatachannel", js.Null())
@@ -216,13 +266,9 @@ func (p *jsPeer) bindDataChannel(dc js.Value) {
 	dc.Set("binaryType", "arraybuffer")
 	conn := newPacketConn(
 		func(b []byte) error {
-			if dc.Get("readyState").String() != "open" {
-				return errClosed
-			}
 			arr := js.Global().Get("Uint8Array").New(len(b))
 			js.CopyBytesToJS(arr, b)
-			_, err := jsCallSafe(dc, "send", arr)
-			return err
+			return safeDataChannelSend(dc, p.pc, arr)
 		},
 		func() error { return p.close() },
 	)
@@ -326,11 +372,11 @@ func Offer(ctx context.Context, opts Options, ex Exchange) (net.PacketConn, erro
 	}
 	p.bindDataChannel(dc)
 
-	offer, err := awaitPromise(p.pc.Call("createOffer"))
+	offer, err := callPromise(p.pc, "createOffer")
 	if err != nil {
 		return nil, err
 	}
-	if _, err := awaitPromise(p.pc.Call("setLocalDescription", offer)); err != nil {
+	if _, err := callPromise(p.pc, "setLocalDescription", offer); err != nil {
 		return nil, err
 	}
 	sdp := offer.Get("sdp")
@@ -357,12 +403,12 @@ func Offer(ctx context.Context, opts Options, ex Exchange) (net.PacketConn, erro
 			desc := js.Global().Get("Object").New()
 			desc.Set("type", "answer")
 			desc.Set("sdp", sig.SDP)
-			if _, err := awaitPromise(p.pc.Call("setRemoteDescription", desc)); err != nil {
+			if _, err := callPromise(p.pc, "setRemoteDescription", desc); err != nil {
 				return err
 			}
 			remoteSet = true
 			for _, cand := range pending {
-				if _, err := awaitPromise(p.pc.Call("addIceCandidate", cand)); err != nil {
+				if _, err := callPromise(p.pc, "addIceCandidate", cand); err != nil {
 					return err
 				}
 			}
@@ -376,7 +422,7 @@ func Offer(ctx context.Context, opts Options, ex Exchange) (net.PacketConn, erro
 				pending = append(pending, cand)
 				return nil
 			}
-			if _, err := awaitPromise(p.pc.Call("addIceCandidate", cand)); err != nil {
+			if _, err := callPromise(p.pc, "addIceCandidate", cand); err != nil {
 				return err
 			}
 		}
@@ -429,7 +475,7 @@ func Answer(ctx context.Context, opts Options, ex Exchange) (net.PacketConn, err
 				desc := js.Global().Get("Object").New()
 				desc.Set("type", "offer")
 				desc.Set("sdp", r.sig.SDP)
-				if _, err := awaitPromise(p.pc.Call("setRemoteDescription", desc)); err != nil {
+				if _, err := callPromise(p.pc, "setRemoteDescription", desc); err != nil {
 					return nil, err
 				}
 				goto gotOffer
@@ -448,11 +494,11 @@ func Answer(ctx context.Context, opts Options, ex Exchange) (net.PacketConn, err
 	}
 
 gotOffer:
-	answer, err := awaitPromise(p.pc.Call("createAnswer"))
+	answer, err := callPromise(p.pc, "createAnswer")
 	if err != nil {
 		return nil, err
 	}
-	if _, err := awaitPromise(p.pc.Call("setLocalDescription", answer)); err != nil {
+	if _, err := callPromise(p.pc, "setLocalDescription", answer); err != nil {
 		return nil, err
 	}
 	sdp := answer.Get("sdp")
@@ -463,7 +509,7 @@ gotOffer:
 	}
 	p.enqueueSignal(Signal{Kind: "answer", SDP: sdp.String()})
 	for _, cand := range pending {
-		if _, err := awaitPromise(p.pc.Call("addIceCandidate", cand)); err != nil {
+		if _, err := callPromise(p.pc, "addIceCandidate", cand); err != nil {
 			return nil, err
 		}
 	}
@@ -476,7 +522,7 @@ gotOffer:
 		if err != nil {
 			return err
 		}
-		if _, err := awaitPromise(p.pc.Call("addIceCandidate", cand)); err != nil {
+		if _, err := callPromise(p.pc, "addIceCandidate", cand); err != nil {
 			return err
 		}
 		return nil

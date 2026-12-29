@@ -3,6 +3,7 @@ package transfer
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -13,11 +14,24 @@ import (
 	"github.com/polius/fsend/internal/wire"
 )
 
-// Source is one entry to send: its wire listing metadata plus the local
-// path to read (empty for stream mode).
+// SourceReader is the stream interface a Source file must expose. Disk
+// sources use *os.File; browser/WASM sources implement the same methods over
+// File/Blob slices.
+type SourceReader interface {
+	io.Reader
+	io.ReaderAt
+	io.Seeker
+	io.Closer
+}
+
+// Source is one entry to send: its wire listing metadata plus either a local
+// path or an Open callback (browser/embedded sources).
 type Source struct {
-	Entry   wire.ListingEntry
-	AbsPath string // sender-local absolute path; "" for synthetic/stream
+	Entry wire.ListingEntry
+	// Open opens the file content for reading. When nil, AbsPath is opened
+	// from disk. Browser sources set Open and leave AbsPath empty.
+	Open    func() (SourceReader, error)
+	AbsPath string // sender-local absolute path; "" for synthetic/stream or Open sources
 	// LinkTarget is where this entry actually lives when it came from a followed
 	// symlink — a direct link's own target, or the resolved source path for a
 	// file reached through a symlinked directory. Sender-side only (never sent

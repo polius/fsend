@@ -146,7 +146,11 @@ func (s *Server) ProbeWS(w http.ResponseWriter, r *http.Request) {
 // so a long-lived link isn't cut (TestRelayWS_OutlivesReadTimeout).
 func acceptWS(w http.ResponseWriter, r *http.Request) (*websocket.Conn, error) {
 	return websocket.Accept(w, r, &websocket.AcceptOptions{
-		Subprotocols:    []string{WSSubprotocol},
-		CompressionMode: websocket.CompressionDisabled,
+		Subprotocols: []string{WSSubprotocol},
+		// Browser library consumers run on their own origins. Session relay
+		// links are authenticated by role token or single-use ticket, not by
+		// origin; the unauthenticated probe only echoes one message.
+		InsecureSkipVerify: true,
+		CompressionMode:    websocket.CompressionDisabled,
 	})
 }

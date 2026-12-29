@@ -5,8 +5,8 @@
 /completions/
 /manpages/
 /build/
-/internal/server/web/fsend.wasm
-/internal/server/web/wasm_exec.js
+/web/fsend.wasm
+/web/wasm_exec.js
 /test/browser/node_modules/
 *.exe
 *.test

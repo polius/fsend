@@ -306,19 +306,40 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /health", s.health)
 	m.HandleFunc("GET /healthz", s.liveness)
 	m.HandleFunc("GET /readyz", s.readiness)
-	// Browser client: self-contained app served same-origin with the API.
-	m.HandleFunc("GET /browser", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/browser/", http.StatusMovedPermanently)
-	})
-	m.Handle("GET /browser/", browserHandler())
 	// {$} matches exactly "/" so unknown paths still 404.
 	m.HandleFunc("GET /{$}", s.root)
 	var h http.Handler = m
 	if s.cfg.ServerPassword != "" {
 		h = s.withServerAuth(h)
 	}
+	h = withCORS(h)
 	h = s.accessLog(m, h)
 	return withSecurityHeaders(h)
+}
+
+// withCORS lets browser library consumers call the API from their own
+// origin. Auth remains header- or ticket-based; no cookies are used, so a
+// wildcard origin is safe for public/self-hosted servers alike.
+func withCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Origin") != "" {
+			h := w.Header()
+			h.Set("Access-Control-Allow-Origin", "*")
+			h.Set("Vary", "Origin")
+			allowHeaders := r.Header.Get("Access-Control-Request-Headers")
+			if allowHeaders == "" {
+				allowHeaders = "Content-Type, Authorization, " + AuthHeader + ", " + ProtocolHeader
+			}
+			h.Set("Access-Control-Allow-Headers", allowHeaders)
+			h.Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+			h.Set("Access-Control-Max-Age", "600")
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // withSecurityHeaders sets the low-cost hardening headers on every response.
@@ -402,11 +423,7 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 func (s *Server) withServerAuth(inner http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/health", "/healthz", "/readyz", "/", "/browser":
-			inner.ServeHTTP(w, r)
-			return
-		}
-		if strings.HasPrefix(r.URL.Path, "/browser/") {
+		case "/health", "/healthz", "/readyz", "/":
 			inner.ServeHTTP(w, r)
 			return
 		}
@@ -746,6 +763,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		SenderRateKey: rateKey,
 		SenderICE:     senderICE,
 		SenderToken:   senderTok,
+		SenderBrowser: body.Browser,
 		State:         "waiting",
 		CreatedAt:     time.Now(),
 		LastSeen:      time.Now(),
@@ -844,6 +862,7 @@ func (s *Server) joinSession(w http.ResponseWriter, r *http.Request) {
 	sess.ReceiverICE = recvICE
 	sess.ReceiverToken = recvTok
 	sess.ReceiverNonce = req.Nonce
+	sess.ReceiverBrowser = req.Browser
 	sess.State = "paired"
 	sess.PairedAt = time.Now()
 	s.ipCounts[rateKey]++
@@ -863,6 +882,7 @@ func (s *Server) joinResponse(r *http.Request, sess *session) JoinSessionRespons
 		PeerIceCredentials:      sess.SenderICE,
 		YourIceCredentials:      sess.ReceiverICE,
 		RoleToken:               sess.ReceiverToken,
+		PeerBrowser:             sess.SenderBrowser,
 		RelayAddr:               s.stunAddrFor(r),
 		RelayForwardingDisabled: s.relayForwardingDisabled(),
 	}
@@ -903,11 +923,13 @@ func (s *Server) waitSession(w http.ResponseWriter, r *http.Request) {
 	state := sess.State
 	sessID := sess.ID
 	receiverICE := sess.ReceiverICE
+	receiverBrowser := sess.ReceiverBrowser
 	waiters := sess.waiters
 	s.mu.Unlock()
 	if state == "paired" {
 		writeJSON(w, http.StatusOK, WaitResponse{
 			PeerIceCredentials: receiverICE,
+			PeerBrowser:        receiverBrowser,
 		})
 		return
 	}
@@ -927,8 +949,10 @@ func (s *Server) waitSession(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		final, ok := s.bySlot[slot]
 		var finalICE IceCreds
+		var finalBrowser bool
 		if ok && final.ID == sessID {
 			finalICE = final.ReceiverICE
+			finalBrowser = final.ReceiverBrowser
 		} else {
 			ok = false
 		}
@@ -940,6 +964,7 @@ func (s *Server) waitSession(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, WaitResponse{
 			PeerIceCredentials: finalICE,
+			PeerBrowser:        finalBrowser,
 		})
 	}
 }

@@ -406,9 +406,9 @@ func workEnded(s *Streams, work context.Context) error {
 // the decision vector arrives. verified reports that there was one. The
 // hashing ends with work.
 func senderNegotiate(work context.Context, s *Streams, sources []Source) (decisions map[uint32]wire.Decision, verified bool, err error) {
-	byIndex := make(map[uint32]string, len(sources))
-	for _, src := range sources {
-		byIndex[src.Entry.Index] = src.AbsPath
+	byIndex := make(map[uint32]*Source, len(sources))
+	for i := range sources {
+		byIndex[sources[i].Entry.Index] = &sources[i]
 	}
 	out := make(map[uint32]wire.Decision)
 	hashed := make(map[uint32][32]byte) // hash each file at most once per session
@@ -468,10 +468,10 @@ func senderNegotiate(work context.Context, s *Streams, sources []Source) (decisi
 // data phase reports it per file. hashed caches roots so a replayed request
 // can't make a hostile peer re-hash the same files indefinitely. Hashing
 // stops when ctx ends; the caller then discards the answer.
-func verifyHashes(ctx context.Context, idx []uint32, byIndex map[uint32]string, hashed map[uint32][32]byte) []wire.FileHash {
+func verifyHashes(ctx context.Context, idx []uint32, byIndex map[uint32]*Source, hashed map[uint32][32]byte) []wire.FileHash {
 	var todo []uint32
 	for _, i := range idx {
-		if _, done := hashed[i]; !done && byIndex[i] != "" {
+		if _, done := hashed[i]; !done && byIndex[i] != nil {
 			hashed[i] = [32]byte{} // reserve: a duplicate index hashes once
 			todo = append(todo, i)
 		}
@@ -485,9 +485,9 @@ func verifyHashes(ctx context.Context, idx []uint32, byIndex map[uint32]string, 
 		}
 		wg.Add(1)
 		sem <- struct{}{}
-		go func(i uint32, path string) {
+		go func(i uint32, src *Source) {
 			defer func() { <-sem; wg.Done() }()
-			if h, err := hashCache.fileRoot(ctx, path, nil); err == nil {
+			if h, err := hashSourceRoot(ctx, src, nil); err == nil {
 				mu.Lock()
 				hashed[i] = h
 				mu.Unlock()
@@ -539,7 +539,7 @@ func startPrefixHashing(work context.Context, sources []Source, decisions map[ui
 				continue
 			}
 			began := time.Now()
-			blocks, id, err := hashCache.hashPrefix(work, src.AbsPath, conv.Int64(decisions[src.Entry.Index].ResumeOffset), nil)
+			blocks, id, err := hashSourcePrefix(work, src, conv.Int64(decisions[src.Entry.Index].ResumeOffset), nil)
 			ch <- prefixResult{blocks: blocks, id: id, began: began, err: err}
 		}
 	}()
@@ -566,16 +566,17 @@ func sendOneFile(ctx, work context.Context, s *Streams, packer *chunkPacker, src
 		return nil
 	}
 
-	f, err := os.Open(src.AbsPath)
+	f, err := src.open()
 	if err != nil {
 		return skip(err)
 	}
 	defer func() { _ = f.Close() }()
 
 	h := newFileHasher(s)
+	disk, isDisk := f.(*os.File)
 	keep := sourceBlocks{path: src.AbsPath, began: time.Now()}
-	if canResume(src.Entry.Size) || remember {
-		if fi, err := f.Stat(); err == nil && conv.Uint64(fi.Size()) == src.Entry.Size {
+	if isDisk && (canResume(src.Entry.Size) || remember) {
+		if fi, err := disk.Stat(); err == nil && conv.Uint64(fi.Size()) == src.Entry.Size {
 			keep.id = identify(fi)
 		}
 	}
@@ -587,7 +588,9 @@ func sendOneFile(ctx, work context.Context, s *Streams, packer *chunkPacker, src
 			h.discard()
 			return
 		}
-		keep.save(f, h.blocks())
+		if isDisk {
+			keep.save(disk, h.blocks())
+		}
 	}()
 	offset := uint64(0)
 	if prefix != nil {
@@ -668,10 +671,12 @@ func sendOneFile(ctx, work context.Context, s *Streams, packer *chunkPacker, src
 		}
 	}
 	changed := false
-	if st, err := f.Stat(); err == nil && (st.Size() != conv.Int64(src.Entry.Size) || st.ModTime().Unix() != src.Entry.ModTimeSec) {
-		changed = true
-		if opts.OnSourceChanged != nil {
-			opts.OnSourceChanged(idx)
+	if isDisk {
+		if st, err := disk.Stat(); err == nil && (st.Size() != conv.Int64(src.Entry.Size) || st.ModTime().Unix() != src.Entry.ModTimeSec) {
+			changed = true
+			if opts.OnSourceChanged != nil {
+				opts.OnSourceChanged(idx)
+			}
 		}
 	}
 	if err := packer.endFile(idx, h.Sum(), changed); err != nil {

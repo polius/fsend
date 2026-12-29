@@ -19,6 +19,9 @@ import (
 type CreateSessionRequest struct {
 	ClientVersion string `json:"client_version"`
 	Slot          string `json:"slot"`
+	// Browser marks a browser client (which uses WebRTC DataChannel
+	// transport instead of raw UDP ICE).
+	Browser bool `json:"browser,omitempty"`
 }
 
 // CreateSessionResponse is the success body of POST /v1/session.
@@ -48,6 +51,8 @@ type CreateSessionResponse struct {
 // JoinSessionRequest is the body of POST /v1/session/<slot>/join.
 type JoinSessionRequest struct {
 	ClientVersion string `json:"client_version"`
+	// Browser marks a browser client (WebRTC DataChannel transport).
+	Browser bool `json:"browser,omitempty"`
 	// Nonce, when set, makes the join idempotent: a retry carrying the
 	// same nonce after a lost response gets the same answer again instead
 	// of 409 "already paired". Random, at most MaxJoinNonceLen chars.
@@ -66,6 +71,8 @@ type JoinSessionResponse struct {
 	// RelayAddr / RelayForwardingDisabled: see CreateSessionResponse.
 	RelayAddr               string `json:"relay_addr,omitempty"`
 	RelayForwardingDisabled bool   `json:"relay_forwarding_disabled,omitempty"`
+	// PeerBrowser is true when the sender that created the session is a browser.
+	PeerBrowser bool `json:"peer_browser,omitempty"`
 }
 
 // WaitRequest is the body of POST /v1/session/<slot>/wait. It carries no
@@ -77,6 +84,8 @@ type WaitRequest struct{}
 // WaitResponse is the body the sender sees once a receiver pairs.
 type WaitResponse struct {
 	PeerIceCredentials IceCreds `json:"peer_ice_credentials"`
+	// PeerBrowser is true when the joined receiver is a browser client.
+	PeerBrowser bool `json:"peer_browser,omitempty"`
 }
 
 // CandidatesPushRequest is the body of POST /v1/session/<id>/candidates.
@@ -202,6 +211,8 @@ type session struct {
 	// stopped polling are reclaimed after AbandonedTTL instead of
 	// holding a per-IP slot for the full UnpairedTTL.
 	LastSeen           time.Time
+	SenderBrowser      bool
+	ReceiverBrowser    bool
 	SenderCandidates   []string
 	ReceiverCandidates []string
 	// relayToken is the shared relay session token, allocated lazily on

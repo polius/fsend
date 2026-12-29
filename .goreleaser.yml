@@ -7,9 +7,6 @@ before:
     # verify, not tidy: tidy can rewrite go.mod/go.sum, and goreleaser
     # aborts on a dirty git state mid-release.
     - go mod verify
-    # Browser client assets embedded by `fsend server`. Generated and
-    # git-ignored, so the release binaries carry the current wasm build.
-    - sh scripts/build-web.sh
     # Shell completions for the archives and packages. Generated, not
     # committed (completions/ is in .gitignore), so they can't drift from
     # the commands. The scripts don't carry the version (a dev build and

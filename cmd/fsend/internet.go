@@ -28,7 +28,58 @@ import (
 	"github.com/polius/fsend/internal/signaling"
 	"github.com/polius/fsend/internal/uxlog"
 	"github.com/polius/fsend/internal/version"
+	"github.com/polius/fsend/internal/webrtc"
 )
+
+// webrtcConnectTimeout bounds the WebRTC DataChannel handshake with a
+// browser peer. Direct ICE normally opens in well under a second; the
+// timeout only covers a stalled/blocked path before falling back to relay.
+const webrtcConnectTimeout = 4 * time.Second
+
+func webrtcOptions(relayAddr string) webrtc.Options {
+	if u := webrtc.STUNURL(relayAddr); u != "" {
+		return webrtc.Options{ICEServers: []string{u}}
+	}
+	return webrtc.Options{}
+}
+
+func tryWebRTCAnswer(parent context.Context, client *signaling.Client, relayAddr, sessionID, roleToken string) (net.PacketConn, error) {
+	ctx, cancel := context.WithTimeout(parent, webrtcConnectTimeout)
+	defer cancel()
+	ex := webrtc.NewSignalingExchange(client, sessionID, roleToken)
+	pc, err := webrtc.Answer(ctx, webrtcOptions(relayAddr), ex)
+	if err != nil {
+		return nil, err
+	}
+	return &lingerConn{PacketConn: pc}, nil
+}
+
+func tryWebRTCOffer(parent context.Context, client *signaling.Client, relayAddr, sessionID, roleToken string) (net.PacketConn, error) {
+	ctx, cancel := context.WithTimeout(parent, webrtcConnectTimeout)
+	defer cancel()
+	ex := webrtc.NewSignalingExchange(client, sessionID, roleToken)
+	pc, err := webrtc.Offer(ctx, webrtcOptions(relayAddr), ex)
+	if err != nil {
+		return nil, err
+	}
+	return &lingerConn{PacketConn: pc}, nil
+}
+
+// lingerConn keeps the WebRTC transport alive briefly on Close so the peer
+// can finish its final QUIC close/ack before the channel disappears.
+type lingerConn struct {
+	net.PacketConn
+	once sync.Once
+	err  error
+}
+
+func (c *lingerConn) Close() error {
+	c.once.Do(func() {
+		time.Sleep(200 * time.Millisecond)
+		c.err = c.PacketConn.Close()
+	})
+	return c.err
+}
 
 // iceBudget caps the total time we'll spend trying to establish a direct
 // path before falling back to the relay. With srflx candidates (STUN via
@@ -821,6 +872,47 @@ func unsafeRelayIP(ip net.IP) bool {
 // failure. The relay is prepared while ICE runs (see prepareRelay). The
 // link dials QUIC over the established PacketConn.
 func linkViaInternet(ctx context.Context, f *flags, client *signaling.Client, joined *server.JoinSessionResponse) (*recvLink, error) {
+	if joined.PeerBrowser {
+		pc, werr := tryWebRTCOffer(ctx, client, joined.RelayAddr, joined.SessionID, joined.RoleToken)
+		if werr == nil {
+			tr := quicconn.NewTransport(pc)
+			return &recvLink{
+				path: connpath.Info{Kind: connpath.KindDirectNAT},
+				dial: func(ctx context.Context, secret string) (*quicconn.AcceptResult, error) {
+					return dialOverTransport(ctx, tr, secret)
+				},
+				close: func() {
+					_ = tr.Close()
+					_ = pc.Close()
+				},
+			}, nil
+		}
+		if f.debug && !f.quiet {
+			uxlog.Debug(fmt.Sprintf("WebRTC failed: %v", werr))
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if joined.RelayForwardingDisabled {
+			return nil, fmt.Errorf("%w: WebRTC direct connection failed and this server has relay forwarding disabled", fserrors.ErrConnectFailed)
+		}
+		pc2, path2, err := allocAndDialRelay(ctx, client, joined.SessionID, joined.RoleToken)
+		if err != nil {
+			return nil, err
+		}
+		tr := quicconn.NewTransport(pc2)
+		return &recvLink{
+			path:  path2,
+			relay: &relayProbe{client: client, sessionID: joined.SessionID, roleToken: joined.RoleToken},
+			dial: func(ctx context.Context, secret string) (*quicconn.AcceptResult, error) {
+				return dialOverTransport(ctx, tr, secret)
+			},
+			close: func() {
+				_ = tr.Close()
+				_ = pc2.Close()
+			},
+		}, nil
+	}
 	// STUN address rides on the join response.
 	stunAddr := stunAddrForICE(ctx, client, joined.RelayAddr, joined.SessionID, joined.RoleToken)
 	var prep *relayPrep

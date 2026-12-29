@@ -1,10 +1,9 @@
 #!/bin/sh
-# Build the browser client into internal/server/web so `fsend server`
-# embeds and serves it at /browser/.
+# Build the browser library's WebAssembly engine into web/.
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-out="$root/internal/server/web"
+out="$root/web"
 goroot=$(go env GOROOT)
 
 GOOS=js GOARCH=wasm CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -buildid=" -o "$out/fsend.wasm" ./cmd/fsend-wasm

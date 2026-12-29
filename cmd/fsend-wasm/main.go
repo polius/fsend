@@ -1,11 +1,10 @@
 //go:build js && wasm
 
-// Command fsend-wasm exposes pkg/fsend to browser JavaScript. The web
-// wrapper (fsend.js) hides the raw callbacks behind an ES module API.
+// Command fsend-wasm exposes pkg/fsend to browser JavaScript. web/fsend.js
+// wraps these raw callbacks into the public library API.
 package main
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"sync"
@@ -41,17 +40,13 @@ func startJob(run func(ctx context.Context, done func(any)) error, onDone js.Val
 	ctx, cancel := context.WithCancel(context.Background())
 	jobs[id] = &job{cancel: cancel}
 	jobsMu.Unlock()
-
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
 				finishJob(id, onDone, map[string]any{"ok": false, "error": fmt.Sprint(r)})
 			}
 		}()
-		err := run(ctx, func(result any) {
-			finishJob(id, onDone, result)
-		})
-		if err != nil {
+		if err := run(ctx, func(res any) { finishJob(id, onDone, res) }); err != nil {
 			finishJob(id, onDone, map[string]any{"ok": false, "error": err.Error()})
 		}
 	}()
@@ -87,6 +82,24 @@ func cancelJob(_ js.Value, args []js.Value) any {
 	return nil
 }
 
+func stringOpt(opts js.Value, key string) string {
+	v := opts.Get(key)
+	if v.Type() == js.TypeString {
+		return v.String()
+	}
+	return ""
+}
+
+func progressVal(p fsend.Progress) any {
+	return map[string]any{
+		"path":               p.Path,
+		"transferred":        float64(p.Transferred),
+		"total":              float64(p.Total),
+		"overallTransferred": float64(p.OverallTransferred),
+		"overallTotal":       float64(p.OverallTotal),
+	}
+}
+
 func startSend(_ js.Value, args []js.Value) any {
 	if len(args) == 0 {
 		return ""
@@ -94,32 +107,42 @@ func startSend(_ js.Value, args []js.Value) any {
 	opts := args[0]
 	onDone := opts.Get("onDone")
 	id := startJob(func(ctx context.Context, done func(any)) error {
-		data, err := readBytes(opts.Get("data"))
-		if err != nil {
-			return err
-		}
-		res, err := fsend.Send(ctx, fsend.SendOptions{
-			Stream:         bytes.NewReader(data),
-			Name:           stringOpt(opts, "name"),
-			IsText:         boolOpt(opts, "isText"),
+		sendOpts := fsend.SendOptions{
 			Server:         stringOpt(opts, "server"),
 			ServerPassword: stringOpt(opts, "serverPassword"),
 			Password:       stringOpt(opts, "password"),
 			DeviceName:     stringOpt(opts, "deviceName"),
-			OnCode: func(c string) {
-				invoke(opts.Get("onCode"), c)
+			OnCode: func(code string) {
+				invoke(opts.Get("onCode"), code)
 			},
-			OnPeer: func(name string) {
-				invoke(opts.Get("onPeer"), name)
+			OnProgress: func(p fsend.Progress) {
+				invoke(opts.Get("onProgress"), progressVal(p))
 			},
-			OnProgress: func(n uint64) {
-				invoke(opts.Get("onProgress"), float64(n))
-			},
-		})
+		}
+		var res *fsend.SendResult
+		var err error
+		if opts.Get("text").Type() == js.TypeString {
+			res, err = fsend.SendText(ctx, opts.Get("text").String(), sendOpts)
+		} else {
+			fsVal := opts.Get("files")
+			var files []fsend.FileSource
+			if fsVal.Type() == js.TypeObject && !fsVal.IsNull() {
+				n := fsVal.Get("length").Int()
+				for i := 0; i < n; i++ {
+					item := fsVal.Index(i)
+					file := item.Get("file")
+					path := item.Get("path").String()
+					size := uint64(item.Get("size").Float())
+					mod := int64(item.Get("lastModified").Float() / 1000)
+					files = append(files, fsend.NewJSFileSource(file, path, size, mod))
+				}
+			}
+			res, err = fsend.SendFiles(ctx, files, sendOpts)
+		}
 		if err != nil {
 			return err
 		}
-		done(map[string]any{"ok": true, "code": res.Code, "peer": res.Peer})
+		done(map[string]any{"ok": true, "code": res.Code})
 		return nil
 	}, onDone)
 	return id
@@ -132,76 +155,49 @@ func startReceive(_ js.Value, args []js.Value) any {
 	opts := args[0]
 	onDone := opts.Get("onDone")
 	id := startJob(func(ctx context.Context, done func(any)) error {
-		var sink bytes.Buffer
+		accept := opts.Get("accept")
 		res, err := fsend.Receive(ctx, fsend.ReceiveOptions{
 			Code:           stringOpt(opts, "code"),
-			Sink:           &sink,
 			Server:         stringOpt(opts, "server"),
 			ServerPassword: stringOpt(opts, "serverPassword"),
 			Password:       stringOpt(opts, "password"),
 			DeviceName:     stringOpt(opts, "deviceName"),
+			Sink:           fsend.NewJSSink(opts.Get("sink")),
 			Accept: func(offer fsend.Offer) bool {
-				fn := opts.Get("accept")
-				if fn.Type() != js.TypeFunction {
+				if accept.Type() != js.TypeFunction {
 					return true
 				}
 				obj := js.Global().Get("Object").New()
-				obj.Set("name", offer.Name)
-				obj.Set("size", float64(offer.Size))
-				obj.Set("fileCount", offer.FileCount)
-				obj.Set("isText", offer.IsText)
-				ret := fn.Invoke(obj)
+				obj.Set("text", offer.Text)
+				obj.Set("textSize", float64(offer.TextSize))
+				obj.Set("totalBytes", float64(offer.TotalBytes))
+				arr := js.Global().Get("Array").New(len(offer.Entries))
+				for i, e := range offer.Entries {
+					item := js.Global().Get("Object").New()
+					item.Set("path", e.Path)
+					item.Set("kind", e.Kind)
+					item.Set("size", float64(e.Size))
+					arr.SetIndex(i, item)
+				}
+				obj.Set("entries", arr)
+				ret := accept.Invoke(obj)
 				return ret.Type() == js.TypeBoolean && ret.Bool()
 			},
-			OnProgress: func(n uint64) {
-				invoke(opts.Get("onProgress"), float64(n))
+			OnProgress: func(p fsend.Progress) {
+				invoke(opts.Get("onProgress"), progressVal(p))
 			},
 		})
 		if err != nil {
 			return err
 		}
-		data := js.Global().Get("Uint8Array").New(sink.Len())
-		js.CopyBytesToJS(data, sink.Bytes())
-		done(map[string]any{
-			"ok":        true,
-			"data":      data,
-			"name":      res.Name,
-			"isText":    res.IsText,
-			"size":      float64(res.Size),
-			"fileCount": res.FileCount,
-		})
+		files := make([]any, 0, len(res.Files))
+		for _, f := range res.Files {
+			files = append(files, map[string]any{"path": f.Path, "size": float64(f.Size)})
+		}
+		done(map[string]any{"ok": true, "files": files, "text": res.Text})
 		return nil
 	}, onDone)
 	return id
-}
-
-func readBytes(v js.Value) ([]byte, error) {
-	if v.Type() == js.TypeString {
-		return []byte(v.String()), nil
-	}
-	if v.Type() != js.TypeObject {
-		return nil, fmt.Errorf("data is required")
-	}
-	length := v.Get("length")
-	if length.Type() != js.TypeNumber {
-		return nil, fmt.Errorf("data must be a Uint8Array")
-	}
-	buf := make([]byte, length.Int())
-	js.CopyBytesToGo(buf, v)
-	return buf, nil
-}
-
-func stringOpt(opts js.Value, key string) string {
-	v := opts.Get(key)
-	if v.Type() == js.TypeString {
-		return v.String()
-	}
-	return ""
-}
-
-func boolOpt(opts js.Value, key string) bool {
-	v := opts.Get(key)
-	return v.Type() == js.TypeBoolean && v.Bool()
 }
 
 func invoke(fn js.Value, args ...any) {

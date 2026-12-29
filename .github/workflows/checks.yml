@@ -335,13 +335,13 @@ jobs:
       - run: sudo ip link set lo multicast on
       - run: python3 scripts/validate-ux.py
 
-  # Builds the WebAssembly browser client, embeds it in the server binary,
-  # and drives it in real headless Chromium against a password-protected
-  # local server and the CLI: both directions, text and binary payloads,
-  # byte verification and declining an offer.
+  # Builds the WebAssembly browser library and drives it in real Chromium,
+  # Firefox and WebKit against a password-protected local server and the
+  # CLI: WebRTC direct transfers, relay fallback, text/files/folders,
+  # automatic storage sinks and declining an offer.
   browser:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -354,12 +354,13 @@ jobs:
       - run: go build -o "$RUNNER_TEMP/fsend" ./cmd/fsend
       - run: npm ci
         working-directory: test/browser
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chromium firefox webkit
         working-directory: test/browser
       - run: node e2e.mjs
         working-directory: test/browser
         env:
           FSEND_BIN: ${{ runner.temp }}/fsend
+          BROWSERS: chromium,firefox,webkit
 
   # Lint the workflows themselves: actionlint for correctness, zizmor for
   # security (injection, permissions, unpinned actions, credential leaks).
