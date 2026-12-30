@@ -484,7 +484,7 @@ const (
 	envLogFormat            = "FSEND_LOG_FORMAT"
 	envStateFile            = "FSEND_STATE_FILE"
 	envTrustedProxies       = "FSEND_SERVER_TRUSTED_PROXIES"
-	envRequirePassword      = "FSEND_SERVER_REQUIRE_PASSWORD"
+	envRequirePassword      = "FSEND_SERVER_REQUIRE_PASSWORD" //nolint:gosec // G101: environment variable name, not a credential
 
 	defaultServerAddr = ":8080"
 	defaultRelayAddr  = ":443"
