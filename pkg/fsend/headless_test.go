@@ -269,3 +269,43 @@ func TestHeadlessTargetDirRetryAfterDrop(t *testing.T) {
 		t.Fatalf("received file mismatch: %d bytes, err=%v", len(got), err)
 	}
 }
+
+func TestHeadlessDefaultLANWithServerUnavailable(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	srcDir := t.TempDir()
+	data := []byte("default lan payload\n")
+	src := filepath.Join(srcDir, "lan.txt")
+	if err := os.WriteFile(src, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dstDir := t.TempDir()
+	codeCh := make(chan string, 1)
+	sendErr := make(chan error, 1)
+	go func() {
+		_, err := fsend.Send(ctx, fsend.SendOptions{
+			Paths:  []string{src},
+			Server: "http://127.0.0.1:1",
+			OnCode: func(c string) { codeCh <- c },
+		})
+		sendErr <- err
+	}()
+	res, err := fsend.Receive(ctx, fsend.ReceiveOptions{
+		Code:      <-codeCh,
+		TargetDir: dstDir,
+		Server:    "http://127.0.0.1:1",
+	})
+	if err != nil {
+		t.Fatalf("Receive over default LAN fallback: %v", err)
+	}
+	if err := <-sendErr; err != nil {
+		t.Fatalf("Send over default LAN fallback: %v", err)
+	}
+	if res.Route == "" || len(res.Files) != 1 {
+		t.Fatalf("result = %+v", res)
+	}
+	got, err := os.ReadFile(filepath.Join(dstDir, "lan.txt"))
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("file = %q, err=%v", got, err)
+	}
+}

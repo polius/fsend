@@ -134,6 +134,15 @@ fmt.Println(text.String(), res.Text)
 Use a file or `io.Writer` as `Sink` for non-text streams. `Receive` writes
 files into `TargetDir` when `Sink` is nil.
 
+## LAN discovery and fallback
+
+By default, `Send` announces the share code on the local network over mDNS
+while also pairing through the configured server. `Receive` probes the local
+network first and falls back to the server, then relay, when no LAN sender is
+found.
+
+Use `LocalOnly: true` when the transfer must never contact a pairing server.
+
 ## Local network only
 
 Set `LocalOnly: true` on both `Send` and `Receive` to use LAN mDNS discovery

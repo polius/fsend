@@ -21,6 +21,8 @@ import (
 
 func startTestServer(t *testing.T, serverPassword string) string {
 	t.Helper()
+	restoreLAN := fsend.SetTestDisableLAN(true)
+	t.Cleanup(restoreLAN)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	udpConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
