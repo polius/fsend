@@ -18,11 +18,11 @@ import (
 )
 
 // DialWS opens the relay's TCP fallback: a WebSocket to wsURL (the
-// server's /v1/relay/ws, authenticated by header or by subprotocol ticket)
-// carrying the same frames as UDP. It returns a registered Conn, ready for
-// QUIC. ctx bounds the dial and registration only.
-func DialWS(ctx context.Context, wsURL string, header http.Header, tok Token, id PeerID, subprotocols ...string) (*Conn, error) {
-	l, err := ConnectWS(ctx, wsURL, header, subprotocols...)
+// server's /v1/relay/ws, authenticated by header) carrying the same frames
+// as UDP. It returns a registered Conn, ready for QUIC. ctx bounds the
+// dial and registration only.
+func DialWS(ctx context.Context, wsURL string, header http.Header, tok Token, id PeerID) (*Conn, error) {
+	l, err := ConnectWS(ctx, wsURL, header)
 	if err != nil {
 		return nil, err
 	}
@@ -38,14 +38,11 @@ type WSLink struct {
 }
 
 // ConnectWS opens the WebSocket to wsURL without registering. ctx bounds
-// the dial only. On non-browser builds, header carries the usual HTTP
-// authentication; browser builds ignore it because the WebSocket API does
-// not allow custom headers, and instead offer subprotocols (see
-// WSSubprotocol and WSTicketSubprotocolPrefix).
-func ConnectWS(ctx context.Context, wsURL string, header http.Header, subprotocols ...string) (*WSLink, error) {
+// the dial only.
+func ConnectWS(ctx context.Context, wsURL string, header http.Header) (*WSLink, error) {
 	// On success the body is the upgraded connection, owned by ws;
 	// wsDialErr closes it on failure.
-	ws, resp, err := dialRelayWS(ctx, wsURL, header, subprotocols) //nolint:bodyclose
+	ws, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: header}) //nolint:bodyclose
 	if err != nil {
 		return nil, wsDialErr(resp, err)
 	}
@@ -71,7 +68,7 @@ func (l *WSLink) Close() { _ = l.pc.Close() }
 // to wsURL, has the server echo a message, and returns the response
 // headers (the server names its UDP relay address there).
 func ProbeWS(ctx context.Context, wsURL string, header http.Header) (http.Header, error) {
-	ws, resp, err := dialRelayWS(ctx, wsURL, header, nil) //nolint:bodyclose // see DialWS
+	ws, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: header}) //nolint:bodyclose // see DialWS
 	if err != nil {
 		return nil, wsDialErr(resp, err)
 	}

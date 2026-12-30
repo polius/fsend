@@ -17,7 +17,7 @@ import (
 func DialQUICReceiver(ctx context.Context, tr *quic.Transport, secret string) (*quicconn.AcceptResult, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	// The PacketConn ignores the dial address (relay, ICE and WebRTC
+	// The PacketConn ignores the dial address (relay and ICE
 	// PacketConns route via their fixed underlying paths). quic-go uses the
 	// address as a per-peer routing tag — the shared synthetic value
 	// suffices. See relay.SyntheticPeer.

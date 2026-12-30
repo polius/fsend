@@ -92,6 +92,5 @@ jobs:
             dist/checksums.txt
             dist/fsend_*/fsend
             dist/fsend_*/fsend.exe
-            build/fsend-web_*.tar.gz
             scripts/install.sh
             scripts/install.ps1

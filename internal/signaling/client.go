@@ -24,7 +24,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -54,7 +53,6 @@ type Client struct {
 	hc       *http.Client
 	version  string
 	password string // optional: self-hosted server's shared secret
-	browser  bool   // client runs in a browser and uses WebRTC transport
 
 	// pinned maps a created code to its slot, so a sender's /wait polls
 	// keep hitting the same slot across a UTC day boundary. senderTok holds
@@ -133,25 +131,14 @@ func (c *Client) slotFor(codeStr string) string {
 // scheme is preserved as-is — callers control TLS via the URL.
 func New(baseURL, clientVersion string) *Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
-	// Browsers (GOOS=js) perform HTTP through fetch(); a non-nil DialContext
-	// makes net/http bypass that transport. Leave the browser defaults alone.
-	if runtime.GOOS != "js" {
-		tr.DialContext = (&net.Dialer{Timeout: connectTimeout, KeepAlive: 30 * time.Second}).DialContext
-		tr.TLSHandshakeTimeout = connectTimeout
-	}
+	tr.DialContext = (&net.Dialer{Timeout: connectTimeout, KeepAlive: 30 * time.Second}).DialContext
+	tr.TLSHandshakeTimeout = connectTimeout
 	return &Client{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		hc:      &http.Client{Timeout: DefaultRequestTimeout, Transport: tr},
 		version: clientVersion,
 		clock:   time.Now,
 	}
-}
-
-// WithBrowser marks this client as a browser client so the server tells its
-// peer that WebRTC DataChannel transport is available.
-func (c *Client) WithBrowser() *Client {
-	c.browser = true
-	return c
 }
 
 // WithPassword attaches a shared-secret server password that the client
@@ -212,7 +199,7 @@ func (c *Client) Create(ctx context.Context, codeStr string) (*CreateResult, err
 		var out server.CreateSessionResponse
 		slot := c.slotFor(codeStr)
 		err := c.do(ctx, http.MethodPost, "/v1/session",
-			server.CreateSessionRequest{ClientVersion: c.version, Slot: slot, Browser: c.browser}, &out, nil)
+			server.CreateSessionRequest{ClientVersion: c.version, Slot: slot}, &out, nil)
 		if err == nil && slot != c.slotFor(codeStr) {
 			// That response showed our clock is on a different UTC day
 			// than the server's: receivers will look for the server's day.
@@ -221,7 +208,7 @@ func (c *Client) Create(ctx context.Context, codeStr string) (*CreateResult, err
 			slot = c.slotFor(codeStr)
 			out = server.CreateSessionResponse{}
 			err = c.do(ctx, http.MethodPost, "/v1/session",
-				server.CreateSessionRequest{ClientVersion: c.version, Slot: slot, Browser: c.browser}, &out, nil)
+				server.CreateSessionRequest{ClientVersion: c.version, Slot: slot}, &out, nil)
 		}
 		if err == nil {
 			c.pinMu.Lock()
@@ -279,7 +266,7 @@ func (c *Client) joinSlot(ctx context.Context, slot string, out *server.JoinSess
 	if _, err := rand.Read(n[:]); err != nil {
 		return fmt.Errorf("join nonce: %w", err)
 	}
-	req := server.JoinSessionRequest{ClientVersion: c.version, Browser: c.browser, Nonce: hex.EncodeToString(n[:])}
+	req := server.JoinSessionRequest{ClientVersion: c.version, Nonce: hex.EncodeToString(n[:])}
 	err := c.do(ctx, http.MethodPost, "/v1/session/"+slot+"/join", req, out, nil)
 	if mayHaveArrived(err) && ctx.Err() == nil {
 		*out = server.JoinSessionResponse{}
@@ -395,23 +382,6 @@ func (c *Client) PullCandidates(ctx context.Context, sessionID, roleToken string
 		return nil, err
 	}
 	return &out, nil
-}
-
-// PushSignal sends one opaque WebRTC signaling message (SDP or ICE) for
-// this session side. The server stores it for the peer to pull.
-func (c *Client) PushSignal(ctx context.Context, sessionID, roleToken, payload string) error {
-	return c.do(ctx, http.MethodPost, "/v1/session/"+sessionID+"/signal",
-		server.SignalPushRequest{Payload: payload}, nil, withAuth(roleToken))
-}
-
-// PullSignal fetches peer signaling messages pushed after `since`.
-func (c *Client) PullSignal(ctx context.Context, sessionID, roleToken string, since int) ([]string, int, error) {
-	var out server.SignalPullResponse
-	path := fmt.Sprintf("/v1/session/%s/signal?since=%d", sessionID, since)
-	if err := c.do(ctx, http.MethodGet, path, nil, &out, withAuth(roleToken)); err != nil {
-		return nil, since, err
-	}
-	return out.Messages, out.NextSince, nil
 }
 
 // Delete cleans up a session after a successful handshake. roleToken

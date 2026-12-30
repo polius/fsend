@@ -7,8 +7,6 @@ before:
     # verify, not tidy: tidy can rewrite go.mod/go.sum, and goreleaser
     # aborts on a dirty git state mid-release.
     - go mod verify
-    # Build the reproducible browser-library archive for future releases.
-    - sh -c './scripts/build-web-release.sh "{{ .Version }}" "{{ .ShortCommit }}" "{{ .CommitDate }}" "{{ .CommitTimestamp }}"'
     # Shell completions for the archives and packages. Generated, not
     # committed (completions/ is in .gitignore), so they can't drift from
     # the commands. The scripts don't carry the version (a dev build and
@@ -217,7 +215,6 @@ checksum:
   extra_files:
     - glob: ./scripts/install.sh
     - glob: ./scripts/install.ps1
-    - glob: ./build/fsend-web_{{ .Version }}.tar.gz
 
 # Keyless Sigstore signature over checksums.txt, bound to this repo's
 # release workflow; every asset is covered through its checksum line.
@@ -250,7 +247,6 @@ release:
   extra_files:
     - glob: ./scripts/install.sh
     - glob: ./scripts/install.ps1
-    - glob: ./build/fsend-web_{{ .Version }}.tar.gz
 
 # The release body: the titles of the commits since the previous tag
 # (each is a squash-merged pull request), the "Full Changelog"

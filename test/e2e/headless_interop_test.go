@@ -13,7 +13,7 @@ import (
 )
 
 // TestHeadlessSenderCLIReceiver proves the Go library sender interoperates
-// with the built CLI receiver over the real pairing server and WebRTC path.
+// with the built CLI receiver over the real pairing server and native ICE/QUIC path.
 func TestHeadlessSenderCLIReceiver(t *testing.T) {
 	requireE2E(t)
 	src, dst := t.TempDir(), t.TempDir()
@@ -50,7 +50,7 @@ func TestHeadlessSenderCLIReceiver(t *testing.T) {
 }
 
 // TestCLISenderHeadlessReceiver proves the built CLI sender interoperates
-// with the Go library receiver over the real pairing server and WebRTC path.
+// with the Go library receiver over the real pairing server and native ICE/QUIC path.
 func TestCLISenderHeadlessReceiver(t *testing.T) {
 	requireE2E(t)
 	src, dst := t.TempDir(), t.TempDir()

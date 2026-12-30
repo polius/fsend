@@ -1,5 +1,5 @@
 // Package resume derives the post-PAKE pairing key used to re-pair a
-// dropped transfer. Both CLI and browser clients use the same derivation.
+// dropped transfer. CLI and headless clients share the same derivation.
 package resume
 
 import (

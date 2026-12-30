@@ -30,9 +30,6 @@ const (
 type RelayOptions struct {
 	UDPWait      time.Duration
 	TCPHeadStart time.Duration
-	// DisableUDP skips raw UDP, for browser/WASM clients that can only use
-	// the WebSocket transport.
-	DisableUDP bool
 }
 
 // DefaultRelayOptions returns the standard timings.
@@ -41,7 +38,7 @@ func DefaultRelayOptions() RelayOptions {
 }
 
 // AllocateAndDialRelay performs the relay allocation and dial steps, mapping
-// allocation failures to the same user-facing errors for every caller.
+// allocation failures to consistent user-facing errors.
 func AllocateAndDialRelay(ctx context.Context, client *signaling.Client, sessionID, roleToken string, opts RelayOptions) (net.PacketConn, connpath.Info, error) {
 	alloc, err := client.AllocateRelay(ctx, sessionID, roleToken)
 	if err != nil {
@@ -58,9 +55,7 @@ func AllocateAndDialRelay(ctx context.Context, client *signaling.Client, session
 
 // DialRelay connects to the relay for alloc and registers this side,
 // returning a net.PacketConn ready for QUIC and the path to show the user.
-// UDP first; if the relay never answers over UDP (or UDP fails outright),
-// the same relay frames go over a WebSocket on the server's HTTPS port,
-// opened while UDP was still being tried (see TCPHeadStart).
+// TCP/WebSocket is preferred when offered; UDP stays the fallback.
 func DialRelay(ctx context.Context, client *signaling.Client, alloc *server.RelayAllocateResponse, sessionID, roleToken string, opts RelayOptions) (net.PacketConn, connpath.Info, error) {
 	if opts.UDPWait <= 0 {
 		opts.UDPWait = DefaultRelayUDPWait
@@ -80,24 +75,16 @@ func DialRelay(ctx context.Context, client *signaling.Client, alloc *server.Rela
 	// UDP stays the fallback, and FSEND_RELAY_TRANSPORT=udp forces the old
 	// UDP-first behavior.
 	if alloc.TCPFallback && !forceRelayUDP() {
-		if pc, info, err := dialRelayTCP(ctx, client, alloc.WSTicket, sessionID, roleToken, tok, id); err == nil {
+		if pc, info, err := dialRelayTCP(ctx, client, sessionID, roleToken, tok, id); err == nil {
 			return pc, info, nil
 		} else if ctx.Err() != nil {
 			return nil, connpath.Info{}, ctx.Err()
-		} else if opts.DisableUDP {
-			return nil, connpath.Info{}, fmt.Errorf("%w: %v", fserrors.ErrConnectFailed, err)
 		}
-	}
-	if opts.DisableUDP {
-		if !alloc.TCPFallback {
-			return nil, connpath.Info{}, fmt.Errorf("%w: this server does not offer the WebSocket relay", fserrors.ErrConnectFailed)
-		}
-		return nil, connpath.Info{}, fmt.Errorf("%w: this server's WebSocket relay failed", fserrors.ErrConnectFailed)
 	}
 	var ws *wsPrep
 	if !forceRelayTCP() {
 		if alloc.TCPFallback {
-			ws = prepareRelayWS(ctx, client, alloc.WSTicket, sessionID, roleToken, opts.TCPHeadStart)
+			ws = prepareRelayWS(ctx, client, sessionID, roleToken, opts.TCPHeadStart)
 		}
 		pc, err := dialRelayUDP(ctx, alloc.RelayAddr, client.ServerHost(), tok, id, opts.UDPWait)
 		switch {
@@ -117,7 +104,7 @@ func DialRelay(ctx context.Context, client *signaling.Client, alloc *server.Rela
 		return nil, connpath.Info{}, fmt.Errorf("%w: this server has no relay TCP fallback", fserrors.ErrConnectFailed)
 	}
 	if ws == nil {
-		ws = prepareRelayWS(ctx, client, alloc.WSTicket, sessionID, roleToken, 0)
+		ws = prepareRelayWS(ctx, client, sessionID, roleToken, 0)
 	}
 	defer ws.cancel() // bounds the dial only; an open link outlives it
 	var pc net.PacketConn
@@ -149,7 +136,7 @@ type wsPrep struct {
 
 // prepareRelayWS opens the fallback's WebSocket once delay has passed or
 // wait is called, whichever comes first, unless discarded before that.
-func prepareRelayWS(ctx context.Context, client *signaling.Client, ticket, sessionID, roleToken string, delay time.Duration) *wsPrep {
+func prepareRelayWS(ctx context.Context, client *signaling.Client, sessionID, roleToken string, delay time.Duration) *wsPrep {
 	wctx, cancel := context.WithTimeout(ctx, delay+relayTCPWait)
 	p := &wsPrep{done: make(chan struct{}), now: make(chan struct{}), cancel: cancel}
 	go func() {
@@ -164,7 +151,7 @@ func prepareRelayWS(ctx context.Context, client *signaling.Client, ticket, sessi
 			return
 		}
 		wsURL, hdr := client.RelayWSEndpoint(sessionID, roleToken)
-		p.link, p.err = relay.ConnectWS(wctx, wsURL, hdr, relaySubprotocols(ticket)...)
+		p.link, p.err = relay.ConnectWS(wctx, wsURL, hdr)
 	}()
 	return p
 }
@@ -191,23 +178,16 @@ func (p *wsPrep) discard() {
 	}()
 }
 
-func relaySubprotocols(ticket string) []string {
-	if ticket == "" {
-		return nil
-	}
-	return []string{relay.WSSubprotocol, relay.WSTicketSubprotocolPrefix + ticket}
-}
-
 func forceRelayTCP() bool { return os.Getenv("FSEND_RELAY_TRANSPORT") == "tcp" }
 func forceRelayUDP() bool { return os.Getenv("FSEND_RELAY_TRANSPORT") == "udp" }
 
 // dialRelayTCP registers with the relay over the WebSocket on the server's
 // HTTPS port: the same relay frames, carried by TCP.
-func dialRelayTCP(ctx context.Context, client *signaling.Client, ticket, sessionID, roleToken string, tok relay.Token, id relay.PeerID) (net.PacketConn, connpath.Info, error) {
+func dialRelayTCP(ctx context.Context, client *signaling.Client, sessionID, roleToken string, tok relay.Token, id relay.PeerID) (net.PacketConn, connpath.Info, error) {
 	wsURL, hdr := client.RelayWSEndpoint(sessionID, roleToken)
 	wctx, cancel := context.WithTimeout(ctx, relayTCPWait)
 	defer cancel()
-	link, err := relay.ConnectWS(wctx, wsURL, hdr, relaySubprotocols(ticket)...)
+	link, err := relay.ConnectWS(wctx, wsURL, hdr)
 	if err != nil {
 		return nil, connpath.Info{}, err
 	}
@@ -282,4 +262,17 @@ func UnsafeRelayIP(ip net.IP) bool {
 	return ip.IsUnspecified() || ip.IsLoopback() || ip.IsPrivate() ||
 		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
 		ip.IsMulticast() || ip.IsInterfaceLocalMulticast()
+}
+
+// ValidatedSTUNAddr applies the relay-address policy to an advertised
+// STUN/relay address, dropping unsafe ones (host-only ICE) rather than
+// dialing them.
+func ValidatedSTUNAddr(addr, serverHost string) string {
+	if addr == "" {
+		return ""
+	}
+	if err := ValidateRelayAddr(addr, serverHost); err != nil {
+		return ""
+	}
+	return addr
 }

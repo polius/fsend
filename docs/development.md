@@ -11,11 +11,6 @@ go build -o /tmp/fsend ./cmd/fsend
 /tmp/fsend --version
 ```
 
-### Browser library
-
-`./scripts/build-web.sh` builds the WebAssembly engine into `web/` for the
-browser library (`web/fsend.js`). See [browser.md](browser.md).
-
 ## Test
 
 ```sh

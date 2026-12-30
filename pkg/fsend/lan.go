@@ -19,9 +19,6 @@ import (
 )
 
 func sendLAN(ctx context.Context, opts SendOptions, mode wire.TransferMode, sources []transfer.Source, streamFactory func() io.Reader, isText bool, displayName string, totalBytes uint64, totalFiles int) (*SendResult, error) {
-	if opts.ResumeCode != "" {
-		return nil, fmt.Errorf("%w: resume is not supported with LocalOnly", fserrors.ErrUsage)
-	}
 	shareCode, err := code.Generate()
 	if err != nil {
 		return nil, fmt.Errorf("generating code: %w", err)

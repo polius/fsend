@@ -568,28 +568,6 @@ func establishInternetDataPath(ctx context.Context, f *flags, client *signaling.
 		publishPathChoice(ctx, client, created.SessionID, created.RoleToken, pathChoiceRelay)
 		return allocAndDialRelay(ctx, client, created.SessionID, created.RoleToken)
 	}
-	if waitResp != nil && waitResp.PeerBrowser {
-		if f != nil && f.mode == modeDirect {
-			pc, werr := session.WebRTCAnswer(ctx, client, created.RelayAddr, created.SessionID, created.RoleToken)
-			if werr != nil {
-				return nil, connpath.Info{}, fmt.Errorf("%w: WebRTC failed under --mode=direct: %v", fserrors.ErrConnectFailed, werr)
-			}
-			return pc, connpath.Info{Kind: connpath.KindDirectNAT}, nil
-		}
-		pc, path, _, werr := session.WebRTCOrRelay(ctx, client, created.SessionID, created.RoleToken, created.RelayAddr, session.DirectOptions{
-			ForwardingDisabled: created.RelayForwardingDisabled,
-			Relay:              relayOptions(),
-			OnWebRTCError: func(err error) {
-				if f != nil && f.debug && !f.quiet {
-					uxlog.Debug(fmt.Sprintf("WebRTC failed: %v", err))
-				}
-			},
-		})
-		if werr != nil {
-			return nil, connpath.Info{}, werr
-		}
-		return pc, path, nil
-	}
 	// The STUN address rides on the create response.
 	stunAddr := stunAddrForICE(ctx, client, created.RelayAddr, created.SessionID, created.RoleToken)
 	var prep *relayPrep

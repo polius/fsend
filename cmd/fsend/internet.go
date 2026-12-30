@@ -2,15 +2,11 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"net/url"
 	"os"
-	"sort"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/polius/fsend/internal/config"
@@ -29,37 +25,17 @@ import (
 	"github.com/polius/fsend/internal/version"
 )
 
-// iceBudget caps the total time we'll spend trying to establish a direct
-// path before falling back to the relay. With srflx candidates (STUN via
-// the relay socket), a viable direct path completes within ~2s worldwide:
-// gather, one signaling poll (200 ms), and connectivity checks are all
-// RTT-scale. This bounds the *unviable* cases (symmetric NAT, filtered
-// UDP) — paths that need the relay regardless — so generosity here only
-// delays the inevitable fallback.
-const iceBudget = 5 * time.Second
-
-// noSrflxCutoff ends ICE early on the controlling side when, by then,
-// neither side has gathered a server-reflexive candidate: without one a
-// direct path exists only between hosts on one network, and those connect
-// well inside this time. A network that blocks UDP, or a server without
-// STUN, then reaches the relay in 1.5 s instead of the whole iceBudget.
-// Var so tests can shrink it.
-var noSrflxCutoff = 1500 * time.Millisecond
-
-// pathDecisionWait is how long past iceBudget the receiver waits for the
-// sender's path decision before trusting its own ICE outcome.
-const pathDecisionWait = 5 * time.Second
-
-// The sender (ICE controlling side) publishes which path it chose as a
-// pseudo-candidate on the signaling channel, so both sides agree even when
-// ICE completes right at the budget edge on one clock and not the other.
-// The constants live in signaling because browser clients speak the same
-// protocol.
+// ICE timing knobs remain package variables so existing tests can shrink
+// them; the handshake itself is shared in internal/session.
 const (
-	pathChoicePrefix = signaling.PathChoicePrefix
-	pathChoiceICE    = signaling.PathChoiceICE
-	pathChoiceRelay  = signaling.PathChoiceRelay
+	iceBudget        = session.ICEBudget
+	pathDecisionWait = session.PathDecisionWait
+	pathChoicePrefix = session.PathChoicePrefix
+	pathChoiceICE    = session.PathChoiceICE
+	pathChoiceRelay  = session.PathChoiceRelay
 )
+
+var noSrflxCutoff = session.DefaultNoSrflxCutoff
 
 // signalingClient builds a client pointed at the configured server.
 //
@@ -111,12 +87,25 @@ func serverHostname(addr string) string {
 }
 
 // serverBaseURL maps a configured server address to an http(s) base URL.
+// serverBaseURL maps a configured server address to an http(s) base URL:
+// HTTPS for non-local addresses, HTTP for localhost so dev loops work
+// without a cert. A user-supplied URL is preserved as-is.
 func serverBaseURL(addr string) string {
-	return signaling.BaseURL(addr)
+	if !strings.HasPrefix(addr, "http://") && !strings.HasPrefix(addr, "https://") {
+		if isLocalAddr(addr) {
+			return "http://" + addr
+		}
+		return "https://" + addr
+	}
+	return addr
 }
 
 func isLocalAddr(addr string) bool {
-	return signaling.IsLocalAddr(addr)
+	h, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		h = addr
+	}
+	return h == "" || h == "localhost" || h == "127.0.0.1" || h == "::1"
 }
 
 // joinRetryBudget caps how long the receiver waits for the sender to
@@ -219,281 +208,26 @@ func joinRace(ctx context.Context, client *signaling.Client, rendezvous string, 
 }
 
 // publishPathChoice tells the receiver which path the sender committed to.
-// Best effort: without it the receiver falls back to its own ICE outcome.
 func publishPathChoice(ctx context.Context, sig *signaling.Client, sessionID, roleToken, choice string) {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	_ = sig.PushCandidates(ctx, sessionID, roleToken, []string{choice})
+	session.PublishPathChoice(ctx, sig, sessionID, roleToken, choice)
 }
 
-// iceEstablish runs the full ICE handshake: starts an agent, pumps local
-// candidates out via signaling, pulls remote candidates in via signaling,
-// and drives Dial/Accept under a single iceBudget timeout.
-//
-// Returns a net.PacketConn ready for quic.Transport, plus a classified
-// connpath.Info derived from the selected candidate pair, on success. On
-// failure, the agent is closed and the caller falls back to relay.
-//
-// controlling=true → sender role: calls Dial, then publishes its path
-// choice. controlling=false → receiver role: calls Accept, and follows the
-// sender's published choice, so the two never split between ICE and the
-// relay when ICE completes right at the budget edge.
-//
-// debug enables candidate-level stderr logging — the data needed to
-// diagnose "why did this pair of networks relay?" reports.
+// iceEstablish runs the shared ICE handshake with CLI debug logging.
 func iceEstablish(parent context.Context, sig *signaling.Client, sessionID, roleToken string, opts iceconn.Options, controlling bool, debug bool) (net.PacketConn, connpath.Info, error) {
-	debugf := func(format string, args ...any) {
-		if debug {
+	var debugf func(string, ...any)
+	if debug {
+		debugf = func(format string, args ...any) {
 			uxlog.Debug(fmt.Sprintf(format, args...))
 		}
 	}
-	budget := iceBudget
-	if !controlling {
-		budget += pathDecisionWait
-	}
-	ctx, cancel := context.WithTimeout(parent, budget)
-	defer cancel()
-
-	agent, err := iceconn.New(opts)
-	if err != nil {
-		if controlling {
-			publishPathChoice(parent, sig, sessionID, roleToken, pathChoiceRelay)
-		}
-		return nil, connpath.Info{}, fmt.Errorf("agent: %w", err)
-	}
-
-	// Pump local candidates out and remote candidates in. The signaling
-	// server's push/pull endpoints route candidates between peers; see
-	// internal/server.{pushCandidates,pullCandidates}.
-	pumpCtx, pumpCancel := context.WithCancel(ctx)
-	defer pumpCancel()
-	var wg sync.WaitGroup
-	decision := make(chan string, 1)
-	// srflx is set once either side has a server-reflexive candidate.
-	var srflx atomic.Bool
-	isSrflx := func(c string) bool { return strings.Contains(c, " typ srflx") }
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		// The select on pumpCtx is load-bearing: if ICE times out before
-		// pion finishes gathering, agent.LocalCandidates never closes — a
-		// bare `for range` would block here, wg.Wait() would hang waiting
-		// for it, and the deferred agent.Close() (which closes the channel)
-		// would never run.
-		for {
-			var batch []string
-			select {
-			case <-pumpCtx.Done():
-				return
-			case cstr, ok := <-agent.LocalCandidates():
-				if !ok {
-					return
-				}
-				batch = append(batch, cstr)
-			}
-			// Batch whatever else is already gathered into one request, so
-			// a host with many interfaces doesn't queue its srflx candidate
-			// behind a POST per host candidate.
-		drain:
-			for {
-				select {
-				case cstr, ok := <-agent.LocalCandidates():
-					if !ok {
-						break drain
-					}
-					batch = append(batch, cstr)
-				default:
-					break drain
-				}
-			}
-			sort.SliceStable(batch, func(i, j int) bool {
-				return isSrflx(batch[i]) && !isSrflx(batch[j])
-			})
-			for _, c := range batch {
-				debugf("ICE local candidate: %s", c)
-				if isSrflx(c) {
-					srflx.Store(true)
-				}
-			}
-			if err := sig.PushCandidates(pumpCtx, sessionID, roleToken, batch); err != nil {
-				// Best-effort: pion's ICE will keep going with whatever
-				// candidates have already crossed.
-				debugf("ICE push candidates failed: %v", err)
-			}
-		}
-	}()
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		since := 0
-		// Poll every 200ms; the server's GET is 204 when there's nothing
-		// new, so this is cheap.
-		t := time.NewTicker(200 * time.Millisecond)
-		defer t.Stop()
-		for {
-			select {
-			case <-pumpCtx.Done():
-				return
-			case <-t.C:
-			}
-			resp, err := sig.PullCandidates(pumpCtx, sessionID, roleToken, since)
-			if err != nil || resp == nil {
-				continue
-			}
-			for _, cstr := range resp.Candidates {
-				if strings.HasPrefix(cstr, pathChoicePrefix) {
-					select {
-					case decision <- cstr:
-					default:
-					}
-					continue
-				}
-				debugf("ICE remote candidate: %s", cstr)
-				if isSrflx(cstr) {
-					srflx.Store(true)
-				}
-				if err := agent.AddRemoteCandidate(cstr); err != nil {
-					debugf("ICE remote candidate rejected: %v", err)
-				}
-			}
-			since = resp.NextSince
-		}
-	}()
-
-	var (
-		conn    net.PacketConn
-		dialErr error
-	)
-	if controlling {
-		dctx, dcancel := context.WithTimeout(ctx, iceBudget)
-		// A peer that cannot do ICE (a browser, or a relay-only client)
-		// publishes the relay choice up front; stop waiting for a direct
-		// path as soon as it arrives.
-		stopDecisionWatch := make(chan struct{})
-		go func() {
-			select {
-			case c := <-decision:
-				if c == pathChoiceRelay {
-					debugf("ICE: remote peer requested relay; skipping direct wait")
-					dcancel()
-				}
-			case <-stopDecisionWatch:
-			}
-		}()
-		cutoff := time.AfterFunc(noSrflxCutoff, func() {
-			if !srflx.Load() {
-				debugf("ICE: no server-reflexive candidate on either side after %s; using the relay", uxlog.HumanDuration(noSrflxCutoff))
-				dcancel()
-			}
-		})
-		conn, dialErr = agent.Dial(dctx)
-		close(stopDecisionWatch)
-		cutoff.Stop()
-		dcancel()
-		if dialErr == nil {
-			if _, _, ok := agent.SelectedPair(); !ok {
-				dialErr = errors.New("ice: no selected candidate pair")
-			}
-		}
-		choice := pathChoiceICE
-		if dialErr != nil {
-			choice = pathChoiceRelay
-		}
-		publishPathChoice(parent, sig, sessionID, roleToken, choice)
-	} else {
-		conn, dialErr = acceptFollowingSender(ctx, agent, decision)
-	}
-
-	pumpCancel()
-	wg.Wait()
-
-	if dialErr != nil {
-		_ = agent.Close()
-		return nil, connpath.Info{}, dialErr
-	}
-	// Classify the path from the selected candidate pair. If pion didn't
-	// surface a pair (shouldn't happen post Dial/Accept, but guard anyway),
-	// treat ICE as failed and let the caller fall through to relay — we
-	// won't fabricate a "direct" badge we can't verify.
-	localCT, remoteCT, ok := agent.SelectedPair()
-	if !ok {
-		_ = agent.Close()
-		return nil, connpath.Info{}, fmt.Errorf("ice: no selected candidate pair")
-	}
-	return &iceOwningConn{PacketConn: conn, agent: agent}, connpath.FromICE(localCT, remoteCT), nil
-}
-
-// errSenderChoseRelay is the receiver dropping ICE on the sender's word.
-var errSenderChoseRelay = errors.New("ice: sender chose the relay")
-
-// acceptFollowingSender runs the controlled side's Accept and reconciles
-// it with the sender's published choice. ctx bounds the whole wait
-// (iceBudget + pathDecisionWait). No choice by then: trust our own result.
-func acceptFollowingSender(ctx context.Context, agent *iceconn.Agent, decision <-chan string) (net.PacketConn, error) {
-	type result struct {
-		conn net.PacketConn
-		err  error
-	}
-	acceptCtx, cancelAccept := context.WithCancel(ctx)
-	defer cancelAccept()
-	accepted := make(chan result, 1)
-	go func() {
-		c, err := agent.Accept(acceptCtx)
-		accepted <- result{c, err}
-	}()
-
-	var got *result
-	choice := ""
-	for {
-		select {
-		case r := <-accepted:
-			got = &r
-			accepted = nil
-		case choice = <-decision:
-			decision = nil
-		case <-ctx.Done():
-			if got == nil {
-				cancelAccept()
-				r := <-accepted
-				got = &r
-			}
-			return got.conn, got.err
-		}
-		switch {
-		case choice == pathChoiceRelay:
-			if got == nil {
-				cancelAccept()
-				r := <-accepted
-				got = &r
-			}
-			// The sender went with the relay: don't leak an ICE conn that
-			// completed in the meantime.
-			if got.conn != nil {
-				_ = got.conn.Close()
-			}
-			return nil, errSenderChoseRelay
-		case got != nil && (choice == pathChoiceICE || got.err != nil):
-			return got.conn, got.err
-		}
-	}
-}
-
-// iceOwningConn keeps the ICE Agent alive for the lifetime of the
-// net.PacketConn (so the agent's gather sockets aren't reaped while QUIC
-// is still using them) and closes the agent when the conn is closed.
-type iceOwningConn struct {
-	net.PacketConn
-	agent *iceconn.Agent
-}
-
-func (c *iceOwningConn) Close() error {
-	err := c.PacketConn.Close()
-	if aerr := c.agent.Close(); err == nil {
-		err = aerr
-	}
-	return err
+	return session.ICE(parent, sig, sessionID, roleToken, session.ICEOptions{
+		Connection:       opts,
+		Controlling:      controlling,
+		Debugf:           debugf,
+		Budget:           iceBudget,
+		NoSrflxCutoff:    noSrflxCutoff,
+		PathDecisionWait: pathDecisionWait,
+	})
 }
 
 // relay timing knobs remain package variables so existing tests can shrink
@@ -524,37 +258,6 @@ func validateRelayAddr(relayAddr, serverHost string) error {
 // failure. The relay is prepared while ICE runs (see prepareRelay). The
 // link dials QUIC over the established PacketConn.
 func linkViaInternet(ctx context.Context, f *flags, client *signaling.Client, joined *server.JoinSessionResponse) (*recvLink, error) {
-	if joined.PeerBrowser {
-		pc, path, _, werr := session.WebRTCOrRelay(ctx, client, joined.SessionID, joined.RoleToken, joined.RelayAddr, session.DirectOptions{
-			Offer:              true,
-			ForwardingDisabled: joined.RelayForwardingDisabled,
-			Relay:              relayOptions(),
-			OnWebRTCError: func(err error) {
-				if f.debug && !f.quiet {
-					uxlog.Debug(fmt.Sprintf("WebRTC failed: %v", err))
-				}
-			},
-		})
-		if werr != nil {
-			return nil, werr
-		}
-		tr := quicconn.NewTransport(pc)
-		var probe *relayProbe
-		if path.Kind == connpath.KindRelay {
-			probe = &relayProbe{client: client, sessionID: joined.SessionID, roleToken: joined.RoleToken}
-		}
-		return &recvLink{
-			path:  path,
-			relay: probe,
-			dial: func(ctx context.Context, secret string) (*quicconn.AcceptResult, error) {
-				return session.DialQUICReceiver(ctx, tr, secret)
-			},
-			close: func() {
-				_ = tr.Close()
-				_ = pc.Close()
-			},
-		}, nil
-	}
 	// STUN address rides on the join response.
 	stunAddr := stunAddrForICE(ctx, client, joined.RelayAddr, joined.SessionID, joined.RoleToken)
 	var prep *relayPrep
