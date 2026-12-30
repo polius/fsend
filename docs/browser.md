@@ -10,11 +10,11 @@ destination storage.
 ```
 Browser page (main thread)
   └─ web/fsend.js                 public API, WebRTC PeerConnection, delivery
-       ├─ web/fsend-worker.js     dedicated worker hosting the Go/WASM engine
-       │    ├─ Go/WASM fsend core (PAKE, QUIC, transfer, verification, resume)
-       │    ├─ WebSocket relay / signaling
-       │    └─ web/auto-sink.js   resumable OPFS / IndexedDB / memory staging
-       └─ web/delivery.js         File System Access copy or browser download
+       ├─ web/vendor/client-zip.min.js  zip download for multi-file/folder
+       └─ web/fsend-worker.js     dedicated worker hosting the Go/WASM engine
+            ├─ Go/WASM fsend core (PAKE, QUIC, transfer, verification, resume)
+            ├─ WebSocket relay / signaling
+            └─ resumable OPFS / IndexedDB / memory storage
 ```
 
 The WASM engine runs in a Web Worker so crypto, compression, hashing and
@@ -33,9 +33,10 @@ This builds `web/fsend.wasm` and copies the matching `wasm_exec.js`. The
 generated files are git-ignored. Serve these files together from your site or
 CDN:
 
-- `web/fsend.js`, `web/fsend-worker.js`, `web/delivery.js`, `web/auto-sink.js`
-- `web/fsend.wasm`, `web/wasm_exec.js`
+- `web/fsend.js` (only import in the host page)
+- `web/fsend-worker.js`
 - `web/vendor/client-zip.min.js`
+- `web/fsend.wasm`, `web/wasm_exec.js`
 
 The fsend signaling server must be reachable by the page. Its API allows
 cross-origin browser requests (CORS with header auth/tickets; no cookies) and
