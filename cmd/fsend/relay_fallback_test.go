@@ -20,6 +20,7 @@ import (
 	"github.com/polius/fsend/internal/quicconn"
 	"github.com/polius/fsend/internal/relay"
 	"github.com/polius/fsend/internal/server"
+	"github.com/polius/fsend/internal/session"
 	"github.com/polius/fsend/internal/signaling"
 )
 
@@ -105,7 +106,7 @@ func (f *relayFixture) dial(t *testing.T, sessionID, roleToken string, realUDP b
 	if realUDP {
 		alloc.RelayAddr = f.realUDP
 	}
-	return dialRelay(context.Background(), f.client, alloc, sessionID, roleToken)
+	return session.DialRelay(context.Background(), f.client, alloc, sessionID, roleToken, relayOptions())
 }
 
 // TestDialRelay_UDPBlockedFallsBackToTCP: with UDP to the relay blocked,

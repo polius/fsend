@@ -18,7 +18,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/polius/fsend/internal/code"
 	"github.com/polius/fsend/internal/connpath"
 	"github.com/polius/fsend/internal/conv"
 	"github.com/polius/fsend/internal/fserrors"
@@ -44,8 +43,6 @@ type sendPlan struct {
 	// could not be read at the end, and the exit is E050.
 	walkSkips []transfer.WalkSkip
 }
-
-func (p *sendPlan) consumable() bool { return p.mode == wire.ModeStream }
 
 // runSend executes the send-side flow.
 func runSend(f *flags, paths []string) error {
@@ -99,10 +96,6 @@ func runSend(f *flags, paths []string) error {
 		return err
 	}
 
-	c, err := code.Generate()
-	if err != nil {
-		return fmt.Errorf("generating code: %w", err)
-	}
 	cfg := loadConfig(f.quiet)
 
 	if !f.quiet {
@@ -111,10 +104,7 @@ func runSend(f *flags, paths []string) error {
 				sanitizeForDisplay(sk.Path, 160), sanitizeForDisplay(sk.Reason, 160)))
 		}
 	}
-	// A receiver that installs fresh pairs through the default server, so
-	// the install-and-receive hint only holds when this send uses it too.
-	waitSpin := printSendArtifact(f, c, plan, withServerOverride(cfg).IsDefault())
-	return runSendParallel(ctx, f, plan, c, cfg, waitSpin)
+	return runSendEngine(ctx, f, plan, cfg)
 }
 
 // collectPlan resolves CLI args into a sendPlan. Directories are walked

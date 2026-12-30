@@ -19,33 +19,24 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/polius/fsend/internal/client"
 	"github.com/polius/fsend/internal/code"
 	"github.com/polius/fsend/internal/config"
 	"github.com/polius/fsend/internal/connpath"
 	"github.com/polius/fsend/internal/conv"
 	"github.com/polius/fsend/internal/fserrors"
-	"github.com/polius/fsend/internal/iceconn"
 	"github.com/polius/fsend/internal/quicconn"
-	"github.com/polius/fsend/internal/resume"
-	"github.com/polius/fsend/internal/retry"
-	"github.com/polius/fsend/internal/server"
-	"github.com/polius/fsend/internal/session"
 	"github.com/polius/fsend/internal/signaling"
 	"github.com/polius/fsend/internal/transfer"
 	"github.com/polius/fsend/internal/version"
 	"github.com/polius/fsend/internal/wire"
 )
 
-const (
-	joinRetryBudget     = 6 * time.Second
-	resumeJoinBudget    = 90 * time.Second
-	acceptTimeout       = 60 * time.Second
-	sessionTimeout      = 3 * time.Second
-	peerCancelGrace     = 250 * time.Millisecond
-	reconnectWait       = 10 * time.Second
-	defaultPairTTL      = time.Hour
-	maxTransferAttempts = 4
-)
+var disableLAN bool
+
+// peerCancelGrace bounds how long a failed receive attempt waits for the
+// sender's close to say whether it was a deliberate cancel.
+const peerCancelGrace = 250 * time.Millisecond
 
 // Progress is one progress update sent to OnProgress.
 type Progress struct {
@@ -61,30 +52,18 @@ const DefaultServer = config.DefaultServer
 
 // SendOptions configures Send and SendText.
 type SendOptions struct {
-	// Paths names the local files or directories to transfer in file mode.
-	Paths []string
-	// Stream provides raw bytes for stream or text mode when Paths is empty.
-	Stream io.Reader
-	// IsText marks Stream as UTF-8 text rather than an opaque byte stream.
-	IsText bool
-	// DisplayName overrides the peer-visible transfer label.
-	DisplayName string
-	// Password enables secondary Argon2id + PSK passphrase verification.
-	Password string
-	// Server overrides DefaultServer (host, host:port, or http(s):// URL).
-	Server string
-	// ServerPassword authenticates against a password-protected server.
+	Paths          []string
+	Stream         io.Reader
+	IsText         bool
+	DisplayName    string
+	Password       string
+	Server         string
 	ServerPassword string
-	// DeviceName overrides os.Hostname() in the peer greeting.
-	DeviceName string
-	// LocalOnly restricts discovery to same-LAN mDNS without contacting a server.
-	LocalOnly bool
-	// OnCode fires once the share code is ready to display to the user.
-	OnCode func(shareCode string)
-	// OnPeer fires when a receiver pairs and answers the protocol greeting.
-	OnPeer func(peer string, route string, accepted bool)
-	// OnProgress fires as payload bytes are transmitted.
-	OnProgress func(Progress)
+	DeviceName     string
+	LocalOnly      bool
+	OnCode         func(shareCode string)
+	OnPeer         func(peer string, route string, accepted bool)
+	OnProgress     func(Progress)
 }
 
 // SendResult reports the outcome of a completed Send transfer.
@@ -135,32 +114,19 @@ type FileInfo struct {
 
 // ReceiveOptions configures Receive.
 type ReceiveOptions struct {
-	// Code is the sender's share code (for example "abc-defg-jkm").
-	Code string
-	// TargetDir is the directory where received files are written when Sink is nil.
-	TargetDir string
-	// Sink streams received bytes directly (raw bytes for one file/stream, tar for multiple).
-	Sink io.Writer
-	// Password supplies the sender's secondary transfer passphrase, if any.
-	Password string
-	// PromptPassword requests a passphrase when Password is empty or rejected.
+	Code           string
+	TargetDir      string
+	Sink           io.Writer
+	Password       string
 	PromptPassword func(attempt int) (string, error)
-	// Server overrides DefaultServer (host, host:port, or http(s):// URL).
-	Server string
-	// ServerPassword authenticates against a password-protected server.
+	Server         string
 	ServerPassword string
-	// DeviceName overrides os.Hostname() in the peer greeting.
-	DeviceName string
-	// LocalOnly restricts discovery to same-LAN mDNS without contacting a server.
-	LocalOnly bool
-	// Overwrite replaces conflicting files instead of renaming incoming copies.
-	Overwrite bool
-	// Accept inspects the incoming offer and returns true to proceed; nil auto-accepts.
-	Accept func(offer Offer) bool
-	// OnProgress fires as payload bytes are written.
-	OnProgress func(Progress)
-	// OnText receives the decoded text payload for text transfers.
-	OnText func(string)
+	DeviceName     string
+	LocalOnly      bool
+	Overwrite      bool
+	Accept         func(offer Offer) bool
+	OnProgress     func(Progress)
+	OnText         func(string)
 }
 
 // ReceiveResult reports the outcome of a completed Receive transfer.
@@ -204,21 +170,12 @@ func newSignalingClient(serverAddr, serverPassword string) *signaling.Client {
 		WithPassword(strings.TrimRight(serverPassword, "\r\n"))
 }
 
-// wrapTestPacketConn is a test-only fault-injection hook; nil in production.
-var wrapTestPacketConn func(net.PacketConn) net.PacketConn
-
-// disableLAN is a test-only hook to force server-path tests deterministic.
-var disableLAN bool
-
-func wrapPC(pc net.PacketConn) net.PacketConn {
-	if pc != nil && wrapTestPacketConn != nil {
-		return wrapTestPacketConn(pc)
+func newSignalingFactory(serverAddr, serverPassword string) func() (*signaling.Client, error) {
+	return func() (*signaling.Client, error) {
+		return newSignalingClient(serverAddr, serverPassword), nil
 	}
-	return pc
 }
 
-// cleanDisplay strips control characters and caps the length of a
-// peer-provided display string before exposing it to the host app.
 func cleanDisplay(s string, limit int) string {
 	var b strings.Builder
 	n := 0
@@ -246,431 +203,194 @@ func deviceName(name string) string {
 	return "fsend-client"
 }
 
-// sendTransfer owns the progress accounting and transfer.Send call shared by
-// the server and LAN sender paths.
-type sendTransfer struct {
-	opts          SendOptions
-	mode          wire.TransferMode
-	sources       []transfer.Source
-	streamFactory func() io.Reader
-	isText        bool
-	displayName   string
-	totalBytes    uint64
-	pathByIndex   map[uint32]string
-	sizeByIndex   map[uint32]uint64
-
-	mu      sync.Mutex
-	perFile map[uint32]uint64
-	overall uint64
-}
-
-func newSendTransfer(opts SendOptions, mode wire.TransferMode, sources []transfer.Source, streamFactory func() io.Reader, isText bool, displayName string, totalBytes uint64) *sendTransfer {
-	t := &sendTransfer{
-		opts:          opts,
-		mode:          mode,
-		sources:       sources,
-		streamFactory: streamFactory,
-		isText:        isText,
-		displayName:   displayName,
-		totalBytes:    totalBytes,
-		pathByIndex:   make(map[uint32]string, len(sources)),
-		sizeByIndex:   make(map[uint32]uint64, len(sources)),
-		perFile:       make(map[uint32]uint64),
-	}
-	for _, src := range sources {
-		t.pathByIndex[src.Entry.Index] = src.Entry.RelativePath
-		if src.Entry.Type == wire.EntryFile {
-			t.sizeByIndex[src.Entry.Index] = src.Entry.Size
-		}
-	}
-	return t
-}
-
-func (t *sendTransfer) progress(index uint32, n uint64) {
-	if t.opts.OnProgress == nil {
-		return
-	}
-	t.mu.Lock()
-	prev := t.perFile[index]
-	t.perFile[index] = n
-	if n >= prev {
-		t.overall += n - prev
-	} else {
-		t.overall -= prev - n
-	}
-	p := Progress{
-		Path:               t.pathByIndex[index],
-		Transferred:        n,
-		Total:              t.sizeByIndex[index],
-		OverallTransferred: t.overall,
-		OverallTotal:       t.totalBytes,
-	}
-	t.mu.Unlock()
-	t.opts.OnProgress(p)
-}
-
-func (t *sendTransfer) run(ctx context.Context, res *quicconn.AcceptResult, route string, budget *session.Budget) (peer string, verified int, err error) {
-	var stream io.Reader
-	if t.streamFactory != nil {
-		stream = t.streamFactory()
-	}
-	connCtx := ctx
-	if res.Conn != nil {
-		connCtx = res.Conn.Context()
-	}
-	err = transfer.Send(ctx, &res.Streams, transfer.SendOptions{
-		Conn:          connCtx,
-		Hostname:      deviceName(t.opts.DeviceName),
-		OS:            runtime.GOOS,
-		ClientVersion: version.Version,
-		Mode:          t.mode,
-		Sources:       t.sources,
-		Stream:        stream,
-		IsText:        t.isText,
-		DisplayName:   t.displayName,
-		Password:      t.opts.Password,
-		ProgressFn:    t.progress,
-		OnPeer: func(hostname string, accepted bool) {
-			peer = cleanDisplay(hostname, 128)
-			if t.opts.OnPeer != nil {
-				t.opts.OnPeer(peer, route, accepted)
-			}
-		},
-		OnVerified: func(n int) {
-			verified = n
-		},
-		OnPasswordFail: budget.FailPassword,
-	})
-	if err != nil && quicconn.IsCancelClose(err) {
-		return peer, verified, fserrors.ErrPeerCancelled
-	}
-	return peer, verified, err
-}
-
-// Send executes a headless sender session. Provide Paths (files/folders) or a
-// raw Stream. Stream/text transfers are one-shot; Paths transfers retry and
-// resume automatically.
+// Send executes a headless sender session.
 func Send(ctx context.Context, opts SendOptions) (*SendResult, error) {
-	if len(opts.Paths) > 0 {
-		sources, err := transfer.Walk(opts.Paths, nil, transfer.LinkPreserve)
+	var (
+		mode        wire.TransferMode
+		sources     []transfer.Source
+		stream      io.Reader
+		isText      bool
+		displayName = cleanDisplay(opts.DisplayName, 128)
+		totalFiles  int
+		totalBytes  uint64
+	)
+	switch {
+	case len(opts.Paths) > 0:
+		mode = wire.ModeFiles
+		walked, err := transfer.Walk(opts.Paths, nil, transfer.LinkPreserve)
 		if err != nil {
 			return nil, err
 		}
-		var fileCount int
-		var totalBytes uint64
+		sources = walked
 		var single string
 		for _, src := range sources {
 			if src.Entry.Type == wire.EntryFile {
-				fileCount++
+				totalFiles++
 				totalBytes += src.Entry.Size
 				single = src.Entry.RelativePath
 			}
 		}
-		displayName := cleanDisplay(opts.DisplayName, 128)
 		if displayName == "" {
-			if fileCount == 1 {
+			if totalFiles == 1 {
 				displayName = path.Base(single)
 			} else {
-				displayName = fmt.Sprintf("%d files", fileCount)
+				displayName = fmt.Sprintf("%d files", totalFiles)
 			}
 		}
-		return sendEngine(ctx, opts, wire.ModeFiles, sources, nil, false, displayName, totalBytes, fileCount)
-	}
-	if opts.Stream != nil {
-		displayName := cleanDisplay(opts.DisplayName, 128)
+	case opts.Stream != nil:
+		mode = wire.ModeStream
+		stream = opts.Stream
+		isText = opts.IsText
 		if displayName == "" {
-			if opts.IsText {
+			if isText {
 				displayName = "text"
 			} else {
 				displayName = "stream"
 			}
 		}
-		stream := opts.Stream
-		return sendEngine(ctx, opts, wire.ModeStream, nil, func() io.Reader { return stream }, opts.IsText, displayName, 0, 0)
+	default:
+		return nil, fmt.Errorf("%w: provide Paths or Stream", fserrors.ErrUsage)
 	}
-	return nil, fmt.Errorf("%w: provide Paths or Stream", fserrors.ErrUsage)
+
+	var (
+		peerName  string
+		verified  int
+		progMu    sync.Mutex
+		perFile   = make(map[uint32]uint64)
+		overall   uint64
+		pathIndex = make(map[uint32]string, len(sources))
+		sizeIndex = make(map[uint32]uint64, len(sources))
+	)
+	for _, src := range sources {
+		pathIndex[src.Entry.Index] = src.Entry.RelativePath
+		if src.Entry.Type == wire.EntryFile {
+			sizeIndex[src.Entry.Index] = src.Entry.Size
+		}
+	}
+	progress := func(index uint32, n uint64) {
+		if opts.OnProgress == nil {
+			return
+		}
+		progMu.Lock()
+		prev := perFile[index]
+		perFile[index] = n
+		if n >= prev {
+			overall += n - prev
+		} else {
+			overall -= prev - n
+		}
+		p := Progress{
+			Path:               pathIndex[index],
+			Transferred:        n,
+			Total:              sizeIndex[index],
+			OverallTransferred: overall,
+			OverallTotal:       totalBytes,
+		}
+		progMu.Unlock()
+		opts.OnProgress(p)
+	}
+	req := client.SendRequest{
+		Mode:         mode,
+		PathMode:     client.PathAuto,
+		NewSignaling: newSignalingFactory(opts.Server, opts.ServerPassword),
+		DisableLAN:   disableLAN,
+		Hooks: client.SendHooks{
+			OnCode: opts.OnCode,
+			RunTransfer: func(ctx context.Context, res *quicconn.AcceptResult, route connpath.Info, attempt int, charge func() bool) error {
+				_ = attempt
+				connCtx := ctx
+				if res.Conn != nil {
+					connCtx = res.Conn.Context()
+				}
+				return transfer.Send(ctx, &res.Streams, transfer.SendOptions{
+					Conn:          connCtx,
+					Hostname:      deviceName(opts.DeviceName),
+					OS:            runtime.GOOS,
+					ClientVersion: version.Version,
+					Mode:          mode,
+					Sources:       sources,
+					Stream:        stream,
+					IsText:        isText,
+					DisplayName:   displayName,
+					Password:      opts.Password,
+					ProgressFn:    progress,
+					OnPeer: func(hostname string, accepted bool) {
+						peerName = cleanDisplay(hostname, 128)
+						if opts.OnPeer != nil {
+							opts.OnPeer(peerName, route.Tag(), accepted)
+						}
+					},
+					OnVerified:     func(n int) { verified = n },
+					OnPasswordFail: charge,
+				})
+			},
+		},
+	}
+	if opts.LocalOnly {
+		req.PathMode = client.PathLocal
+	}
+	result, err := client.Send(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return &SendResult{
+		Code:          result.Code,
+		Peer:          peerName,
+		Route:         result.Path.Tag(),
+		TotalFiles:    totalFiles,
+		TotalBytes:    totalBytes,
+		VerifiedFiles: verified,
+	}, nil
 }
 
 // SendText sends a literal text payload.
 func SendText(ctx context.Context, text string, opts SendOptions) (*SendResult, error) {
-	return sendEngine(ctx, opts, wire.ModeStream, nil, func() io.Reader { return strings.NewReader(text) }, true, "text", uint64(len(text)), 0)
+	opts.Stream = strings.NewReader(text)
+	opts.IsText = true
+	return Send(ctx, opts)
 }
 
-type serverSenderPair struct {
-	res      *quicconn.AcceptResult
-	route    string
-	sig      *signaling.Client
-	created  *signaling.CreateResult
-	teardown func()
-	finished bool
-}
-
-func (p *serverSenderPair) finish(consumed bool) {
-	if p.finished {
-		return
+// Receive joins a sender and receives files or text.
+func Receive(ctx context.Context, opts ReceiveOptions) (*ReceiveResult, error) {
+	codeStr := strings.ToLower(strings.TrimSpace(opts.Code))
+	if err := code.Validate(codeStr); err != nil {
+		return nil, fserrors.ErrInvalidCodeFormat
 	}
-	p.finished = true
-	if p.res != nil {
-		p.res.Close()
+	hasTarget := strings.TrimSpace(opts.TargetDir) != ""
+	if !hasTarget && opts.Sink == nil {
+		return nil, fmt.Errorf("%w: TargetDir or Sink is required", fserrors.ErrUsage)
 	}
-	if p.teardown != nil {
-		p.teardown()
-	}
-	cleanupCtx, cancel := context.WithTimeout(context.Background(), sessionTimeout)
-	defer cancel()
-	if consumed {
-		_ = p.sig.Consume(cleanupCtx, p.created.SessionID, p.created.RoleToken)
-	} else {
-		_ = p.sig.Delete(cleanupCtx, p.created.SessionID, p.created.RoleToken)
-	}
-}
-
-func deleteServerSession(sig *signaling.Client, created *signaling.CreateResult) {
-	cleanupCtx, cancel := context.WithTimeout(context.Background(), sessionTimeout)
-	defer cancel()
-	_ = sig.Delete(cleanupCtx, created.SessionID, created.RoleToken)
-}
-
-// pairServer creates/waits for the pairing server session, establishes the
-// ICE-or-relay data path and accepts the authenticated QUIC connection.
-func pairServer(ctx, waitCtx context.Context, sig *signaling.Client, currentKey resume.Key, budget *session.Budget, retryConflict, initial bool) (*serverSenderPair, resume.Key, error) {
-	created, err := session.CreateWithRetry(ctx, sig, currentKey.Rendezvous, session.CreateOptions{
-		RetryConflict: retryConflict,
-	})
-	if err != nil {
-		return nil, currentKey, err
-	}
-	waitResp, waitErr := session.WaitForReceiver(waitCtx, sig, created.Code, session.WaitOptions{})
-	if waitErr != nil {
-		deleteServerSession(sig, created)
-		return nil, currentKey, waitErr
-	}
-	pc, pathInfo, err := senderPath(ctx, sig, created, waitResp)
-	if err != nil {
-		deleteServerSession(sig, created)
-		return nil, currentKey, err
-	}
-	acceptCtx, cancelAccept := context.WithTimeout(ctx, acceptTimeout)
-	_, res, teardown, err := session.AcceptSenderQUIC(acceptCtx, pc, currentKey.Secret, budget)
-	cancelAccept()
-	if err != nil {
-		deleteServerSession(sig, created)
-		return nil, currentKey, err
-	}
-	newKey := currentKey
-	if initial {
-		newKey = resume.FromBinding(res.Streams.Binding)
-	}
-	return &serverSenderPair{
-		res:      res,
-		route:    pathInfo.Tag(),
-		sig:      sig,
-		created:  created,
-		teardown: teardown,
-	}, newKey, nil
-}
-
-func finishServerSender(ctx context.Context, sig *signaling.Client, shareCode string, send *sendTransfer, budget *session.Budget, mode wire.TransferMode, first *serverSenderPair, currentKey resume.Key, totalFiles int, totalBytes uint64) (*SendResult, error) {
-	attempts := maxTransferAttempts
-	if mode == wire.ModeStream {
-		attempts = 1
-	}
-	var lastErr error
-	pair := first
-	for attempt := 1; attempt <= attempts; attempt++ {
-		peerName, verified, err := send.run(ctx, pair.res, pair.route, budget)
-		if err == nil {
-			pair.finish(true)
-			return &SendResult{
-				Code:          shareCode,
-				Peer:          peerName,
-				Route:         pair.route,
-				TotalFiles:    totalFiles,
-				TotalBytes:    totalBytes,
-				VerifiedFiles: verified,
-			}, nil
-		}
-		pair.finish(false)
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		lastErr = err
-		if !retry.IsTransient(err) || attempt == attempts {
-			break
-		}
-		if err := sleepRetry(ctx, attempt); err != nil {
+	if hasTarget {
+		if err := os.MkdirAll(opts.TargetDir, 0o755); err != nil {
 			return nil, err
 		}
-		waitCtx, cancelWait := context.WithTimeout(ctx, reconnectWait)
-		next, _, perr := pairServer(ctx, waitCtx, sig, currentKey, budget, true, false)
-		cancelWait()
-		if perr != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			if errors.Is(perr, context.DeadlineExceeded) {
-				return nil, fmt.Errorf("%w: receiver did not reconnect: %v", fserrors.ErrTransientFailure, lastErr)
-			}
-			return nil, perr
-		}
-		pair = next
 	}
-	if retry.IsTransient(lastErr) {
-		return nil, fmt.Errorf("%w: %v", fserrors.ErrTransientFailure, lastErr)
-	}
-	return nil, lastErr
-}
 
-func sendEngine(ctx context.Context, opts SendOptions, mode wire.TransferMode, sources []transfer.Source, streamFactory func() io.Reader, isText bool, displayName string, totalBytes uint64, totalFiles int) (*SendResult, error) {
-	shareCode, err := code.Generate()
-	if err != nil {
-		return nil, fmt.Errorf("generating code: %w", err)
+	st := newReceiveState(opts)
+	req := client.ReceiveRequest{
+		Code:         codeStr,
+		PathMode:     client.PathAuto,
+		Sink:         opts.Sink != nil,
+		NewSignaling: newSignalingFactory(opts.Server, opts.ServerPassword),
+		DisableLAN:   disableLAN,
+		Hooks: client.ReceiveHooks{
+			RunReceive: func(ctx context.Context, res *quicconn.AcceptResult, route connpath.Info, attempt int) error {
+				_ = attempt
+				return st.runAttempt(ctx, res, route.Tag())
+			},
+		},
 	}
-	if opts.OnCode != nil {
-		opts.OnCode(shareCode)
-	}
-	send := newSendTransfer(opts, mode, sources, streamFactory, isText, displayName, totalBytes)
-	budget := session.NewBudget(shareCode)
-	pairCtx, cancelPair := context.WithTimeout(ctx, defaultPairTTL)
-	defer cancelPair()
-
 	if opts.LocalOnly {
-		p, err := pairLAN(pairCtx, shareCode, budget)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			return nil, err
-		}
-		defer p.cleanup()
-		peer, verified, err := send.run(ctx, p.res, p.route, budget)
-		if err != nil {
-			return nil, err
-		}
-		return &SendResult{
-			Code:          shareCode,
-			Peer:          peer,
-			Route:         p.route,
-			TotalFiles:    totalFiles,
-			TotalBytes:    totalBytes,
-			VerifiedFiles: verified,
-		}, nil
+		req.PathMode = client.PathLocal
 	}
-
-	sig := newSignalingClient(opts.Server, opts.ServerPassword)
-	if disableLAN {
-		p, _, err := pairServer(ctx, ctx, sig, resume.CodeKey(shareCode), budget, false, true)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			return nil, err
-		}
-		currentKey := resume.FromBinding(p.res.Streams.Binding)
-		return finishServerSender(ctx, sig, shareCode, send, budget, mode, p, currentKey, totalFiles, totalBytes)
+	if err := client.Receive(ctx, req); err != nil {
+		return nil, err
 	}
-
-	type pairOutcome struct {
-		lan *lanSenderPair
-		srv *serverSenderPair
-		err error
+	text := st.text
+	if text != "" && opts.OnText != nil {
+		opts.OnText(text)
 	}
-	outcomes := make(chan pairOutcome, 2)
-	go func() {
-		p, err := pairLAN(pairCtx, shareCode, budget)
-		outcomes <- pairOutcome{lan: p, err: err}
-	}()
-	go func() {
-		p, _, err := pairServer(pairCtx, pairCtx, sig, resume.CodeKey(shareCode), budget, false, true)
-		outcomes <- pairOutcome{srv: p, err: err}
-	}()
-
-	var (
-		winnerLAN *lanSenderPair
-		winnerSRV *serverSenderPair
-		lastErr   error
-	)
-	for i := 0; i < 2; i++ {
-		out := <-outcomes
-		if out.err == nil {
-			if winnerLAN == nil && winnerSRV == nil {
-				winnerLAN, winnerSRV = out.lan, out.srv
-				cancelPair()
-				continue
-			}
-			if out.lan != nil {
-				out.lan.cleanup()
-			} else if out.srv != nil {
-				out.srv.finish(false)
-			}
-			continue
-		}
-		if !errors.Is(out.err, context.Canceled) {
-			lastErr = out.err
-		}
-	}
-	if winnerLAN == nil && winnerSRV == nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if lastErr != nil {
-			return nil, lastErr
-		}
-		return nil, fserrors.ErrSessionExpired
-	}
-	if winnerLAN != nil {
-		defer winnerLAN.cleanup()
-		peer, verified, err := send.run(ctx, winnerLAN.res, winnerLAN.route, budget)
-		if err != nil {
-			return nil, err
-		}
-		return &SendResult{
-			Code:          shareCode,
-			Peer:          peer,
-			Route:         winnerLAN.route,
-			TotalFiles:    totalFiles,
-			TotalBytes:    totalBytes,
-			VerifiedFiles: verified,
-		}, nil
-	}
-	currentKey := resume.FromBinding(winnerSRV.res.Streams.Binding)
-	return finishServerSender(ctx, sig, shareCode, send, budget, mode, winnerSRV, currentKey, totalFiles, totalBytes)
-}
-
-func sleepRetry(ctx context.Context, attempt int) error {
-	delay := time.Duration(500<<(attempt-1)) * time.Millisecond
-	if delay > 5*time.Second {
-		delay = 5 * time.Second
-	}
-	select {
-	case <-time.After(delay):
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-// iceOrRelay tries the native ICE direct path and falls back to the shared
-// relay transport.
-func iceOrRelay(ctx context.Context, sig *signaling.Client, sessionID, roleToken string, connOpts iceconn.Options, controlling, forwardingDisabled bool) (net.PacketConn, connpath.Info, error) {
-	pc, pathInfo, err := session.ICE(ctx, sig, sessionID, roleToken, session.ICEOptions{
-		Connection:  connOpts,
-		Controlling: controlling,
-	})
-	if err == nil {
-		return wrapPC(pc), pathInfo, nil
-	}
-	if ctx.Err() != nil {
-		return nil, connpath.Info{}, ctx.Err()
-	}
-	if forwardingDisabled {
-		return nil, connpath.Info{}, fmt.Errorf("%w: direct connection failed and this server has relay forwarding disabled", fserrors.ErrConnectFailed)
-	}
-	rc, relayPath, rerr := session.AllocateAndDialRelay(ctx, sig, sessionID, roleToken, session.DefaultRelayOptions())
-	if rerr == nil {
-		rc = wrapPC(rc)
-	}
-	return rc, relayPath, rerr
+	return st.result(), nil
 }
 
 func offerSize(offer Offer, path string) uint64 {
@@ -697,6 +417,7 @@ type receiveState struct {
 	peerName     string
 	routeName    string
 	verified     int
+	text         string
 }
 
 func newReceiveState(opts ReceiveOptions) *receiveState {
@@ -754,29 +475,23 @@ func (st *receiveState) snapshotFiles() []FileInfo {
 	return out
 }
 
-func (st *receiveState) result(files []FileInfo, text string) *ReceiveResult {
+func (st *receiveState) result() *ReceiveResult {
 	st.progMu.Lock()
-	overall := st.overall
-	offered := st.overallTotal
-	verified := st.verified
-	peer := st.peerName
-	route := st.routeName
-	st.progMu.Unlock()
-	total := overall
+	defer st.progMu.Unlock()
+	total := st.overall
 	if total == 0 {
-		total = offered
+		total = st.overallTotal
 	}
 	return &ReceiveResult{
-		Files:         files,
-		Text:          text,
-		Peer:          peer,
-		Route:         route,
+		Files:         st.snapshotFiles(),
+		Text:          st.text,
+		Peer:          st.peerName,
+		Route:         st.routeName,
 		TotalBytes:    total,
-		VerifiedFiles: verified,
+		VerifiedFiles: st.verified,
 	}
 }
 
-// textCapture forwards writes to the real sink and optionally records text.
 type textCapture struct {
 	w       io.Writer
 	capture bool
@@ -790,7 +505,7 @@ func (c *textCapture) Write(p []byte) (int, error) {
 	return c.w.Write(p)
 }
 
-func (st *receiveState) runAttempt(ctx context.Context, res *quicconn.AcceptResult, route string) ([]FileInfo, string, error) {
+func (st *receiveState) runAttempt(ctx context.Context, res *quicconn.AcceptResult, route string) error {
 	opts := st.opts
 	st.progMu.Lock()
 	st.routeName = route
@@ -803,7 +518,6 @@ func (st *receiveState) runAttempt(ctx context.Context, res *quicconn.AcceptResu
 		capture = &textCapture{w: sink}
 		sink = capture
 	}
-
 	accept := func(hello wire.SenderHello, summary transfer.ClassifySummary) bool {
 		offer := decorateOffer(offerFrom(hello, summary), hello, summary, route)
 		st.progMu.Lock()
@@ -830,7 +544,6 @@ func (st *receiveState) runAttempt(ctx context.Context, res *quicconn.AcceptResu
 		st.acceptedOnce = true
 		return true
 	}
-
 	conflict := transfer.ConflictRename
 	if opts.Overwrite {
 		conflict = transfer.ConflictReplace
@@ -855,7 +568,6 @@ func (st *receiveState) runAttempt(ctx context.Context, res *quicconn.AcceptResu
 			st.progMu.Unlock()
 		},
 	}
-
 	connCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	if res.Conn != nil {
@@ -864,32 +576,26 @@ func (st *receiveState) runAttempt(ctx context.Context, res *quicconn.AcceptResu
 	err := transfer.Recv(connCtx, &res.Streams, recvOpts)
 	if err != nil {
 		if quicconn.IsCancelClose(err) {
-			return nil, "", fserrors.ErrPeerCancelled
+			return fserrors.ErrPeerCancelled
 		}
 		if ctx.Err() == nil && connCtx.Err() != nil && !terminalRecvError(err) {
 			if res.PeerCancelled(peerCancelGrace) {
-				return nil, "", fserrors.ErrPeerCancelled
+				return fserrors.ErrPeerCancelled
 			}
 			cause := context.Cause(connCtx)
 			if cause == nil {
 				cause = err
 			}
-			err = fmt.Errorf("%w: connection lost: %v", fserrors.ErrConnectFailed, cause)
+			return fmt.Errorf("%w: connection lost: %v", fserrors.ErrConnectFailed, cause)
 		}
-		return nil, "", err
+		return err
 	}
-	text := ""
 	if st.offer.Text && capture != nil {
-		text = capture.buf.String()
+		st.text = capture.buf.String()
 	}
-	if st.offer.Text && st.opts.OnText != nil && text != "" {
-		st.opts.OnText(text)
-	}
-	return st.snapshotFiles(), text, nil
+	return nil
 }
 
-// terminalRecvError reports protocol/user failures that must not be
-// reclassified as connection loss just because the peer closed right after.
 func terminalRecvError(err error) bool {
 	for _, terminal := range []error{
 		fserrors.ErrReceiverDeclined,
@@ -913,164 +619,19 @@ func terminalRecvError(err error) bool {
 	return false
 }
 
-// Receive joins a sender and receives files or text. Calls with TargetDir
-// write files to disk; Sink streams raw bytes or a tar archive instead.
-// File transfers retry and resume automatically.
-func Receive(ctx context.Context, opts ReceiveOptions) (*ReceiveResult, error) {
-	codeStr := strings.ToLower(strings.TrimSpace(opts.Code))
-	if err := code.Validate(codeStr); err != nil {
-		return nil, fserrors.ErrInvalidCodeFormat
-	}
-	hasTarget := strings.TrimSpace(opts.TargetDir) != ""
-	if !hasTarget && opts.Sink == nil {
-		return nil, fmt.Errorf("%w: TargetDir or Sink is required", fserrors.ErrUsage)
-	}
-	if hasTarget {
-		if err := os.MkdirAll(opts.TargetDir, 0o755); err != nil {
-			return nil, err
-		}
-	}
-	st := newReceiveState(opts)
-
-	if opts.LocalOnly || !disableLAN {
-		if res, route, cleanup, ok := tryLANReceiver(ctx, codeStr); ok {
-			defer cleanup()
-			defer res.Close()
-			files, text, err := st.runAttempt(ctx, res, route)
-			if err != nil {
-				return nil, err
-			}
-			return st.result(files, text), nil
-		}
-		if opts.LocalOnly {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			return nil, fmt.Errorf("%w: sender not found on local network", fserrors.ErrCodeNotFound)
-		}
-	}
-
-	sig := newSignalingClient(opts.Server, opts.ServerPassword)
-	currentKey := resume.CodeKey(codeStr)
-	resumed := false
-	firstPaired := false
-	for attempt := 1; attempt <= maxTransferAttempts; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		joinOpts := session.JoinOptions{Budget: joinRetryBudget}
-		if resumed {
-			joinOpts.Budget, joinOpts.RetryClaimed = resumeJoinBudget, true
-		}
-		joined, err := session.JoinWithRetry(ctx, sig, currentKey.Rendezvous, joinOpts)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			return nil, err
-		}
-		var attemptFiles []FileInfo
-		var attemptText string
-		attemptErr := func() error {
-			pc, pathInfo, err := receiverPath(ctx, sig, joined)
-			if err != nil {
-				return err
-			}
-			tr := quicconn.NewTransport(pc)
-			defer func() {
-				_ = pc.Close()
-				_ = tr.Close()
-			}()
-			res, err := session.DialQUICReceiver(ctx, tr, currentKey.Secret)
-			if err != nil {
-				return err
-			}
-			defer res.Close()
-			if !resumed {
-				currentKey = resume.FromBinding(res.Streams.Binding)
-				resumed = true
-				firstPaired = true
-			}
-			files, text, err := st.runAttempt(ctx, res, pathInfo.Tag())
-			if err != nil {
-				return err
-			}
-			attemptFiles, attemptText = files, text
-			return nil
-		}()
-
-		if attemptErr == nil {
-			return st.result(attemptFiles, attemptText), nil
-		}
-
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), sessionTimeout)
-		_ = sig.Delete(cleanupCtx, joined.SessionID, joined.RoleToken)
-		cancel()
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if !firstPaired && !resumed {
-			return nil, attemptErr
-		}
-		if retry.IsTransient(attemptErr) && attempt < maxTransferAttempts {
-			if err := sleepRetry(ctx, attempt); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		if retry.IsTransient(attemptErr) {
-			return nil, fmt.Errorf("%w: %v", fserrors.ErrTransientFailure, attemptErr)
-		}
-		return nil, attemptErr
-	}
-	return nil, fserrors.ErrTransientFailure
-}
-
-func senderPath(ctx context.Context, sig *signaling.Client, created *signaling.CreateResult, waitResp *server.WaitResponse) (net.PacketConn, connpath.Info, error) {
-	stun := session.ValidatedSTUNAddr(created.RelayAddr, sig.ServerHost())
-	return iceOrRelay(ctx, sig, created.SessionID, created.RoleToken, iceconn.Options{
-		LocalUfrag:  created.IceCredentials.Ufrag,
-		LocalPwd:    created.IceCredentials.Pwd,
-		RemoteUfrag: waitResp.PeerIceCredentials.Ufrag,
-		RemotePwd:   waitResp.PeerIceCredentials.Pwd,
-		STUNAddr:    stun,
-	}, true, created.RelayForwardingDisabled)
-}
-
-func receiverPath(ctx context.Context, sig *signaling.Client, joined *server.JoinSessionResponse) (net.PacketConn, connpath.Info, error) {
-	stun := session.ValidatedSTUNAddr(joined.RelayAddr, sig.ServerHost())
-	return iceOrRelay(ctx, sig, joined.SessionID, joined.RoleToken, iceconn.Options{
-		LocalUfrag:  joined.YourIceCredentials.Ufrag,
-		LocalPwd:    joined.YourIceCredentials.Pwd,
-		RemoteUfrag: joined.PeerIceCredentials.Ufrag,
-		RemotePwd:   joined.PeerIceCredentials.Pwd,
-		STUNAddr:    stun,
-	}, false, joined.RelayForwardingDisabled)
-}
-
 func offerFrom(hello wire.SenderHello, summary transfer.ClassifySummary) Offer {
 	if hello.Mode == wire.ModeStream {
 		if hello.IsText {
 			return Offer{Text: true}
 		}
-		return Offer{
-			Entries: []OfferEntry{{
-				Path: cleanDisplay(transfer.StreamFileName(hello.DisplayName), 180),
-				Kind: "file",
-			}},
-		}
+		return Offer{Entries: []OfferEntry{{Path: cleanDisplay(transfer.StreamFileName(hello.DisplayName), 180), Kind: "file"}}}
 	}
 	offer := Offer{TotalBytes: summary.OfferedBytes}
 	for _, f := range summary.Files {
 		if f.Type == wire.EntryDir {
 			continue
 		}
-		offer.Entries = append(offer.Entries, OfferEntry{
-			Index: f.Index,
-			Path:  cleanDisplay(f.RelativePath, 180),
-			Kind:  "file",
-			Size:  f.Size,
-		})
+		offer.Entries = append(offer.Entries, OfferEntry{Index: f.Index, Path: cleanDisplay(f.RelativePath, 180), Kind: "file", Size: f.Size})
 	}
 	return offer
 }
@@ -1083,11 +644,7 @@ func decorateOffer(offer Offer, hello wire.SenderHello, summary transfer.Classif
 	offer.FileCount = len(summary.Files)
 	offer.Files = make([]OfferFile, 0, len(summary.Files))
 	for _, f := range summary.Files {
-		offer.Files = append(offer.Files, OfferFile{
-			Path:   cleanDisplay(f.RelativePath, 180),
-			Size:   f.Size,
-			Status: f.Status,
-		})
+		offer.Files = append(offer.Files, OfferFile{Path: cleanDisplay(f.RelativePath, 180), Size: f.Size, Status: f.Status})
 	}
 	return offer
 }

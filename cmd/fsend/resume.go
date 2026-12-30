@@ -10,7 +10,6 @@ import (
 
 	"github.com/polius/fsend/internal/atomicfile"
 	"github.com/polius/fsend/internal/config"
-	"github.com/polius/fsend/internal/resume"
 )
 
 // pairKey names one pairing. rendezvous drives discovery (mDNS name, LAN
@@ -22,19 +21,6 @@ import (
 type pairKey struct {
 	rendezvous string
 	secret     string
-}
-
-func codeKey(c string) pairKey {
-	k := resume.CodeKey(c)
-	return pairKey{rendezvous: k.Rendezvous, secret: k.Secret}
-}
-
-// resumeKey derives the post-PAKE key from a session binding. The
-// rendezvous is code-shaped, so discovery treats it like any code; the
-// secret carries the binding's full 256 bits.
-func resumeKey(binding []byte) pairKey {
-	k := resume.FromBinding(binding)
-	return pairKey{rendezvous: k.Rendezvous, secret: k.Secret}
 }
 
 // resumeTTL bounds how long a receiver keeps a resume key on disk. A
