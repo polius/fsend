@@ -44,7 +44,7 @@ be hosted on any origin.
 
 ### Serving and caching
 
-`createFSend()` does not load the engine until the first `send()` or
+`new FSend()` does not load the engine until the first `send()` or
 `receive()`. Serve `fsend.wasm` with Brotli or gzip (`Content-Encoding`) and a
 long-lived immutable/versioned cache URL; the raw module is ~20 MB (~3.5 MB
 Brotli, ~5 MB gzip). Compression and caching are part of the deployment
@@ -53,9 +53,9 @@ contract. The library respects normal HTTP caching.
 ## Usage
 
 ```js
-import { createFSend } from "./web/fsend.js";
+import { FSend } from "./web/fsend.js";
 
-const fsend = await createFSend({
+const fsend = new FSend({
   server: "https://fsend.example", // omit for the default server
   serverPassword: "optional",
 });

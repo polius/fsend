@@ -2,8 +2,8 @@
 // the main thread keeps the page responsive and owns WebRTC, downloads and
 // File System Access delivery.
 //
-//   import { createFSend } from "./fsend.js";
-//   const fsend = await createFSend();
+//   import { FSend } from "./fsend.js";
+//   const fsend = new FSend();
 //   const { code } = await fsend.send(file, { onCode });
 //   const result = await fsend.receive(code);
 
@@ -232,7 +232,7 @@ function createRTCBridge(worker) {
   return { handle, close };
 }
 
-export async function createFSend(options = {}) {
+function createImpl(options = {}) {
   const base = options.baseURL ? new URL(options.baseURL, globalThis.location?.href) : new URL(".", import.meta.url);
   const workerURL = options.workerURL ?? new URL("fsend-worker.js", base);
   const wasmExecURL = options.wasmExecURL ?? new URL("wasm_exec.js", base);
@@ -510,11 +510,9 @@ export async function createFSend(options = {}) {
   };
 
   return {
-    send(input, opts = {}) {
-      return runSend(input, opts);
-    },
+    send: (input, opts = {}) => runSend(input, opts),
 
-    async receive(code, opts = {}) {
+    receive: async (code, opts = {}) => {
       if (typeof code !== "string" || !code.trim()) throw new Error("fsend.receive: code is required");
       if (opts.signal?.aborted) throw abortError();
       const codeStr = code.trim().toLowerCase();
@@ -558,4 +556,12 @@ export async function createFSend(options = {}) {
       return result;
     },
   };
+}
+
+export class FSend {
+  constructor(options = {}) {
+    const impl = createImpl(options);
+    this.send = impl.send;
+    this.receive = impl.receive;
+  }
 }

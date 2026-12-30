@@ -7,13 +7,11 @@
 <input id="code" type="text">
 <pre id="out"></pre>
 <script type="module">
-import { createFSend } from "/web/fsend.js";
+import { FSend } from "/web/fsend.js";
 const params = new URLSearchParams(location.search);
 const options = params.get("worker") ? { workerURL: params.get("worker") } : {};
-window.__ready = createFSend(options).then((fsend) => {
-  window.fsend = fsend;
-  return true;
-});
+window.fsend = new FSend(options);
+window.__ready = Promise.resolve(true);
 </script>
 </body>
 </html>
