@@ -335,6 +335,24 @@ jobs:
       - run: sudo ip link set lo multicast on
       - run: python3 scripts/validate-ux.py
 
+  # The Go headless API (pkg/fsend): in-process API tests plus real
+  # headless<->CLI interoperability over the built binary, pairing server
+  # and WebRTC path. The same tests also run in the cross-platform test
+  # jobs; this job makes the Go compatibility surface an explicit gate.
+  headless:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go test -count=1 -timeout 300s ./pkg/fsend
+      - run: go test -count=1 -timeout 300s ./test/e2e -run '^Test(HeadlessSenderCLIReceiver|CLISenderHeadlessReceiver)$'
+
   # Builds the WebAssembly browser library and drives it in real Chromium,
   # Firefox and WebKit against a password-protected local server and the
   # CLI: WebRTC direct transfers, relay fallback, text/files/folders,
@@ -430,7 +448,7 @@ jobs:
   # job above passed, so new jobs are gated without touching repo settings.
   ci-ok:
     if: always()
-    needs: [test, test-386, cross-build, test-freebsd, race, lint, govulncheck, fuzz, deadcode, snapshot, install-sh, install-ps1, ux, browser, workflows, coverage, docker]
+    needs: [test, test-386, cross-build, test-freebsd, race, lint, govulncheck, fuzz, deadcode, snapshot, install-sh, install-ps1, ux, headless, browser, workflows, coverage, docker]
     runs-on: ubuntu-latest
     steps:
       - env:
