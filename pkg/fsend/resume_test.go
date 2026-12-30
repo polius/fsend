@@ -46,11 +46,22 @@ func (cc *countingConn) add(n int) {
 		cc.c.mu.Unlock()
 		return
 	}
-	cc.c.fired = true
-	conns := append([]*countingConn(nil), cc.c.conns...)
 	cc.c.mu.Unlock()
-	for _, c := range conns {
-		_ = c.Close()
+	cc.c.fire()
+}
+
+// fire closes every wrapped connection once, simulating a transport drop.
+func (c *dropController) fire() {
+	c.mu.Lock()
+	if c.fired {
+		c.mu.Unlock()
+		return
+	}
+	c.fired = true
+	conns := append([]*countingConn(nil), c.conns...)
+	c.mu.Unlock()
+	for _, cc := range conns {
+		_ = cc.Close()
 	}
 }
 
@@ -79,6 +90,7 @@ type memResumableSink struct {
 	wrote     int
 	resumedAt uint64
 	finished  bool
+	onWrote   func(int)
 }
 
 type memPartialFile struct {
@@ -100,12 +112,18 @@ type memPartialWriter struct {
 
 func (w *memPartialWriter) Write(p []byte) error {
 	w.sink.mu.Lock()
-	defer w.sink.mu.Unlock()
 	if w.sink.failAfter > 0 && w.sink.wrote+len(p) > w.sink.failAfter {
+		w.sink.mu.Unlock()
 		return errors.New("injected drop")
 	}
 	w.sink.wrote += len(p)
 	w.buf = append(w.buf, p...)
+	wrote := w.sink.wrote
+	hook := w.sink.onWrote
+	w.sink.mu.Unlock()
+	if hook != nil {
+		hook(wrote)
+	}
 	return nil
 }
 
@@ -207,7 +225,7 @@ func TestResumableRetryAfterDrop(t *testing.T) {
 	serverURL := startTestServer(t, "resume-test-password-1234")
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	drop := &dropController{dropAt: 6<<20 + 12345}
+	drop := &dropController{dropAt: 1 << 62}
 	restore := fsend.SetTestPacketConnWrapper(drop.wrap)
 	defer restore()
 
@@ -237,6 +255,11 @@ func TestResumableRetryAfterDrop(t *testing.T) {
 	}()
 
 	sink := newMemResumableSink(0)
+	sink.onWrote = func(written int) {
+		if written >= 1<<20 {
+			drop.fire()
+		}
+	}
 	res, err := fsend.Receive(ctx, fsend.ReceiveOptions{
 		Code:           <-codeCh,
 		Server:         serverURL,
