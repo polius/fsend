@@ -112,6 +112,7 @@ func startSend(_ js.Value, args []js.Value) any {
 			ServerPassword: stringOpt(opts, "serverPassword"),
 			Password:       stringOpt(opts, "password"),
 			DeviceName:     stringOpt(opts, "deviceName"),
+			ResumeCode:     stringOpt(opts, "resumeCode"),
 			OnCode: func(code string) {
 				invoke(opts.Get("onCode"), code)
 			},

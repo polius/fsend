@@ -81,8 +81,11 @@ type SendOptions struct {
 	ServerPassword string
 	Password       string
 	DeviceName     string
-	OnCode         func(code string)
-	OnProgress     func(Progress)
+	// ResumeCode resumes an interrupted file send with the same share code
+	// and PAKE-derived resume key. The caller must supply the same sources.
+	ResumeCode string
+	OnCode     func(code string)
+	OnProgress func(Progress)
 }
 
 // SendResult reports a completed send.
@@ -296,11 +299,6 @@ func SendFiles(ctx context.Context, files []FileSource, opts SendOptions) (*Send
 }
 
 func send(ctx context.Context, opts SendOptions, isText bool, files []FileSource, text string) (*SendResult, error) {
-	shareCode, err := code.Generate()
-	if err != nil {
-		return nil, fmt.Errorf("generating code: %w", err)
-	}
-
 	var (
 		sources     []transfer.Source
 		mode        = wire.ModeStream
@@ -309,6 +307,7 @@ func send(ctx context.Context, opts SendOptions, isText bool, files []FileSource
 		pathByIndex = make(map[uint32]string)
 		sizeByIndex = make(map[uint32]uint64)
 	)
+	var err error
 	if isText {
 		displayName = "text"
 		totalBytes = uint64(len(text))
@@ -338,9 +337,34 @@ func send(ctx context.Context, opts SendOptions, isText bool, files []FileSource
 		}
 	}
 
-	sig := newSignalingClient(opts.Server, opts.ServerPassword)
-	currentKey := resume.CodeKey(shareCode)
+	serverKey := signalingBaseURL(opts.Server)
+	shareCode := strings.ToLower(strings.TrimSpace(opts.ResumeCode))
 	firstPaired := false
+	var currentKey resume.Key
+	if shareCode != "" {
+		if err := code.Validate(shareCode); err != nil {
+			return nil, fserrors.ErrInvalidCodeFormat
+		}
+		if isText {
+			return nil, fmt.Errorf("%w: text sends cannot be resumed", fserrors.ErrUsage)
+		}
+		rec, ok := senderStateLoad(serverKey, shareCode)
+		if !ok {
+			return nil, fmt.Errorf("%w: no interrupted send for this code", fserrors.ErrUsage)
+		}
+		currentKey = resume.Key{Rendezvous: rec.Rendezvous, Secret: rec.Secret}
+		firstPaired = true
+		// Refresh the recorded source metadata for the host's pending list.
+		senderStateSave(serverKey, shareCode, currentKey, sources)
+	} else {
+		shareCode, err = code.Generate()
+		if err != nil {
+			return nil, fmt.Errorf("generating code: %w", err)
+		}
+		currentKey = resume.CodeKey(shareCode)
+	}
+
+	sig := newSignalingClient(opts.Server, opts.ServerPassword)
 	attempts := maxTransferAttempts
 	if isText {
 		attempts = 1
@@ -375,13 +399,20 @@ func send(ctx context.Context, opts SendOptions, isText bool, files []FileSource
 	}
 
 	var lastErr error
+	forgetSender := func() {
+		if !isText {
+			senderStateForget(serverKey, shareCode)
+		}
+	}
 	for attempt := 1; attempt <= attempts; attempt++ {
 		if err := ctx.Err(); err != nil {
+			forgetSender()
 			return nil, err
 		}
 		created, err := createWithRetry(ctx, sig, currentKey.Rendezvous, attempt > 1)
 		if err != nil {
 			if ctx.Err() != nil {
+				forgetSender()
 				return nil, ctx.Err()
 			}
 			return nil, err
@@ -427,6 +458,7 @@ func send(ctx context.Context, opts SendOptions, isText bool, files []FileSource
 		if waitErr != nil {
 			endSession(false)
 			if ctx.Err() != nil {
+				forgetSender()
 				return nil, ctx.Err()
 			}
 			if attempt > 1 && errors.Is(waitErr, context.DeadlineExceeded) {
@@ -472,6 +504,9 @@ func send(ctx context.Context, opts SendOptions, isText bool, files []FileSource
 			if !firstPaired {
 				currentKey = resume.FromBinding(res.Streams.Binding)
 				firstPaired = true
+				if !isText {
+					senderStateSave(serverKey, shareCode, currentKey, sources)
+				}
 			}
 			var stream io.Reader
 			if isText {
@@ -502,12 +537,14 @@ func send(ctx context.Context, opts SendOptions, isText bool, files []FileSource
 
 		if attemptErr == nil {
 			endSession(true)
+			forgetSender()
 			return &SendResult{Code: shareCode}, nil
 		}
 		// Delete (not consume) on failure: a later round re-creates a fresh
 		// session on the resume rendezvous, which must not be tombstoned.
 		endSession(false)
 		if ctx.Err() != nil {
+			forgetSender()
 			return nil, ctx.Err()
 		}
 		lastErr = attemptErr
@@ -519,6 +556,7 @@ func send(ctx context.Context, opts SendOptions, isText bool, files []FileSource
 			select {
 			case <-time.After(delay):
 			case <-ctx.Done():
+				forgetSender()
 				return nil, ctx.Err()
 			}
 			continue
@@ -526,6 +564,7 @@ func send(ctx context.Context, opts SendOptions, isText bool, files []FileSource
 		if firstPaired && retry.IsTransient(attemptErr) {
 			return nil, fmt.Errorf("%w: %v", fserrors.ErrTransientFailure, attemptErr)
 		}
+		forgetSender()
 		return nil, attemptErr
 	}
 	if lastErr != nil {

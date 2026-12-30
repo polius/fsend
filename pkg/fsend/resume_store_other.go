@@ -17,6 +17,7 @@ type memResumeEntry struct {
 var (
 	resumeMu  sync.Mutex
 	resumeMem = make(map[string]memResumeEntry)
+	senderMem = make(map[string]string)
 )
 
 func resumeLoad(serverKey, code string) (resume.Key, bool) {
@@ -39,5 +40,24 @@ func resumeSave(serverKey, code string, key resume.Key) {
 func resumeForget(serverKey, code string) {
 	resumeMu.Lock()
 	delete(resumeMem, serverKey+"|"+code)
+	resumeMu.Unlock()
+}
+
+func senderRawLoad(key string) (string, bool) {
+	resumeMu.Lock()
+	defer resumeMu.Unlock()
+	v, ok := senderMem[key]
+	return v, ok
+}
+
+func senderRawSave(key, value string) {
+	resumeMu.Lock()
+	senderMem[key] = value
+	resumeMu.Unlock()
+}
+
+func senderRawForget(key string) {
+	resumeMu.Lock()
+	delete(senderMem, key)
 	resumeMu.Unlock()
 }

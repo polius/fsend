@@ -9,6 +9,8 @@
 
 import { deliverFiles } from "./delivery.js";
 
+const SENDER_RESUME_PREFIX = "fsend.resume.sender.";
+
 function abortError() {
   if (typeof DOMException === "function") return new DOMException("cancelled", "AbortError");
   const err = new Error("cancelled");
@@ -432,36 +434,89 @@ export async function createFSend(options = {}) {
     });
   };
 
+  const runSend = async (input, opts, resumeCode = "") => {
+    let payload;
+    if (typeof input === "string") {
+      if (resumeCode) throw new Error("fsend.resumeSend: files are required to resume a send");
+      payload = { text: input, files: [] };
+    } else {
+      payload = { text: null, files: normalizeSources(input) };
+    }
+    if (opts.signal?.aborted) throw abortError();
+    await ensureWorker();
+    if (opts.signal?.aborted) throw abortError();
+    const out = await startJob(
+      "j" + nextJobId++,
+      {
+        type: "send",
+        text: payload.text,
+        files: payload.files.map((f) => ({
+          path: f.path,
+          size: f.size,
+          lastModified: f.lastModified,
+          file: f.file,
+        })),
+        server: opts.server ?? defaults.server,
+        serverPassword: opts.serverPassword ?? defaults.serverPassword,
+        password: opts.password ?? "",
+        deviceName: opts.deviceName ?? defaults.deviceName,
+        resumeCode,
+      },
+      opts,
+    );
+    return { code: out.code };
+  };
+
   return {
-    async send(input, opts = {}) {
-      let payload;
-      if (typeof input === "string") {
-        payload = { text: input, files: [] };
-      } else {
-        payload = { text: null, files: normalizeSources(input) };
+    send(input, opts = {}) {
+      return runSend(input, opts);
+    },
+
+    // Interrupted file sends saved by this browser. Each entry is
+    // { code, server, files: [{ path, size, modTime }], savedAt }.
+    async pendingSends() {
+      const out = [];
+      try {
+        const storage = globalThis.localStorage;
+        if (!storage) return out;
+        const keys = [];
+        for (let i = 0; i < storage.length; i++) {
+          const key = storage.key(i);
+          if (key && key.startsWith(SENDER_RESUME_PREFIX)) keys.push(key);
+        }
+        const now = Date.now();
+        for (const key of keys) {
+          try {
+            const rec = JSON.parse(storage.getItem(key) || "null");
+            if (!rec || typeof rec.code !== "string") continue;
+            if (rec.saved && now - rec.saved * 1000 > 24 * 60 * 60 * 1000) {
+              storage.removeItem(key);
+              continue;
+            }
+            out.push({
+              code: rec.code,
+              server: typeof rec.server === "string" ? rec.server : "",
+              files: Array.isArray(rec.files)
+                ? rec.files.map((f) => ({
+                    path: String(f.path),
+                    size: Number(f.size || 0),
+                    modTime: Number(f.modTime || 0),
+                  }))
+                : [],
+              savedAt: rec.saved ? rec.saved * 1000 : null,
+            });
+          } catch {}
+        }
+      } catch {}
+      out.sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+      return out;
+    },
+
+    async resumeSend(code, input, opts = {}) {
+      if (typeof code !== "string" || !code.trim()) {
+        throw new Error("fsend.resumeSend: code is required");
       }
-      if (opts.signal?.aborted) throw abortError();
-      await ensureWorker();
-      if (opts.signal?.aborted) throw abortError();
-      const out = await startJob(
-        "j" + nextJobId++,
-        {
-          type: "send",
-          text: payload.text,
-          files: payload.files.map((f) => ({
-            path: f.path,
-            size: f.size,
-            lastModified: f.lastModified,
-            file: f.file,
-          })),
-          server: opts.server ?? defaults.server,
-          serverPassword: opts.serverPassword ?? defaults.serverPassword,
-          password: opts.password ?? "",
-          deviceName: opts.deviceName ?? defaults.deviceName,
-        },
-        opts,
-      );
-      return { code: out.code };
+      return runSend(input, opts, code.trim().toLowerCase());
     },
 
     async receive(code, opts = {}) {

@@ -236,6 +236,7 @@ function startSend(msg) {
     serverPassword: msg.serverPassword,
     password: msg.password,
     deviceName: msg.deviceName,
+    resumeCode: msg.resumeCode || "",
     onCode: (code) => post({ type: "api-code", jobId: msg.jobId, code: String(code) }),
     onProgress: (p) =>
       post({

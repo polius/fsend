@@ -74,3 +74,19 @@ func resumeSave(serverKey, code string, key resume.Key) {
 func resumeForget(serverKey, code string) {
 	_, _ = storageCall("forget", resumeStorageKey(serverKey, code))
 }
+
+func senderRawLoad(key string) (string, bool) {
+	v, err := storageCall("load", key)
+	if err != nil || v.Type() != js.TypeString {
+		return "", false
+	}
+	return v.String(), true
+}
+
+func senderRawSave(key, value string) {
+	_, _ = storageCall("save", key, value)
+}
+
+func senderRawForget(key string) {
+	_, _ = storageCall("forget", key)
+}

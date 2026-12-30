@@ -509,6 +509,143 @@ try {
     assert.match(cliFolderSender.output(), /direct over internet/, cliFolderSender.output());
     console.log("ok: CLI -> browser folder (direct, zip verified)");
 
+    // Browser sender page reload mid-transfer: durable sender state lets
+    // the host re-supply the same file and resume with the same code.
+    {
+      const senderSize = 8 * 1024 * 1024 + 123;
+      const senderName = "sender-resume.bin";
+      const senderLastModified = 1700000000000;
+      const senderSeed = 0x1234abcd;
+      const senderPage = await openPage(context, pageURL);
+      const senderReloaded = senderPage.page.waitForEvent("load", { timeout: 60000 });
+      const started = await senderPage.page.evaluate(
+        async ({ serverURL, serverPassword, size, name, lastModified, seed }) => {
+          const data = new Uint8Array(size);
+          let x = seed >>> 0;
+          for (let i = 0; i < size; i += 4) {
+            x ^= x << 13;
+            x ^= x >>> 17;
+            x ^= x << 5;
+            const v = x >>> 0;
+            data[i] = v;
+            if (i + 1 < size) data[i + 1] = v >>> 8;
+            if (i + 2 < size) data[i + 2] = v >>> 16;
+            if (i + 3 < size) data[i + 3] = v >>> 24;
+          }
+          const digest = await crypto.subtle.digest("SHA-256", data);
+          const hash = Array.from(new Uint8Array(digest))
+            .map((b) => b.toString(16).padStart(2, "0"))
+            .join("");
+          const file = new File([data], name, { lastModified });
+          window.__senderCode = null;
+          window.__senderReloaded = false;
+          window.__senderDone = null;
+          window.fsend
+            .send(file, {
+              server: serverURL,
+              serverPassword,
+              onCode: (code) => {
+                window.__senderCode = code;
+              },
+              onProgress: (p) => {
+                if (!window.__senderReloaded && p.overallTransferred >= 3 * 1024 * 1024) {
+                  window.__senderReloaded = true;
+                  setTimeout(() => location.reload(), 0);
+                }
+              },
+            })
+            .then((r) => {
+              window.__senderDone = { ok: true, r };
+            })
+            .catch((e) => {
+              window.__senderDone = { ok: false, error: String(e) };
+            });
+          const wait = Date.now();
+          while (!window.__senderCode && !window.__senderDone && Date.now() - wait < 15000) {
+            await new Promise((r) => setTimeout(r, 20));
+          }
+          return { code: window.__senderCode, hash, size };
+        },
+        {
+          serverURL,
+          serverPassword,
+          size: senderSize,
+          name: senderName,
+          lastModified: senderLastModified,
+          seed: senderSeed,
+        },
+      );
+      assert.ok(started.code, JSON.stringify(started));
+      const senderOut = path.join(root, `sender-reload-${browserName}`);
+      const senderReceiver = startProc(["--yes", "--out", senderOut, started.code], {
+        env: { ...clientEnv, FSEND_QUIC_IDLE_TIMEOUT: "3s" },
+      });
+      await senderReloaded;
+      await senderPage.page.waitForFunction(() => !!window.fsend, undefined, { timeout: 30000 });
+      const pending = await senderPage.page.evaluate(() => window.fsend.pendingSends());
+      const pendingEntry = pending.find((p) => p.code === started.code);
+      assert.ok(pendingEntry, JSON.stringify(pending));
+      assert.equal(pendingEntry.files.length, 1, JSON.stringify(pendingEntry));
+      assert.equal(pendingEntry.files[0].path, senderName);
+      assert.equal(pendingEntry.files[0].size, senderSize);
+      const resumed = await senderPage.page.evaluate(
+        async ({ code, serverURL, serverPassword, size, name, lastModified, seed }) => {
+          const data = new Uint8Array(size);
+          let x = seed >>> 0;
+          for (let i = 0; i < size; i += 4) {
+            x ^= x << 13;
+            x ^= x >>> 17;
+            x ^= x << 5;
+            const v = x >>> 0;
+            data[i] = v;
+            if (i + 1 < size) data[i + 1] = v >>> 8;
+            if (i + 2 < size) data[i + 2] = v >>> 16;
+            if (i + 3 < size) data[i + 3] = v >>> 24;
+          }
+          const file = new File([data], name, { lastModified });
+          window.__resumedDone = null;
+          window.fsend
+            .resumeSend(code, file, {
+              server: serverURL,
+              serverPassword,
+              onCode: (c) => {
+                window.__resumedCode = c;
+              },
+            })
+            .then((r) => {
+              window.__resumedDone = { ok: true, r };
+            })
+            .catch((e) => {
+              window.__resumedDone = { ok: false, error: String(e) };
+            });
+          const wait = Date.now();
+          while (!window.__resumedDone && Date.now() - wait < 60000) {
+            await new Promise((r) => setTimeout(r, 50));
+          }
+          const remaining = await window.fsend.pendingSends();
+          return { done: window.__resumedDone, code: window.__resumedCode, remaining };
+        },
+        {
+          code: started.code,
+          serverURL,
+          serverPassword,
+          size: senderSize,
+          name: senderName,
+          lastModified: senderLastModified,
+          seed: senderSeed,
+        },
+      );
+      assert.equal(resumed.done?.ok, true, JSON.stringify(resumed));
+      assert.equal(resumed.code, started.code);
+      assert.equal(resumed.remaining.some((p) => p.code === started.code), false, JSON.stringify(resumed.remaining));
+      const senderExit = await Promise.race([senderReceiver.exit, sleep(60000).then(() => ({ code: -1 }))]);
+      assert.equal(senderExit.code, 0, senderReceiver.output());
+      const received = path.join(senderOut, senderName);
+      assert.equal(sha256(await fs.readFile(received)), started.hash);
+      await senderPage.page.close();
+      console.log("ok: browser sender resumes after page reload with re-supplied file");
+    }
+
     // CLI -> browser receiver page reload mid-transfer: the OPFS partial
     // and resume key survive the reload and the transfer resumes in place.
     {
