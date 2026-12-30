@@ -9,9 +9,9 @@ destination storage.
 
 ```
 Browser page (main thread)
-  └─ web/fsend.js                 public API, WebRTC PeerConnection, delivery
-       ├─ web/vendor/client-zip.min.js  zip download for multi-file/folder
-       └─ web/fsend-worker.js     dedicated worker hosting the Go/WASM engine
+  └─ fsend.js                  public API, WebRTC PeerConnection, delivery
+       ├─ vendor/client-zip.min.js  zip download for multi-file/folder
+       └─ fsend-worker.js      dedicated worker hosting the Go/WASM engine
             ├─ Go/WASM fsend core (PAKE, QUIC, transfer, verification, resume)
             ├─ WebSocket relay / signaling
             └─ resumable OPFS / IndexedDB / memory storage
@@ -23,38 +23,121 @@ only the browser-required pieces: `RTCPeerConnection`/`RTCDataChannel`, File
 System Access, download triggering and host callbacks. Multiple pages or
 workers can run in parallel, and multiple jobs can share one worker.
 
-## Build
+## Installation
+
+Your app imports only **`fsend.js`**. The other files are loaded automatically
+by `fsend.js` and its worker, but they must be served together with the same
+relative layout.
+
+### Option A — release bundle (recommended)
+
+New releases attach a ready-to-host archive `fsend-web_<version>.tar.gz` to
+the GitHub release. Extract it and serve the `fsend-web/` directory:
+
+```
+fsend-web/
+  fsend.js
+  fsend-worker.js
+  vendor/client-zip.min.js
+  fsend.wasm
+  wasm_exec.js
+  README.md
+  LICENSE
+  vendor/README.md
+```
+
+The release asset is covered by `checksums.txt`, its Sigstore signature, and
+the GitHub build attestation.
+
+### Option B — build from source
+
+From the repository root:
 
 ```sh
 ./scripts/build-web.sh
 ```
 
-This builds `web/fsend.wasm` and copies the matching `wasm_exec.js`. The
-generated files are git-ignored. Serve these files together from your site or
-CDN:
+This builds `web/fsend.wasm` and copies the matching `wasm_exec.js`. Deploy
+these files together from your site:
 
-- `web/fsend.js` (only import in the host page)
-- `web/fsend-worker.js`
-- `web/vendor/client-zip.min.js`
-- `web/fsend.wasm`, `web/wasm_exec.js`
+```
+web/fsend.js
+web/fsend-worker.js
+web/vendor/client-zip.min.js
+web/fsend.wasm
+web/wasm_exec.js
+```
 
-The fsend signaling server must be reachable by the page. Its API allows
-cross-origin browser requests (CORS with header auth/tickets; no cookies) and
-WebSocket relay upgrades authenticate by single-use ticket, so the library can
-be hosted on any origin.
+The generated `fsend.wasm` and `wasm_exec.js` are git-ignored. The release
+pipeline runs `scripts/build-web-release.sh` with the release version metadata
+and attaches the resulting `fsend-web_<version>.tar.gz` archive to future
+GitHub releases.
 
-### Serving and caching
+## Quick start
 
-`new FSend()` does not load the engine until the first `send()` or
-`receive()`. Serve `fsend.wasm` with Brotli or gzip (`Content-Encoding`) and a
-long-lived immutable/versioned cache URL; the raw module is ~20 MB (~3.5 MB
-Brotli, ~5 MB gzip). Compression and caching are part of the deployment
-contract. The library respects normal HTTP caching.
+1. Copy/serve the files above (the release bundle is enough).
+2. Put them on an HTTPS origin (or `http://localhost` during development).
+3. Import `fsend.js` and create an `FSend` instance:
+
+```html
+<!doctype html>
+<meta charset="utf-8">
+<input id="files" type="file" multiple>
+<button id="send">Send</button>
+<pre id="code"></pre>
+<script type="module">
+  import { FSend } from "/fsend/fsend.js"; // path to where you served the bundle
+
+  const fsend = new FSend({
+    server: "https://fsend.example", // your fsend server; omit for default
+    serverPassword: "optional",      // only for password-protected servers
+  });
+
+  document.querySelector("#send").onclick = async () => {
+    const { code } = await fsend.send(document.querySelector("#files").files, {
+      onCode: (code) => {
+        document.querySelector("#code").textContent = code;
+      },
+      onProgress: (p) => console.log(p.overallTransferred, p.overallTotal),
+    });
+    console.log("sent", code);
+  };
+</script>
+```
+
+The import path is relative to your page. If the bundle is served at
+`/assets/fsend/`, use `import { FSend } from "/assets/fsend/fsend.js"`; all
+other files resolve relative to `fsend.js`, so they do not need separate
+configuration. Only if you deliberately split the files across URLs, set
+`baseURL`, `workerURL`, `wasmURL`, or `wasmExecURL` on `new FSend({...})`.
+
+### Hosting requirements
+
+Serve these MIME types:
+
+| File | Content-Type |
+|---|---|
+| `fsend.js`, `fsend-worker.js`, `wasm_exec.js`, `vendor/client-zip.min.js` | `text/javascript; charset=utf-8` |
+| `fsend.wasm` | `application/wasm` |
+
+- Use HTTPS (or localhost): WebRTC, OPFS, Web Crypto and module workers
+  require a secure context.
+- Serve `fsend.wasm` with Brotli or gzip (`Content-Encoding`) and long-lived
+  immutable/versioned caching. The raw module is ~20 MB (~3.5 MB Brotli, ~5 MB
+  gzip). `new FSend()` loads it lazily on the first `send()` or `receive()`;
+  the library respects normal HTTP caching.
+- If you use a strict CSP, allow the worker and WASM (`worker-src 'self'`,
+  `script-src 'self' 'wasm-unsafe-eval'`) and your signaling server/WebSocket
+  origin in `connect-src`.
+- No server-side endpoint needs to be added to your app. Point `server` at an
+  `fsend server` instance: browser requests use CORS, and WebSocket relay
+  upgrades authenticate with single-use tickets. The page may be hosted on a
+  different origin from the fsend server.
 
 ## Usage
 
 ```js
-import { FSend } from "./web/fsend.js";
+import { FSend } from "./fsend.js"; // or wherever you serve the bundle
 
 const fsend = new FSend({
   server: "https://fsend.example", // omit for the default server
