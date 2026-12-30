@@ -57,9 +57,6 @@ func serverCmd() *cobra.Command {
 		SilenceErrors: true,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			if healthCheckFlag {
-				if requirePasswordFlag {
-					return fmt.Errorf("%w: --health-check cannot be combined with --require-password", fserrors.ErrUsage)
-				}
 				// Used as a Docker HEALTHCHECK probe — see deploy/compose/.
 				// An unreachable server is the routine result a probe exists
 				// to detect, not an fsend bug: one line, exit 1 as documented
@@ -92,7 +89,7 @@ func validateServerPasswordPolicy(cfg serverRuntimeConfig) error {
 		return nil
 	}
 	if cfg.serverPassword == "" {
-		return errors.New("server password required (--require-password / FSEND_SERVER_REQUIRE_PASSWORD), but neither FSEND_SERVER_PASSWORD nor FSEND_SERVER_PASSWORD_FILE is set")
+		return fmt.Errorf("server password required (--require-password / %s), but neither FSEND_SERVER_PASSWORD nor FSEND_SERVER_PASSWORD_FILE is set", envRequirePassword)
 	}
 	if len(cfg.serverPassword) < minServerPasswordLen {
 		return fmt.Errorf("server password must be at least %d bytes when required (got %d)", minServerPasswordLen, len(cfg.serverPassword))
@@ -108,14 +105,8 @@ func runServer() error {
 }
 
 func runServerWithOptions(requirePasswordFlag bool) error {
-	cfg, err := loadServerConfig()
+	cfg, err := loadServerConfig(requirePasswordFlag)
 	if err != nil {
-		return fmt.Errorf("%w: %v", fserrors.ErrServerStartup, err)
-	}
-	if requirePasswordFlag {
-		cfg.requirePassword = true
-	}
-	if err := validateServerPasswordPolicy(cfg); err != nil {
 		return fmt.Errorf("%w: %v", fserrors.ErrServerStartup, err)
 	}
 	logOpts := &slog.HandlerOptions{Level: cfg.logLevel}
@@ -442,7 +433,8 @@ func isLoopbackListenAddr(addr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// minServerPasswordLen is the length below which startup warns.
+// minServerPasswordLen is the minimum required by --require-password and the
+// length below which startup warns.
 const minServerPasswordLen = 16
 
 // Shutdown bounds: relayDrainGrace for in-flight relay transfers, then
@@ -492,6 +484,7 @@ const (
 	envLogFormat            = "FSEND_LOG_FORMAT"
 	envStateFile            = "FSEND_STATE_FILE"
 	envTrustedProxies       = "FSEND_SERVER_TRUSTED_PROXIES"
+	envRequirePassword      = "FSEND_SERVER_REQUIRE_PASSWORD"
 
 	defaultServerAddr = ":8080"
 	defaultRelayAddr  = ":443"
@@ -511,8 +504,8 @@ var knownServerEnv = []string{
 	envServerAddr, envRelayAddr, envMaxSessionsPerIP, envMaxNewSessionsPerMin,
 	envMaxBytesPerSession, envMaxBytesPerDay, envRelayEnabled, envLogLevel,
 	envMinClientVersion, envRelayPublicAddr, envMetricsAddr, envLogFormat, envStateFile,
-	envTrustedProxies,
-	"FSEND_SERVER_PASSWORD", "FSEND_SERVER_PASSWORD_FILE", "FSEND_SERVER_REQUIRE_PASSWORD",
+	envTrustedProxies, envRequirePassword,
+	"FSEND_SERVER_PASSWORD", "FSEND_SERVER_PASSWORD_FILE",
 }
 
 // clientEnv lists the FSEND_* variables the client and the install scripts
@@ -559,7 +552,7 @@ type serverRuntimeConfig struct {
 	trustedProxies       []netip.Prefix
 }
 
-func loadServerConfig() (serverRuntimeConfig, error) {
+func loadServerConfig(requirePasswordFlag bool) (serverRuntimeConfig, error) {
 	cfg := serverRuntimeConfig{
 		httpAddr: envOr(envServerAddr, defaultServerAddr),
 		udpAddr:  envOr(envRelayAddr, defaultRelayAddr),
@@ -572,9 +565,11 @@ func loadServerConfig() (serverRuntimeConfig, error) {
 		return cfg, err
 	}
 	cfg.serverPassword = pw
-	if cfg.requirePassword, err = envBool("FSEND_SERVER_REQUIRE_PASSWORD", false); err != nil {
+	requirePasswordEnv, err := envBool(envRequirePassword, false)
+	if err != nil {
 		return cfg, err
 	}
+	cfg.requirePassword = requirePasswordFlag || requirePasswordEnv
 	if err := validateServerPasswordPolicy(cfg); err != nil {
 		return cfg, err
 	}
@@ -696,6 +691,7 @@ func serverSettings(cfg serverRuntimeConfig) []serverSetting {
 		{envMetricsAddr, orNone(cfg.metricsAddr), cfg.metricsAddr != ""},
 		{envServerAddr, cfg.httpAddr, cfg.httpAddr != defaultServerAddr},
 		{envTrustedProxies, formatPrefixes(cfg.trustedProxies), len(cfg.trustedProxies) > 0},
+		{envRequirePassword, "true", cfg.requirePassword},
 		{envMaxSessionsPerIP, capCount(cfg.maxSessionsPerIP), cfg.maxSessionsPerIP != defaultMaxSessionsPerIP},
 		{envMaxNewSessionsPerMin, capCount(cfg.maxNewSessionsPerMin), cfg.maxNewSessionsPerMin != defaultMaxNewSessionsPerMin},
 		{envMinClientVersion, orNone(cfg.minClientVersion), cfg.minClientVersion != ""},
@@ -723,9 +719,6 @@ func logServerOverrides(cfg serverRuntimeConfig, logger *slog.Logger) {
 	// gosec G101 doesn't mistake it for a hardcoded credential.
 	if cfg.serverPassword != "" {
 		logger.Info("config override", "name", "FSEND_SERVER_PASSWORD", "value", "(set)")
-	}
-	if cfg.requirePassword {
-		logger.Info("config override", "name", "FSEND_SERVER_REQUIRE_PASSWORD", "value", "true")
 	}
 }
 

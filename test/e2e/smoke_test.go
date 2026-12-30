@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"context"
 	"errors"
 	"net"
 	"os"
@@ -117,6 +118,44 @@ func TestServer_HealthCheckUnreachableExitsOne(t *testing.T) {
 	}
 	if strings.Contains(string(out), "E099") || strings.Contains(string(out), "issue") {
 		t.Errorf("routine probe failure must not route to the E099 catchall:\n%s", out)
+	}
+}
+
+// TestServer_RequirePasswordRefusesStartup checks the fail-closed startup
+// guard from both the CLI flag and the environment variable.
+func TestServer_RequirePasswordRefusesStartup(t *testing.T) {
+	requireE2E(t)
+	cases := []struct {
+		name string
+		args []string
+		env  []string
+	}{
+		{"missing password via flag", []string{"server", "--require-password"}, []string{
+			"FSEND_SERVER_PASSWORD=",
+			"FSEND_SERVER_PASSWORD_FILE=",
+		}},
+		{"short password via env", []string{"server"}, []string{
+			"FSEND_SERVER_REQUIRE_PASSWORD=true",
+			"FSEND_SERVER_PASSWORD=too-short-15chr",
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, h.fsendBin, tc.args...)
+			cmd.Env = append(os.Environ(), tc.env...)
+			out, err := cmd.CombinedOutput()
+			if ctx.Err() != nil {
+				t.Fatalf("server did not fail startup promptly:\n%s", out)
+			}
+			if err == nil {
+				t.Fatalf("server started despite require-password failure:\n%s", out)
+			}
+			if !strings.Contains(string(out), "password") {
+				t.Fatalf("startup error did not mention password:\n%s", out)
+			}
+		})
 	}
 }
 
