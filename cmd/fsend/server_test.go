@@ -3,15 +3,19 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/polius/fsend/internal/fserrors"
 )
 
 const srvMB = 1000 * 1000
@@ -164,6 +168,9 @@ func clearServerEnv(t *testing.T) {
 		"FSEND_METRICS_ADDR",
 		"FSEND_LOG_FORMAT",
 		"FSEND_STATE_FILE",
+		"FSEND_SERVER_PASSWORD",
+		"FSEND_SERVER_PASSWORD_FILE",
+		"FSEND_SERVER_REQUIRE_PASSWORD",
 	} {
 		os.Unsetenv(k)
 	}
@@ -175,6 +182,7 @@ func TestUnknownServerEnv(t *testing.T) {
 		"FSEND_SERVER_MAX_SESSION_PER_IP=10", // typo: SESSION
 		"FSEND_LOG_LEVEL=debug",
 		"FSEND_SERVER_PASSWORD_FILE=/run/secrets/pw",
+		"FSEND_SERVER_REQUIRE_PASSWORD=true",
 		"PATH=/bin",
 	})
 	if len(got) != 1 || got[0] != "FSEND_SERVER_MAX_SESSION_PER_IP" {
@@ -182,9 +190,97 @@ func TestUnknownServerEnv(t *testing.T) {
 	}
 }
 
+func TestServerRequirePasswordPolicy(t *testing.T) {
+	t.Run("default allows missing password", func(t *testing.T) {
+		clearServerEnv(t)
+		cfg, err := loadServerConfig(false)
+		if err != nil || cfg.requirePassword {
+			t.Fatalf("loadServerConfig(false) = %+v, err=%v; want default open", cfg, err)
+		}
+	})
+
+	t.Run("env false allows missing password", func(t *testing.T) {
+		clearServerEnv(t)
+		t.Setenv("FSEND_SERVER_REQUIRE_PASSWORD", "false")
+		if _, err := loadServerConfig(false); err != nil {
+			t.Fatalf("loadServerConfig(false): %v", err)
+		}
+	})
+
+	t.Run("missing password rejected via env", func(t *testing.T) {
+		clearServerEnv(t)
+		t.Setenv("FSEND_SERVER_REQUIRE_PASSWORD", "true")
+		_, err := loadServerConfig(false)
+		if err == nil || !strings.Contains(err.Error(), "server password required") {
+			t.Fatalf("loadServerConfig(false) error = %v, want missing-password error", err)
+		}
+	})
+
+	t.Run("short password rejected via env", func(t *testing.T) {
+		clearServerEnv(t)
+		t.Setenv("FSEND_SERVER_REQUIRE_PASSWORD", "true")
+		t.Setenv("FSEND_SERVER_PASSWORD", "too-short-15chr")
+		_, err := loadServerConfig(false)
+		if err == nil || !strings.Contains(err.Error(), "at least 16 bytes") {
+			t.Fatalf("loadServerConfig(false) error = %v, want minimum-length error", err)
+		}
+	})
+
+	t.Run("password file accepted", func(t *testing.T) {
+		clearServerEnv(t)
+		pwFile := filepath.Join(t.TempDir(), "password")
+		if err := os.WriteFile(pwFile, []byte("0123456789abcdef\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("FSEND_SERVER_REQUIRE_PASSWORD", "true")
+		t.Setenv("FSEND_SERVER_PASSWORD_FILE", pwFile)
+		cfg, err := loadServerConfig(false)
+		if err != nil {
+			t.Fatalf("loadServerConfig(false): %v", err)
+		}
+		if !cfg.requirePassword || cfg.serverPassword != "0123456789abcdef" {
+			t.Fatalf("unexpected config: requirePassword=%v password=%q", cfg.requirePassword, cfg.serverPassword)
+		}
+	})
+
+	t.Run("invalid boolean rejected", func(t *testing.T) {
+		clearServerEnv(t)
+		t.Setenv("FSEND_SERVER_REQUIRE_PASSWORD", "sometimes")
+		if _, err := loadServerConfig(false); err == nil {
+			t.Fatal("loadServerConfig(false) accepted invalid boolean")
+		}
+	})
+
+	t.Run("cli flag rejects missing password", func(t *testing.T) {
+		clearServerEnv(t)
+		cmd := serverCmd()
+		cmd.SetArgs([]string{"--require-password"})
+		err := cmd.Execute()
+		if !errors.Is(err, fserrors.ErrServerStartup) {
+			t.Fatalf("--require-password error = %v, want ErrServerStartup", err)
+		}
+		if !strings.Contains(err.Error(), "server password required") {
+			t.Fatalf("--require-password error = %v, want missing-password detail", err)
+		}
+	})
+
+	t.Run("cli flag accepts valid password and overrides env false", func(t *testing.T) {
+		clearServerEnv(t)
+		t.Setenv("FSEND_SERVER_REQUIRE_PASSWORD", "false")
+		t.Setenv("FSEND_SERVER_PASSWORD", "0123456789abcdef")
+		cfg, err := loadServerConfig(true)
+		if err != nil {
+			t.Fatalf("loadServerConfig(true): %v", err)
+		}
+		if !cfg.requirePassword || cfg.serverPassword != "0123456789abcdef" {
+			t.Fatalf("unexpected config: requirePassword=%v", cfg.requirePassword)
+		}
+	})
+}
+
 func TestServerLoadConfigDefaults(t *testing.T) {
 	clearServerEnv(t)
-	cfg, err := loadServerConfig()
+	cfg, err := loadServerConfig(false)
 	if err != nil {
 		t.Fatalf("loadServerConfig: %v", err)
 	}
@@ -220,7 +316,7 @@ func TestServerLoadConfigOverrides(t *testing.T) {
 	t.Setenv("FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE", "120")
 	t.Setenv("FSEND_RELAY_MAX_BYTES_PER_SESSION", "2MB")
 	t.Setenv("FSEND_RELAY_MAX_BYTES_PER_DAY", "10MB")
-	cfg, err := loadServerConfig()
+	cfg, err := loadServerConfig(false)
 	if err != nil {
 		t.Fatalf("loadServerConfig: %v", err)
 	}
@@ -259,7 +355,7 @@ func TestServerLoadConfigRejectsBadValues(t *testing.T) {
 		t.Run(k+"="+v, func(t *testing.T) {
 			clearServerEnv(t)
 			t.Setenv(k, v)
-			if _, err := loadServerConfig(); err == nil {
+			if _, err := loadServerConfig(false); err == nil {
 				t.Fatalf("%s=%q: want error, got nil", k, v)
 			}
 		})
@@ -283,7 +379,7 @@ func TestServerLoadConfigLogLevels(t *testing.T) {
 			if input != "" {
 				t.Setenv("FSEND_LOG_LEVEL", input)
 			}
-			cfg, err := loadServerConfig()
+			cfg, err := loadServerConfig(false)
 			if err != nil {
 				t.Fatalf("loadServerConfig: %v", err)
 			}

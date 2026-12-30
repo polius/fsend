@@ -34,11 +34,13 @@ import (
 // clients use when peers are not on the same LAN. Invoked as
 // `fsend server`.
 //
-// Configuration is entirely env-var driven (see internal/server for the
-// supported variables and their defaults). The only flag is
-// --health-check, used by Docker HEALTHCHECK.
+// Configuration is primarily env-var driven (see internal/server for the
+// supported variables and their defaults). Flags cover --health-check
+// (used by Docker HEALTHCHECK) and --require-password (fail-closed startup
+// guard for hardened deployments).
 func serverCmd() *cobra.Command {
 	var healthCheckFlag bool
+	var requirePasswordFlag bool
 
 	c := &cobra.Command{
 		Use:   "server",
@@ -66,12 +68,14 @@ func serverCmd() *cobra.Command {
 				}
 				return nil
 			}
-			return runServer()
+			return runServerWithOptions(requirePasswordFlag)
 		},
 	}
 
 	c.Flags().BoolVar(&healthCheckFlag, "health-check", false,
 		"probe /health and exit 0 if healthy (for Docker)")
+	c.Flags().BoolVar(&requirePasswordFlag, "require-password", false,
+		"refuse to start unless a server password (>= 16 bytes) is set")
 
 	sht := boldHelpHeaders(uxlog.PlainText(serverHelpTemplate))
 	c.SetHelpTemplate(sht)
@@ -80,11 +84,28 @@ func serverCmd() *cobra.Command {
 	return c
 }
 
+func validateServerPasswordPolicy(cfg serverRuntimeConfig) error {
+	if !cfg.requirePassword {
+		return nil
+	}
+	if cfg.serverPassword == "" {
+		return fmt.Errorf("server password required (--require-password / %s), but neither FSEND_SERVER_PASSWORD nor FSEND_SERVER_PASSWORD_FILE is set", envRequirePassword)
+	}
+	if len(cfg.serverPassword) < minServerPasswordLen {
+		return fmt.Errorf("server password must be at least %d bytes when required (got %d)", minServerPasswordLen, len(cfg.serverPassword))
+	}
+	return nil
+}
+
 // runServer wires up the HTTP signaling listener and UDP relay listener
 // from environment-driven config, traps SIGINT/SIGTERM, and blocks until
 // shutdown.
 func runServer() error {
-	cfg, err := loadServerConfig()
+	return runServerWithOptions(false)
+}
+
+func runServerWithOptions(requirePasswordFlag bool) error {
+	cfg, err := loadServerConfig(requirePasswordFlag)
 	if err != nil {
 		return fmt.Errorf("%w: %v", fserrors.ErrServerStartup, err)
 	}
@@ -412,7 +433,8 @@ func isLoopbackListenAddr(addr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// minServerPasswordLen is the length below which startup warns.
+// minServerPasswordLen is the minimum required by --require-password and the
+// length below which startup warns.
 const minServerPasswordLen = 16
 
 // Shutdown bounds: relayDrainGrace for in-flight relay transfers, then
@@ -462,6 +484,7 @@ const (
 	envLogFormat            = "FSEND_LOG_FORMAT"
 	envStateFile            = "FSEND_STATE_FILE"
 	envTrustedProxies       = "FSEND_SERVER_TRUSTED_PROXIES"
+	envRequirePassword      = "FSEND_SERVER_REQUIRE_PASSWORD" //nolint:gosec // G101: environment variable name, not a credential
 
 	defaultServerAddr = ":8080"
 	defaultRelayAddr  = ":443"
@@ -481,7 +504,7 @@ var knownServerEnv = []string{
 	envServerAddr, envRelayAddr, envMaxSessionsPerIP, envMaxNewSessionsPerMin,
 	envMaxBytesPerSession, envMaxBytesPerDay, envRelayEnabled, envLogLevel,
 	envMinClientVersion, envRelayPublicAddr, envMetricsAddr, envLogFormat, envStateFile,
-	envTrustedProxies,
+	envTrustedProxies, envRequirePassword,
 	"FSEND_SERVER_PASSWORD", "FSEND_SERVER_PASSWORD_FILE",
 }
 
@@ -519,6 +542,7 @@ type serverRuntimeConfig struct {
 	maxBytesPerSession   uint64
 	maxBytesPerDay       uint64
 	serverPassword       string
+	requirePassword      bool
 	enableRelay          bool
 	minClientVersion     string
 	relayPublicAddr      string
@@ -528,7 +552,7 @@ type serverRuntimeConfig struct {
 	trustedProxies       []netip.Prefix
 }
 
-func loadServerConfig() (serverRuntimeConfig, error) {
+func loadServerConfig(requirePasswordFlag bool) (serverRuntimeConfig, error) {
 	cfg := serverRuntimeConfig{
 		httpAddr: envOr(envServerAddr, defaultServerAddr),
 		udpAddr:  envOr(envRelayAddr, defaultRelayAddr),
@@ -541,6 +565,14 @@ func loadServerConfig() (serverRuntimeConfig, error) {
 		return cfg, err
 	}
 	cfg.serverPassword = pw
+	requirePasswordEnv, err := envBool(envRequirePassword, false)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.requirePassword = requirePasswordFlag || requirePasswordEnv
+	if err := validateServerPasswordPolicy(cfg); err != nil {
+		return cfg, err
+	}
 	if cfg.maxSessionsPerIP, err = envInt(envMaxSessionsPerIP, defaultMaxSessionsPerIP); err != nil {
 		return cfg, err
 	}
@@ -659,6 +691,7 @@ func serverSettings(cfg serverRuntimeConfig) []serverSetting {
 		{envMetricsAddr, orNone(cfg.metricsAddr), cfg.metricsAddr != ""},
 		{envServerAddr, cfg.httpAddr, cfg.httpAddr != defaultServerAddr},
 		{envTrustedProxies, formatPrefixes(cfg.trustedProxies), len(cfg.trustedProxies) > 0},
+		{envRequirePassword, "true", cfg.requirePassword},
 		{envMaxSessionsPerIP, capCount(cfg.maxSessionsPerIP), cfg.maxSessionsPerIP != defaultMaxSessionsPerIP},
 		{envMaxNewSessionsPerMin, capCount(cfg.maxNewSessionsPerMin), cfg.maxNewSessionsPerMin != defaultMaxNewSessionsPerMin},
 		{envMinClientVersion, orNone(cfg.minClientVersion), cfg.minClientVersion != ""},
@@ -848,9 +881,10 @@ func healthCheck() error {
 const serverHelpTemplate = `fsend server — pairing + relay server for fsend
 
 USAGE
-  fsend server                 Run the server (config via env vars)
-  fsend server --health-check  Probe /health and exit 0 if healthy
-  fsend server --help          Show this help
+  fsend server                     Run the server (config via env vars)
+  fsend server --require-password  Fail startup unless password >= 16 B
+  fsend server --health-check      Probe /health and exit 0 if healthy
+  fsend server --help              Show this help
 
 EXAMPLE
   Local test (no TLS — keep the plaintext pairing port on loopback):
@@ -885,6 +919,10 @@ CONFIGURATION (environment variables — all optional)
                                       (Docker secrets / systemd credentials);
                                       used only when FSEND_SERVER_PASSWORD is
                                       unset.
+    FSEND_SERVER_REQUIRE_PASSWORD     Default false. true = refuse to start
+                                      unless a password of at least 16 bytes
+                                      is configured (same as
+                                      --require-password).
 
   Pairing (TCP signaling/control plane):
     FSEND_SERVER_ADDR                 Default :8080 (TCP).

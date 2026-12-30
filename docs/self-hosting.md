@@ -103,6 +103,10 @@ Then run `docker compose up -d` again. Use a long random value, such as
 the output of `openssl rand -base64 24`. Wrong guesses aren't rate
 limited, so length is what protects it.
 
+To make a missing or too-short password stop the server at startup instead
+of only logging a warning, also set `FSEND_SERVER_REQUIRE_PASSWORD: "true"`
+or run `fsend server --require-password`.
+
 Devices then connect with the password after a comma:
 
 ```sh
@@ -160,6 +164,7 @@ commented out):
 |---|---|---|
 | `FSEND_SERVER_PASSWORD` | none | Requires a password. See [above](#require-a-password-optional). |
 | `FSEND_SERVER_PASSWORD_FILE` | none | Reads the password from a file instead (Docker secrets). |
+| `FSEND_SERVER_REQUIRE_PASSWORD` | `false` | Refuse to start unless the password is at least 16 bytes. Same as `--require-password`. |
 | `FSEND_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
 | `FSEND_LOG_FORMAT` | `text` | `json` for log collectors. |
 | `FSEND_METRICS_ADDR` | off | Serves metrics on a separate port. See [Metrics](#metrics). |

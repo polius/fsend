@@ -431,8 +431,9 @@ The same binary runs the pairing server. It's configured with
 environment variables; see [Self-hosting](self-hosting.md).
 
 ```text
-fsend server                 Runs the server
-fsend server --health-check  Exits 0 if the server is healthy
+fsend server                     Runs the server
+fsend server --require-password  Refuses to start unless a password (>= 16 B) is set
+fsend server --health-check      Exits 0 if the server is healthy
 ```
 
 ## Exit codes
