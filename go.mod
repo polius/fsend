@@ -18,7 +18,7 @@ require (
 	github.com/quic-go/quic-go v0.67.0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
-	github.com/vbauerster/mpb/v8 v8.17.0
+	github.com/vbauerster/mpb/v8 v8.17.1
 	github.com/zeebo/blake3 v0.3.0
 	golang.org/x/crypto v0.62.0
 	golang.org/x/net v0.65.0

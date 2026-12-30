@@ -55,8 +55,8 @@ github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWD
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
 github.com/vbauerster/cupwriter v0.0.6 h1:0q4xXSdVhrFlpczqW/TJslKhLMyf1CnIC239W1D4etE=
 github.com/vbauerster/cupwriter v0.0.6/go.mod h1:HIwiGShg38/39J1f4V6SB3YNlM+fPxhU4hV5IyC+l1c=
-github.com/vbauerster/mpb/v8 v8.17.0 h1:HuMyNQgwncvhZh55UdK3FKUTGPY8RlZfnFRObXH1jKg=
-github.com/vbauerster/mpb/v8 v8.17.0/go.mod h1:21HznQmw9JtXl9FoUhbP2zGvCIsdIefCizPdjixBysQ=
+github.com/vbauerster/mpb/v8 v8.17.1 h1:yvWMKTT6fGmvElFd6m75lGOyILZPDoZK/nnuR/NgnQg=
+github.com/vbauerster/mpb/v8 v8.17.1/go.mod h1:MuzOz7HK+6kg6uMbAxETDl7CKqu/JVc71F63AETds0Q=
 github.com/wlynxg/anet v0.0.5 h1:J3VJGi1gvo0JwZ/P1/Yc/8p63SoW98B5dHkYDmpgvvU=
 github.com/wlynxg/anet v0.0.5/go.mod h1:eay5PRQr7fIVAMbTbchTnO9gG65Hg/uYGdc7mguHxoA=
 github.com/zeebo/assert v1.1.0 h1:hU1L1vLTHsnO8x8c9KAR5GmM5QscxHg5RNU5z5qbUWY=
