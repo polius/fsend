@@ -35,7 +35,7 @@ func sendLAN(ctx context.Context, opts SendOptions, mode wire.TransferMode, sour
 	if err != nil {
 		return nil, err
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 	ann, err := landisc.Announce(shareCode, epoch, nil)
 	if err != nil {
 		return nil, err

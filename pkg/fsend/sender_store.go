@@ -72,7 +72,7 @@ func senderStateLoad(serverKey, code string) (SenderRecord, bool) {
 }
 
 func senderStateSave(serverKey, serverRaw, code string, key resume.Key, sources []transfer.Source) {
-	b, err := json.Marshal(SenderRecord{
+	b, err := json.Marshal(SenderRecord{ //nolint:gosec // G117: the PAKE resume key must persist for reload resume.
 		Code:       code,
 		Server:     serverRaw,
 		Rendezvous: key.Rendezvous,

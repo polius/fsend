@@ -50,7 +50,7 @@ func (cc *countingConn) add(n int) {
 	conns := append([]*countingConn(nil), cc.c.conns...)
 	cc.c.mu.Unlock()
 	for _, c := range conns {
-		_ = c.PacketConn.Close()
+		_ = c.Close()
 	}
 }
 
@@ -95,7 +95,6 @@ type memPartialWriter struct {
 	sink *memResumableSink
 	path string
 	meta fsend.FileInfo
-	key  string
 	buf  []byte
 }
 
@@ -141,10 +140,6 @@ func newMemResumableSink(failAfter int) *memResumableSink {
 		completed: make(map[string][]byte),
 		failAfter: failAfter,
 	}
-}
-
-func keyFor(size uint64, mod int64) string {
-	return time.Unix(mod, 0).String() + ":" + string(rune(size))
 }
 
 func (s *memResumableSink) OpenDir(string) error { return nil }

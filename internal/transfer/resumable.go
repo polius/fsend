@@ -224,7 +224,7 @@ func recvFilesResumable(ctx context.Context, s *Streams, hello *wire.SenderHello
 	}
 	if expected > 0 {
 		v, derr := receiveResumableData(ctx, s, sink, opts, byIndex, allowed, expected)
-		verified += uint32(v)
+		verified += v
 		if derr != nil {
 			return derr
 		}
@@ -235,12 +235,12 @@ func recvFilesResumable(ctx context.Context, s *Streams, hello *wire.SenderHello
 	return sink.Finish()
 }
 
-func receiveResumableData(ctx context.Context, s *Streams, sink ResumableSink, opts RecvOptions, byIndex map[uint32]*resumablePlan, allowed map[uint32]bool, expected int) (int, error) {
+func receiveResumableData(ctx context.Context, s *Streams, sink ResumableSink, opts RecvOptions, byIndex map[uint32]*resumablePlan, allowed map[uint32]bool, expected int) (uint32, error) {
 	in := make(chan inChunk, 4)
 	stop := make(chan struct{})
 	go readChunks(s.Data, in, stop)
 	var cur *resumableFile
-	verified := 0
+	var verified uint32
 	done := make(map[uint32]bool, expected)
 	defer func() {
 		close(stop)

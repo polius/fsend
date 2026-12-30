@@ -28,6 +28,7 @@ import (
 
 	"github.com/polius/fsend/internal/code"
 	"github.com/polius/fsend/internal/config"
+	"github.com/polius/fsend/internal/conv"
 	"github.com/polius/fsend/internal/fserrors"
 	"github.com/polius/fsend/internal/quicconn"
 	"github.com/polius/fsend/internal/relay"
@@ -745,7 +746,7 @@ func buildTransferSources(files []FileSource, pathByIndex map[uint32]string, siz
 	for i, p := range all {
 		if _, isDir := dirs[p]; isDir {
 			out = append(out, transfer.Source{Entry: wire.ListingEntry{
-				Index:        uint32(len(out)),
+				Index:        uint32(len(out)), //nolint:gosec // bounded by the in-memory source listing
 				RelativePath: p,
 				Type:         wire.EntryDir,
 				Mode:         0o755,
@@ -758,7 +759,7 @@ func buildTransferSources(files []FileSource, pathByIndex map[uint32]string, siz
 		}
 		out = append(out, transfer.Source{
 			Entry: wire.ListingEntry{
-				Index:        uint32(len(out)),
+				Index:        uint32(len(out)), //nolint:gosec // bounded by the in-memory source listing
 				RelativePath: p,
 				Size:         f.Size,
 				ModTimeSec:   f.ModTime,
@@ -907,7 +908,7 @@ func (st *receiveState) addFileDone(path string) {
 	size := offerSize(st.offer, path)
 	if size == 0 {
 		if fi, err := os.Stat(path); err == nil {
-			size = uint64(fi.Size())
+			size = conv.Uint64(fi.Size())
 		}
 	}
 	st.filesByPath[path] = FileInfo{Path: path, Size: size}
@@ -1372,7 +1373,7 @@ func (rw *receiverWriter) Write(p []byte) (int, error) {
 	switch mode {
 	case "text":
 		n, err := rw.textBuf.Write(p)
-		rw.emitProgress("", uint64(n), 0)
+		rw.emitProgress("", conv.Uint64(int64(n)), 0)
 		return n, err
 	case "raw":
 		rw.mu.Lock()
@@ -1455,7 +1456,7 @@ func (rw *receiverWriter) readTar(pr *io.PipeReader) {
 				return
 			}
 		case tar.TypeReg:
-			w, err := rw.sink.OpenFile(name, uint64(hdr.Size), hdr.ModTime.Unix())
+			w, err := rw.sink.OpenFile(name, conv.Uint64(hdr.Size), hdr.ModTime.Unix())
 			if err != nil {
 				rw.setError(err)
 				_ = pr.CloseWithError(err)
@@ -1463,7 +1464,7 @@ func (rw *receiverWriter) readTar(pr *io.PipeReader) {
 			}
 			rw.mu.Lock()
 			rw.current = name
-			rw.curTotal = uint64(hdr.Size)
+			rw.curTotal = conv.Uint64(hdr.Size)
 			rw.curDone = 0
 			rw.mu.Unlock()
 			buf := make([]byte, 64*1024)
@@ -1476,8 +1477,8 @@ func (rw *receiverWriter) readTar(pr *io.PipeReader) {
 						rw.setError(werr)
 						return
 					}
-					written += uint64(n)
-					rw.emitProgress(name, uint64(n), uint64(hdr.Size))
+					written += conv.Uint64(int64(n))
+					rw.emitProgress(name, conv.Uint64(int64(n)), conv.Uint64(hdr.Size))
 				}
 				if rerr == io.EOF {
 					break
