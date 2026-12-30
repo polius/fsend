@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/ice/v4"
 	"github.com/quic-go/quic-go"
 
 	"github.com/polius/fsend/internal/fserrors"
@@ -182,6 +183,7 @@ func TestIsTransient_Classification(t *testing.T) {
 			fmt.Errorf("wire: writing chunk payload: %w", &quic.StreamError{StreamID: 3, Remote: true}), true},
 		{"quic_stream_cancel_typed_local_not_transient",
 			&quic.StreamError{StreamID: 3, Remote: false}, false},
+		{"ice_agent_closed_transient", fmt.Errorf("wire: writing chunk: %w", ice.ErrClosed), true},
 
 		// pion/ice STUN-demux false positive: a QUIC datagram's encrypted
 		// bytes 4..7 randomly matched the STUN magic cookie, so

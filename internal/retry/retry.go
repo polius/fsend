@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pion/ice/v4"
 	"github.com/quic-go/quic-go"
 
 	"github.com/polius/fsend/internal/fserrors"
@@ -169,6 +170,11 @@ func IsTransient(err error) bool {
 		return true
 	}
 	if errors.Is(err, fserrors.ErrConnectFailed) {
+		return true
+	}
+	// ICE returns ErrClosed when its agent is torn down by a transport drop;
+	// a fresh attempt creates a new agent.
+	if errors.Is(err, ice.ErrClosed) {
 		return true
 	}
 	// A network change (Wi-Fi roam, sleep, VPN reconnect) briefly leaves no

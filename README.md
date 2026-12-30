@@ -268,6 +268,7 @@ The whole threat model is in [Security](docs/security.md).
 | [FAQ](docs/faq.md) | Short answers: privacy, routes and ports, speed, updating |
 | [Troubleshooting](docs/troubleshooting.md) | Common errors and what to do about them |
 | [Version compatibility](docs/compatibility.md) | Which versions work together; release notes on [GitHub Releases](https://github.com/polius/fsend/releases) |
+| [Go API](docs/go-api.md) | Embed fsend in Go, mobile and desktop apps |
 | [Development](docs/development.md) | Build and test from source |
 
 ## Contributing

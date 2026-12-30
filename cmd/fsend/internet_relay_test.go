@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/polius/fsend/internal/session"
+)
 
 // TestValidateRelayAddr covers the B5 SSRF-ish guard on the server-chosen
 // relay address: the same host as the signaling server is always trusted (the
@@ -38,9 +42,9 @@ func TestValidateRelayAddr(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validateRelayAddr(tc.relayAddr, tc.serverHost)
+			err := session.ValidateRelayAddr(tc.relayAddr, tc.serverHost)
 			if (err != nil) != tc.wantErr {
-				t.Errorf("validateRelayAddr(%q, %q) err = %v, wantErr = %v",
+				t.Errorf("session.ValidateRelayAddr(%q, %q) err = %v, wantErr = %v",
 					tc.relayAddr, tc.serverHost, err, tc.wantErr)
 			}
 		})

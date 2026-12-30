@@ -11,6 +11,7 @@ import (
 
 	"github.com/polius/fsend/internal/fserrors"
 	"github.com/polius/fsend/internal/server"
+	"github.com/polius/fsend/internal/session"
 	"github.com/polius/fsend/internal/signaling"
 )
 
@@ -28,8 +29,8 @@ func TestAllocAndDialRelay_ForwardingDisabled(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	_, _, err := allocAndDialRelay(context.Background(),
-		signaling.New(ts.URL, "test"), "sid", "role")
+	_, _, err := session.AllocateAndDialRelay(context.Background(),
+		signaling.New(ts.URL, "test"), "sid", "role", session.DefaultRelayOptions())
 	if !errors.Is(err, fserrors.ErrConnectFailed) {
 		t.Fatalf("err = %v, want ErrConnectFailed", err)
 	}
