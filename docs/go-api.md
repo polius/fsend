@@ -7,17 +7,15 @@ direct path, relay fallback, LAN discovery and resume engine as the CLI.
 
 ## Install
 
-Pin an exact released version in your application's `go.mod`:
+Install the latest released version:
 
 ```sh
-go get github.com/polius/fsend/pkg/fsend@vX.Y.Z
+go get github.com/polius/fsend/pkg/fsend@latest
 ```
 
-This records the pinned module version and checksum:
-
-```go
-require github.com/polius/fsend vX.Y.Z
-```
+`@latest` selects the newest tagged release (not `main`) and records that exact
+version in your application's `go.mod` and `go.sum`, so subsequent builds are
+pinned and reproducible.
 
 Then import the package by its module path:
 
@@ -26,10 +24,7 @@ import "github.com/polius/fsend/pkg/fsend"
 ```
 
 The import path itself is versionless because Go modules resolve the version
-from `go.mod` (and `go.sum`), not from the import string. With the version
-pinned as above, builds use exactly `vX.Y.Z` and never track `main`. Avoid
-branch targets, `replace` directives pointing at a checkout, or `go get -u`
-in production unless you intend to upgrade.
+from `go.mod` (and `go.sum`), not from the import string.
 
 See the API reference at
 [pkg.go.dev/github.com/polius/fsend/pkg/fsend](https://pkg.go.dev/github.com/polius/fsend/pkg/fsend).
