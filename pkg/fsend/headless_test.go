@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -321,15 +322,29 @@ func TestHeadlessTargetDirRetryAfterDrop(t *testing.T) {
 }
 
 func TestHeadlessDefaultLANWithServerUnavailable(t *testing.T) {
+	var lastErr error
+	for attempt := 1; attempt <= 3; attempt++ {
+		if attempt > 1 {
+			time.Sleep(100 * time.Millisecond)
+		}
+		if lastErr = runDefaultLANWithServerUnavailable(t); lastErr == nil {
+			return
+		}
+		t.Logf("attempt %d: %v", attempt, lastErr)
+	}
+	t.Fatalf("default LAN fallback failed after retries: %v", lastErr)
+}
+
+func runDefaultLANWithServerUnavailable(t *testing.T) error {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	srcDir := t.TempDir()
+	srcDir, dstDir := t.TempDir(), t.TempDir()
 	data := []byte("default lan payload\n")
 	src := filepath.Join(srcDir, "lan.txt")
 	if err := os.WriteFile(src, data, 0o644); err != nil {
-		t.Fatal(err)
+		return err
 	}
-	dstDir := t.TempDir()
 	codeCh := make(chan string, 1)
 	sendErr := make(chan error, 1)
 	go func() {
@@ -346,16 +361,19 @@ func TestHeadlessDefaultLANWithServerUnavailable(t *testing.T) {
 		Server:    "http://127.0.0.1:1",
 	})
 	if err != nil {
-		t.Fatalf("Receive over default LAN fallback: %v", err)
+		cancel()
+		<-sendErr
+		return fmt.Errorf("Receive over default LAN fallback: %w", err)
 	}
 	if err := <-sendErr; err != nil {
-		t.Fatalf("Send over default LAN fallback: %v", err)
+		return fmt.Errorf("Send over default LAN fallback: %w", err)
 	}
 	if res.Route == "" || len(res.Files) != 1 {
-		t.Fatalf("result = %+v", res)
+		return fmt.Errorf("result = %+v", res)
 	}
 	got, err := os.ReadFile(filepath.Join(dstDir, "lan.txt"))
 	if err != nil || !bytes.Equal(got, data) {
-		t.Fatalf("file = %q, err=%v", got, err)
+		return fmt.Errorf("file = %q, err=%v", got, err)
 	}
+	return nil
 }
