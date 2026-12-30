@@ -5,9 +5,29 @@ applications, mobile bindings and desktop GUIs without invoking the CLI or
 embedding a browser runtime. It uses the same protocol, crypto, ICE/QUIC
 direct path, relay fallback, LAN discovery and resume engine as the CLI.
 
+## Install
+
+Install the latest released version (the release must include `pkg/fsend`):
+
+```sh
+go get github.com/polius/fsend/pkg/fsend@latest
+```
+
+For reproducible builds, pin a release version:
+
+```sh
+go get github.com/polius/fsend/pkg/fsend@vX.Y.Z
+```
+
+Then import the package by its module path. The import path itself is
+versionless: Go resolves the version through your application's `go.mod`.
+
 ```go
 import "github.com/polius/fsend/pkg/fsend"
 ```
+
+See the API reference at
+[pkg.go.dev/github.com/polius/fsend/pkg/fsend](https://pkg.go.dev/github.com/polius/fsend/pkg/fsend).
 
 ## Send files or folders
 
