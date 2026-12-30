@@ -15,6 +15,7 @@ import (
 
 	"github.com/polius/fsend/internal/config"
 	"github.com/polius/fsend/internal/connpath"
+	"github.com/polius/fsend/internal/display"
 	"github.com/polius/fsend/internal/fserrors"
 	"github.com/polius/fsend/internal/signaling"
 	"github.com/polius/fsend/internal/transfer"
@@ -129,14 +130,14 @@ func TestSanitizeRemote(t *testing.T) {
 func TestIsBidi(t *testing.T) {
 	bidi := []rune{0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069, 0x200E, 0x200F}
 	for _, r := range bidi {
-		if !isBidi(r) {
-			t.Errorf("isBidi(%U) = false, want true", r)
+		if !display.IsBidi(r) {
+			t.Errorf("IsBidi(%U) = false, want true", r)
 		}
 	}
 	safe := []rune{'a', '0', ' ', 0x4E2D /* CJK */, 0x1F600 /* emoji */}
 	for _, r := range safe {
-		if isBidi(r) {
-			t.Errorf("isBidi(%U) = true, want false", r)
+		if display.IsBidi(r) {
+			t.Errorf("IsBidi(%U) = true, want false", r)
 		}
 	}
 }
