@@ -7,24 +7,16 @@ direct path, relay fallback, LAN discovery and resume engine as the CLI.
 
 ## Install
 
-Install the latest released version:
-
 ```sh
 go get github.com/polius/fsend/pkg/fsend@latest
 ```
 
-`@latest` selects the newest tagged release (not `main`) and records that exact
-version in your application's `go.mod` and `go.sum`, so subsequent builds are
-pinned and reproducible.
-
-Then import the package by its module path:
+Then import it by module path (the import is versionless; `go.mod` pins the
+release):
 
 ```go
 import "github.com/polius/fsend/pkg/fsend"
 ```
-
-The import path itself is versionless because Go modules resolve the version
-from `go.mod` (and `go.sum`), not from the import string.
 
 See the API reference at
 [pkg.go.dev/github.com/polius/fsend/pkg/fsend](https://pkg.go.dev/github.com/polius/fsend/pkg/fsend).
@@ -58,7 +50,7 @@ fmt.Println("sent", res.Code, "to", res.Peer, res.VerifiedFiles, "verified files
 ```
 
 Folders are sent with their relative tree. `Paths` can contain multiple files
-and folders. `Paths` and `Stream` are mutually exclusive.
+and folders and is mutually exclusive with `Stream`.
 
 ## Send text or a stream
 
@@ -78,14 +70,14 @@ go func() {
 fmt.Println("share code:", <-codeCh)
 ```
 
-`fsend.SendText(ctx, text, opts)` is a shorthand for the text case. Use
-`Stream` with `IsText: false` for an opaque byte stream.
+`fsend.SendText(ctx, text, opts)` is shorthand for the text case. Use `Stream`
+with `IsText: false` for an opaque byte stream.
 
 ## Receive files
 
 ```go
 res, err := fsend.Receive(ctx, fsend.ReceiveOptions{
-    Code:           code,
+    Code:           code, // share code from the sender
     TargetDir:      "/path/to/downloads",
     Server:         "https://fsend.example",
     ServerPassword: os.Getenv("FSEND_SERVER_PASSWORD"),
@@ -96,7 +88,7 @@ res, err := fsend.Receive(ctx, fsend.ReceiveOptions{
         return true
     },
     PromptPassword: func(attempt int) (string, error) {
-        return promptForPassphrase(attempt)
+        return promptForPassphrase(attempt) // provided by your app
     },
     OnProgress: func(p fsend.Progress) {
         fmt.Printf("%s: %d/%d bytes\n", p.Path, p.Transferred, p.Total)
@@ -110,19 +102,8 @@ fmt.Println("received", len(res.Files), "files from", res.Peer, "over", res.Rout
 
 `Accept` may inspect `Offer.Files` (path, size and classification status:
 `"new"`, `"identical"`, `"differs"`, `"resume"` or `"refused"`), `Text`,
-`TotalBytes`, `Peer`, `Route` and `HasPassword` before accepting. `Overwrite`
-replaces conflicting files instead of keeping both copies.
-
-Callbacks run in sequence on the goroutine running `Send` or `Receive`.
-`Accept` and `PromptPassword` are synchronous and may block for user input; the
-transfer waits for them and stops when `ctx` is cancelled. Notification
-callbacks (`OnCode`, `OnPeer`, `OnProgress`, `OnText`) should return promptly
-and must not call `Send` or `Receive` recursively. Use your own synchronization
-if they read state shared with other goroutines.
-
-Peer-supplied display strings exposed through `Offer`, `Progress` and the
-`Peer`/`DisplayName` fields are sanitized: control characters, Unicode format
-characters and bidirectional overrides are stripped before your UI sees them.
+`TotalBytes`, `Peer`, `Route` and `HasPassword`. `Overwrite` replaces conflicting
+files instead of keeping both copies.
 
 ## Receive text or a stream
 
@@ -135,61 +116,55 @@ res, err := fsend.Receive(ctx, fsend.ReceiveOptions{
     Code:   code,
     Sink:   &text,
     Server: "https://fsend.example",
-    OnText: func(s string) { fmt.Println("received text:", s) },
 })
 if err != nil {
     log.Fatal(err)
 }
-fmt.Println(text.String(), res.Text)
+fmt.Print(text.String()) // for text transfers res.Text holds the same string
 ```
 
-Use a file or `io.Writer` as `Sink` for non-text streams. `Receive` writes
-files into `TargetDir` when `Sink` is nil; `TargetDir` and `Sink` are mutually
-exclusive.
+`OnText` also delivers decoded text payloads. `TargetDir` and `Sink` are
+mutually exclusive.
 
-## LAN discovery and fallback
+## LAN discovery and `LocalOnly`
 
 By default, `Send` announces the share code on the local network over mDNS
-while also pairing through the configured server. `Receive` probes the local
-network first and falls back to the server, then relay, when no LAN sender is
-found.
+while also pairing through the configured server; `Receive` probes the local
+network first and falls back to the server, then relay.
 
-Use `LocalOnly: true` when the transfer must never contact a pairing server.
-
-## Local network only
-
-Set `LocalOnly: true` on both `Send` and `Receive` to use LAN mDNS discovery
-and QUIC without contacting any pairing server:
+Set `LocalOnly: true` on both sides to use LAN mDNS and QUIC without contacting
+any pairing server:
 
 ```go
 // sender
-fsend.Send(ctx, fsend.SendOptions{
-    Paths:     []string{"/path/to/file"},
-    LocalOnly: true,
-    OnCode:    showCode,
-})
+fsend.Send(ctx, fsend.SendOptions{Paths: []string{"/path/to/file"}, LocalOnly: true, OnCode: showCode})
 
 // receiver
-fsend.Receive(ctx, fsend.ReceiveOptions{
-    Code:      code,
-    TargetDir: "/path/to/downloads",
-    LocalOnly: true,
-})
+fsend.Receive(ctx, fsend.ReceiveOptions{Code: code, TargetDir: "/path/to/downloads", LocalOnly: true})
 ```
 
-## Passwords, cancellation and retries
+## Callbacks and sanitization
 
-- `Password` enables the sender's extra Argon2id + PSK passphrase check.
-- `PromptPassword` is called by `Receive` when a passphrase is required or rejected.
-- Cancel by cancelling `ctx`; active sockets and operations stop promptly.
-- File transfers retry and resume automatically on transient drops within the
-  same `Receive` call: partial files stay under `TargetDir` and are reused by
-  the next attempt.
+Callbacks run in sequence on the goroutine running `Send` or `Receive`.
+`Accept` and `PromptPassword` are synchronous and may block for user input; the
+transfer waits for them and stops when `ctx` is cancelled. Notification
+callbacks (`OnCode`, `OnPeer`, `OnProgress`, `OnText`) should return promptly
+and must not call `Send` or `Receive` recursively. Use your own synchronization
+if they read state shared with other goroutines.
 
-## Errors
+Peer-supplied display strings exposed through `Offer`, `Progress` and the
+`Peer`/`DisplayName` fields are sanitized: control characters, Unicode format
+characters and bidirectional overrides are stripped before your UI sees them.
 
-`Send`, `SendText` and `Receive` return wrapped sentinel errors that can be
-matched with `errors.Is`:
+## Passwords, cancellation, retries and errors
+
+- `Password` enables the sender's Argon2id + PSK passphrase check;
+  `PromptPassword` is called by `Receive` when a passphrase is required or
+  rejected.
+- Cancel through `ctx`; active sockets and operations stop promptly.
+- Transient file-transfer drops retry and resume within the same `Receive`
+  call: partial files stay under `TargetDir` and are reused by the next attempt.
+- Errors wrap exported sentinels, usable with `errors.Is`:
 
 ```go
 if errors.Is(err, fsend.ErrServerAuthRequired) {
@@ -197,28 +172,8 @@ if errors.Is(err, fsend.ErrServerAuthRequired) {
 }
 ```
 
-Exported sentinels cover invalid codes, server and pairing failures
-(`ErrServerUnreachable`, `ErrServerAuthRequired`, `ErrRateLimited`,
-`ErrCodeNotFound`, `ErrCodeAlreadyClaimed`, `ErrSessionExpired`,
-`ErrTooManyPairingFailures`), transfer outcomes (`ErrReceiverDeclined`,
-`ErrWrongPassword`, `ErrPasswordRequired`, `ErrPeerCancelled`,
-`ErrPeerAuthFailed`, `ErrTransientFailure`, `ErrConnectFailed`), and file
-errors (`ErrUsage`, `ErrTargetExists`, `ErrPathTraversal`, `ErrHashMismatch`,
-`ErrDiskFull`, `ErrWriteFailed`, `ErrReadFailed`). See the package reference
-for the full list. Cancelling `ctx` returns `context.Canceled` or
-`context.DeadlineExceeded`.
-
-## Testing
-
-```sh
-go test ./pkg/fsend
-go test ./test/e2e -run 'Headless'
-```
-
-The package tests cover paths/target directories, streams/sinks, LAN-only
-transfers, server/transfer passwords and prompt retries, overwrite conflicts,
-declined offers, callback cancellation, option validation, metadata
-sanitization and retry/resume after a dropped connection. The E2E tests run
-the Go API against the built CLI binary in both directions for files, raw
-streams and text, password prompts, overwrite conflicts, declines, server
-fallback and `LocalOnly`.
+Common sentinels include `ErrServerUnreachable`, `ErrServerAuthRequired`,
+`ErrCodeNotFound`, `ErrReceiverDeclined`, `ErrWrongPassword`, `ErrPasswordRequired`,
+`ErrTransientFailure`, `ErrConnectFailed`, `ErrTargetExists`, `ErrUsage` and
+`ErrInvalidCodeFormat`. See the package reference for the full list. Cancelling
+`ctx` returns `context.Canceled` or `context.DeadlineExceeded`.
