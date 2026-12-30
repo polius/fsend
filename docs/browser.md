@@ -197,6 +197,43 @@ browser sender reload resume after re-supplying the file, memory sink fallback,
 File System Access delivery, cancellation of waiting sends and active receives
 with cleanup, and the worker-isolated engine.
 
+## Headless Go API
+
+Native Go, mobile and desktop clients can embed the same engine without the
+CLI or JS bridge:
+
+```go
+res, err := fsend.Send(ctx, fsend.SendOptions{
+    Paths:          []string{"/path/to/file-or-folder"},
+    Server:         "https://fsend.example",
+    ServerPassword: "optional",
+    Password:       "optional-transfer-password",
+    LocalOnly:      false, // true: LAN mDNS only, no server
+    OnCode:         func(code string) {},
+    OnPeer:         func(peer, route string, accepted bool) {},
+    OnProgress:     func(p fsend.Progress) {},
+})
+
+recv, err := fsend.Receive(ctx, fsend.ReceiveOptions{
+    Code:           code,
+    TargetDir:      "/path/to/downloads", // or Sink: io.Writer
+    PromptPassword: func(attempt int) (string, error) { return "", nil },
+    Overwrite:      false,
+    Accept:         func(offer fsend.Offer) bool { return true },
+    OnProgress:     func(p fsend.Progress) {},
+})
+```
+
+- `Send` accepts `Paths` or a raw `Stream`.
+- `Receive` writes into `TargetDir` or streams to `Sink io.Writer`.
+- `ValidateCode` / `GenerateCode` are available for UIs.
+- `Offer` includes peer, display name, route, password presence, files,
+  statuses and total bytes; results include peer, route, file/byte/verified
+  counts.
+- `LocalOnly` uses LAN mDNS + QUIC and never contacts a server.
+- Browser/advanced embedders use the lower-level `FileSource`, `FileSink` and
+  `ResumableSink` hooks; the JS library uses these behind `new FSend()`.
+
 ## Current limitations
 
 - A browser sender page reload cannot reopen the old `File` object by itself;

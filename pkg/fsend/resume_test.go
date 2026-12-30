@@ -246,7 +246,7 @@ func TestResumableRetryAfterDrop(t *testing.T) {
 		Code:           <-codeCh,
 		Server:         serverURL,
 		ServerPassword: "resume-test-password-1234",
-		Sink:           newMemSink(),
+		FileSink:       newMemSink(),
 		ResumableSink:  sink,
 	})
 	if err != nil {

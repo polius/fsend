@@ -186,7 +186,7 @@ type jsSink struct {
 	obj js.Value
 }
 
-func NewJSSink(obj js.Value) Sink { return &jsSink{obj: obj} }
+func NewJSSink(obj js.Value) FileSink { return &jsSink{obj: obj} }
 
 func (s *jsSink) OpenDir(path string) error {
 	_, err := callAwait(s.obj, "openDir", path)

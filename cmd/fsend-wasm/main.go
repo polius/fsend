@@ -163,7 +163,7 @@ func startReceive(_ js.Value, args []js.Value) any {
 			ServerPassword: stringOpt(opts, "serverPassword"),
 			Password:       stringOpt(opts, "password"),
 			DeviceName:     stringOpt(opts, "deviceName"),
-			Sink:           fsend.NewJSSink(opts.Get("sink")),
+			FileSink:       fsend.NewJSSink(opts.Get("sink")),
 			ResumableSink:  fsend.NewJSResumableSink(opts.Get("sink")),
 			Accept: func(offer fsend.Offer) bool {
 				if accept.Type() != js.TypeFunction {
@@ -173,6 +173,11 @@ func startReceive(_ js.Value, args []js.Value) any {
 				obj.Set("text", offer.Text)
 				obj.Set("textSize", float64(offer.TextSize))
 				obj.Set("totalBytes", float64(offer.TotalBytes))
+				obj.Set("peer", offer.Peer)
+				obj.Set("displayName", offer.DisplayName)
+				obj.Set("route", offer.Route)
+				obj.Set("hasPassword", offer.HasPassword)
+				obj.Set("fileCount", offer.FileCount)
 				arr := js.Global().Get("Array").New(len(offer.Entries))
 				for i, e := range offer.Entries {
 					item := js.Global().Get("Object").New()
@@ -182,6 +187,15 @@ func startReceive(_ js.Value, args []js.Value) any {
 					arr.SetIndex(i, item)
 				}
 				obj.Set("entries", arr)
+				files := js.Global().Get("Array").New(len(offer.Files))
+				for i, f := range offer.Files {
+					item := js.Global().Get("Object").New()
+					item.Set("path", f.Path)
+					item.Set("size", float64(f.Size))
+					item.Set("status", f.Status)
+					files.SetIndex(i, item)
+				}
+				obj.Set("files", files)
 				ret := accept.Invoke(obj)
 				if ret.Type() == js.TypeObject {
 					if then := ret.Get("then"); then.Type() == js.TypeFunction {

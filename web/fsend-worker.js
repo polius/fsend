@@ -190,10 +190,20 @@ function acceptOffer(jobId, offer) {
     text: !!offer.text,
     textSize: Number(offer.textSize || 0),
     totalBytes: Number(offer.totalBytes || 0),
+    peer: String(offer.peer || ""),
+    displayName: String(offer.displayName || ""),
+    route: String(offer.route || ""),
+    hasPassword: !!offer.hasPassword,
+    fileCount: Number(offer.fileCount || 0),
     entries: Array.from(offer.entries || []).map((e) => ({
       path: String(e.path),
       kind: String(e.kind),
       size: Number(e.size || 0),
+    })),
+    files: Array.from(offer.files || []).map((f) => ({
+      path: String(f.path),
+      size: Number(f.size || 0),
+      status: String(f.status || ""),
     })),
   };
   return rpc(pendingAccept, "api-accept", { jobId, offer: obj }).then((res) => !!(res && res.accepted));

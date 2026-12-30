@@ -145,7 +145,7 @@ func TestSendReceiveText(t *testing.T) {
 		Server:         serverURL,
 		ServerPassword: serverPw,
 		DeviceName:     "receiver-test",
-		Sink:           sink,
+		FileSink:       sink,
 		Accept: func(o fsend.Offer) bool {
 			if !o.Text {
 				t.Errorf("offer = %+v, want text", o)
@@ -190,9 +190,9 @@ func TestSendReceiveFilesAndFolders(t *testing.T) {
 	sink := newMemSink()
 	var offered fsend.Offer
 	res, err := fsend.Receive(ctx, fsend.ReceiveOptions{
-		Code:   <-codeCh,
-		Server: serverURL,
-		Sink:   sink,
+		Code:     <-codeCh,
+		Server:   serverURL,
+		FileSink: sink,
 		Accept: func(o fsend.Offer) bool {
 			offered = o
 			return true
@@ -244,7 +244,7 @@ func TestSendReceiveSingleFile(t *testing.T) {
 		sendErr <- err
 	}()
 	sink := newMemSink()
-	res, err := fsend.Receive(ctx, fsend.ReceiveOptions{Code: <-codeCh, Server: serverURL, Sink: sink})
+	res, err := fsend.Receive(ctx, fsend.ReceiveOptions{Code: <-codeCh, Server: serverURL, FileSink: sink})
 	if err != nil {
 		t.Fatalf("Receive: %v", err)
 	}
@@ -263,8 +263,8 @@ func TestSendReceiveSingleFile(t *testing.T) {
 
 func TestReceiveRejectsInvalidCode(t *testing.T) {
 	_, err := fsend.Receive(context.Background(), fsend.ReceiveOptions{
-		Code: "not-a-code",
-		Sink: newMemSink(),
+		Code:     "not-a-code",
+		FileSink: newMemSink(),
 	})
 	if err == nil {
 		t.Fatal("expected invalid code error")
@@ -282,7 +282,7 @@ func TestServerPasswordRequired(t *testing.T) {
 	}
 	_, err = fsend.Receive(ctx, fsend.ReceiveOptions{
 		Code:           code,
-		Sink:           newMemSink(),
+		FileSink:       newMemSink(),
 		Server:         serverURL,
 		ServerPassword: "wrong-server-password-1234",
 	})
@@ -312,10 +312,10 @@ func TestReceiverDecline(t *testing.T) {
 		sendErr <- err
 	}()
 	_, err := fsend.Receive(ctx, fsend.ReceiveOptions{
-		Code:   <-codeCh,
-		Sink:   newMemSink(),
-		Server: serverURL,
-		Accept: func(fsend.Offer) bool { return false },
+		Code:     <-codeCh,
+		FileSink: newMemSink(),
+		Server:   serverURL,
+		Accept:   func(fsend.Offer) bool { return false },
 	})
 	if !errors.Is(err, fserrors.ErrReceiverDeclined) {
 		t.Fatalf("Receive declined = %v, want ErrReceiverDeclined", err)
