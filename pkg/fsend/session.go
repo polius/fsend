@@ -53,8 +53,10 @@ const DefaultServer = config.DefaultServer
 // SendOptions configures Send and SendText.
 type SendOptions struct {
 	// Paths names the local files or directories to transfer in file mode.
+	// Mutually exclusive with Stream.
 	Paths []string
-	// Stream supplies bytes for stream or text mode when Paths is empty.
+	// Stream supplies bytes for stream or text mode. Mutually exclusive with
+	// Paths.
 	Stream io.Reader
 	// IsText marks Stream as UTF-8 text rather than an opaque byte stream.
 	IsText bool
@@ -110,7 +112,7 @@ type Offer struct {
 	HasPassword bool        // sender requires Password or PromptPassword
 }
 
-// FileInfo describes one received file.
+// FileInfo describes one file completed during this Receive call.
 type FileInfo struct {
 	Path string // saved path under TargetDir
 	Size uint64
@@ -120,10 +122,11 @@ type FileInfo struct {
 type ReceiveOptions struct {
 	// Code is the sender's share code (for example "abc-defg-jkm").
 	Code string
-	// TargetDir is the directory where received files are written when Sink is nil.
+	// TargetDir is the directory where received files are written. Mutually
+	// exclusive with Sink.
 	TargetDir string
 	// Sink streams received bytes directly: raw bytes for one file/stream, or a
-	// tar archive for a folder/multiple files.
+	// tar archive for a folder/multiple files. Mutually exclusive with TargetDir.
 	Sink io.Writer
 	// Password supplies the sender's secondary transfer passphrase, if any.
 	Password string
@@ -154,11 +157,11 @@ type ReceiveOptions struct {
 
 // ReceiveResult reports the outcome of a completed Receive transfer.
 type ReceiveResult struct {
-	Files         []FileInfo // files saved under TargetDir
+	Files         []FileInfo // files completed on disk; files skipped as identical are omitted
 	Text          string     // decoded text payload, for text transfers
 	Peer          string     // sanitized sender device name
 	Route         string     // selected connection route
-	TotalBytes    uint64     // bytes written or offered when nothing moved
+	TotalBytes    uint64     // bytes written; offered bytes when nothing moved
 	VerifiedFiles int        // files whose content hash was verified
 }
 
@@ -228,6 +231,8 @@ func Send(ctx context.Context, opts SendOptions) (*SendResult, error) {
 		totalBytes  uint64
 	)
 	switch {
+	case len(opts.Paths) > 0 && opts.Stream != nil:
+		return nil, fmt.Errorf("%w: provide either Paths or Stream, not both", fserrors.ErrUsage)
 	case len(opts.Paths) > 0:
 		mode = wire.ModeFiles
 		walked, err := transfer.Walk(opts.Paths, nil, transfer.LinkPreserve)
@@ -374,6 +379,9 @@ func Receive(ctx context.Context, opts ReceiveOptions) (*ReceiveResult, error) {
 		return nil, fserrors.ErrInvalidCodeFormat
 	}
 	hasTarget := strings.TrimSpace(opts.TargetDir) != ""
+	if hasTarget && opts.Sink != nil {
+		return nil, fmt.Errorf("%w: provide either TargetDir or Sink, not both", fserrors.ErrUsage)
+	}
 	if !hasTarget && opts.Sink == nil {
 		return nil, fmt.Errorf("%w: TargetDir or Sink is required", fserrors.ErrUsage)
 	}

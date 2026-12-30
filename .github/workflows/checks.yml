@@ -351,7 +351,7 @@ jobs:
           go-version-file: go.mod
           cache: true
       - run: go test -count=1 -timeout 300s ./pkg/fsend
-      - run: go test -count=1 -timeout 300s ./test/e2e -run '^Test(HeadlessSenderCLIReceiver|CLISenderHeadlessReceiver)$'
+      - run: go test -count=1 -timeout 300s ./test/e2e -run 'Headless'
 
   # Lint the workflows themselves: actionlint for correctness, zizmor for
   # security (injection, permissions, unpinned actions, credential leaks).

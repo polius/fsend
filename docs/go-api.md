@@ -58,7 +58,7 @@ fmt.Println("sent", res.Code, "to", res.Peer, res.VerifiedFiles, "verified files
 ```
 
 Folders are sent with their relative tree. `Paths` can contain multiple files
-and folders.
+and folders. `Paths` and `Stream` are mutually exclusive.
 
 ## Send text or a stream
 
@@ -108,9 +108,10 @@ if err != nil {
 fmt.Println("received", len(res.Files), "files from", res.Peer, "over", res.Route)
 ```
 
-`Accept` may inspect `Offer.Files` (path, size and classification status),
-`Text`, `TotalBytes`, `Peer`, `Route` and `HasPassword` before accepting.
-`Overwrite` replaces conflicting files instead of keeping both copies.
+`Accept` may inspect `Offer.Files` (path, size and classification status:
+`"new"`, `"identical"`, `"differs"`, `"resume"` or `"refused"`), `Text`,
+`TotalBytes`, `Peer`, `Route` and `HasPassword` before accepting. `Overwrite`
+replaces conflicting files instead of keeping both copies.
 
 Callbacks run in sequence on the goroutine running `Send` or `Receive`.
 `Accept` and `PromptPassword` are synchronous and may block for user input; the
@@ -143,7 +144,8 @@ fmt.Println(text.String(), res.Text)
 ```
 
 Use a file or `io.Writer` as `Sink` for non-text streams. `Receive` writes
-files into `TargetDir` when `Sink` is nil.
+files into `TargetDir` when `Sink` is nil; `TargetDir` and `Sink` are mutually
+exclusive.
 
 ## LAN discovery and fallback
 
@@ -180,17 +182,43 @@ fsend.Receive(ctx, fsend.ReceiveOptions{
 - `Password` enables the sender's extra Argon2id + PSK passphrase check.
 - `PromptPassword` is called by `Receive` when a passphrase is required or rejected.
 - Cancel by cancelling `ctx`; active sockets and operations stop promptly.
-- File transfers retry and resume automatically on transient drops: partial
-  files stay under `TargetDir` and are reused by the next attempt.
+- File transfers retry and resume automatically on transient drops within the
+  same `Receive` call: partial files stay under `TargetDir` and are reused by
+  the next attempt.
+
+## Errors
+
+`Send`, `SendText` and `Receive` return wrapped sentinel errors that can be
+matched with `errors.Is`:
+
+```go
+if errors.Is(err, fsend.ErrServerAuthRequired) {
+    // ask the user for the server password
+}
+```
+
+Exported sentinels cover invalid codes, server and pairing failures
+(`ErrServerUnreachable`, `ErrServerAuthRequired`, `ErrRateLimited`,
+`ErrCodeNotFound`, `ErrCodeAlreadyClaimed`, `ErrSessionExpired`,
+`ErrTooManyPairingFailures`), transfer outcomes (`ErrReceiverDeclined`,
+`ErrWrongPassword`, `ErrPasswordRequired`, `ErrPeerCancelled`,
+`ErrPeerAuthFailed`, `ErrTransientFailure`, `ErrConnectFailed`), and file
+errors (`ErrUsage`, `ErrTargetExists`, `ErrPathTraversal`, `ErrHashMismatch`,
+`ErrDiskFull`, `ErrWriteFailed`, `ErrReadFailed`). See the package reference
+for the full list. Cancelling `ctx` returns `context.Canceled` or
+`context.DeadlineExceeded`.
 
 ## Testing
 
 ```sh
 go test ./pkg/fsend
-go test ./test/e2e -run '^Test(HeadlessSenderCLIReceiver|CLISenderHeadlessReceiver)$'
+go test ./test/e2e -run 'Headless'
 ```
 
 The package tests cover paths/target directories, streams/sinks, LAN-only
-transfers, server/transfer passwords, declined offers and retry/resume after
-a dropped connection. The E2E tests run the Go API against the built CLI
-binary in both directions.
+transfers, server/transfer passwords and prompt retries, overwrite conflicts,
+declined offers, callback cancellation, option validation, metadata
+sanitization and retry/resume after a dropped connection. The E2E tests run
+the Go API against the built CLI binary in both directions for files, raw
+streams and text, password prompts, overwrite conflicts, declines, server
+fallback and `LocalOnly`.

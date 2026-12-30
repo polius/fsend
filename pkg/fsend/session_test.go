@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/polius/fsend/internal/fserrors"
 	"github.com/polius/fsend/internal/relay"
 	"github.com/polius/fsend/internal/server"
 	"github.com/polius/fsend/pkg/fsend"
@@ -140,8 +139,8 @@ func TestReceiveRejectsInvalidCode(t *testing.T) {
 		Code:      "not-a-code",
 		TargetDir: t.TempDir(),
 	})
-	if err == nil {
-		t.Fatal("expected invalid code error")
+	if !errors.Is(err, fsend.ErrInvalidCodeFormat) {
+		t.Fatalf("invalid code error = %v, want ErrInvalidCodeFormat", err)
 	}
 }
 
@@ -160,14 +159,14 @@ func TestServerPasswordRequired(t *testing.T) {
 		Server:         serverURL,
 		ServerPassword: "wrong-server-password-1234",
 	})
-	if !errors.Is(err, fserrors.ErrServerAuthRequired) {
+	if !errors.Is(err, fsend.ErrServerAuthRequired) {
 		t.Fatalf("Receive with wrong server password = %v, want ErrServerAuthRequired", err)
 	}
 	_, err = fsend.SendText(ctx, "x", fsend.SendOptions{
 		Server:         serverURL,
 		ServerPassword: "wrong-server-password-1234",
 	})
-	if !errors.Is(err, fserrors.ErrServerAuthRequired) {
+	if !errors.Is(err, fsend.ErrServerAuthRequired) {
 		t.Fatalf("SendText with wrong server password = %v, want ErrServerAuthRequired", err)
 	}
 }
@@ -191,10 +190,10 @@ func TestReceiverDecline(t *testing.T) {
 		Server:    serverURL,
 		Accept:    func(fsend.Offer) bool { return false },
 	})
-	if !errors.Is(err, fserrors.ErrReceiverDeclined) {
+	if !errors.Is(err, fsend.ErrReceiverDeclined) {
 		t.Fatalf("Receive declined = %v, want ErrReceiverDeclined", err)
 	}
-	if err := <-sendErr; !errors.Is(err, fserrors.ErrReceiverDeclined) {
+	if err := <-sendErr; !errors.Is(err, fsend.ErrReceiverDeclined) {
 		t.Fatalf("Send = %v, want ErrReceiverDeclined", err)
 	}
 }
