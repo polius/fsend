@@ -582,14 +582,8 @@ try {
       });
       await senderReloaded;
       await senderPage.page.waitForFunction(() => !!window.fsend, undefined, { timeout: 30000 });
-      const pending = await senderPage.page.evaluate(() => window.fsend.pendingSends());
-      const pendingEntry = pending.find((p) => p.code === started.code);
-      assert.ok(pendingEntry, JSON.stringify(pending));
-      assert.equal(pendingEntry.files.length, 1, JSON.stringify(pendingEntry));
-      assert.equal(pendingEntry.files[0].path, senderName);
-      assert.equal(pendingEntry.files[0].size, senderSize);
       const resumed = await senderPage.page.evaluate(
-        async ({ code, serverURL, serverPassword, size, name, lastModified, seed }) => {
+        async ({ serverURL, serverPassword, size, name, lastModified, seed }) => {
           const data = new Uint8Array(size);
           let x = seed >>> 0;
           for (let i = 0; i < size; i += 4) {
@@ -605,7 +599,7 @@ try {
           const file = new File([data], name, { lastModified });
           window.__resumedDone = null;
           window.fsend
-            .resumeSend(code, file, {
+            .send(file, {
               server: serverURL,
               serverPassword,
               onCode: (c) => {
@@ -622,11 +616,10 @@ try {
           while (!window.__resumedDone && Date.now() - wait < 60000) {
             await new Promise((r) => setTimeout(r, 50));
           }
-          const remaining = await window.fsend.pendingSends();
-          return { done: window.__resumedDone, code: window.__resumedCode, remaining };
+          const pendingKeys = Object.keys(localStorage).filter((k) => k.startsWith("fsend.resume.sender."));
+          return { done: window.__resumedDone, code: window.__resumedCode, pendingKeys };
         },
         {
-          code: started.code,
           serverURL,
           serverPassword,
           size: senderSize,
@@ -637,13 +630,13 @@ try {
       );
       assert.equal(resumed.done?.ok, true, JSON.stringify(resumed));
       assert.equal(resumed.code, started.code);
-      assert.equal(resumed.remaining.some((p) => p.code === started.code), false, JSON.stringify(resumed.remaining));
+      assert.deepEqual(resumed.pendingKeys, []);
       const senderExit = await Promise.race([senderReceiver.exit, sleep(60000).then(() => ({ code: -1 }))]);
       assert.equal(senderExit.code, 0, senderReceiver.output());
       const received = path.join(senderOut, senderName);
       assert.equal(sha256(await fs.readFile(received)), started.hash);
       await senderPage.page.close();
-      console.log("ok: browser sender resumes after page reload with re-supplied file");
+      console.log("ok: browser sender transparently resumes after page reload with re-supplied file");
     }
 
     // CLI -> browser receiver page reload mid-transfer: the OPFS partial

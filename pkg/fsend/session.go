@@ -46,6 +46,7 @@ const (
 	sessionTimeout       = 3 * time.Second
 	webrtcConnectTimeout = 4 * time.Second
 	peerCancelGrace      = 250 * time.Millisecond
+	resumeReconnectWait  = 10 * time.Second
 	maxTransferAttempts  = 4
 )
 
@@ -340,6 +341,7 @@ func send(ctx context.Context, opts SendOptions, isText bool, files []FileSource
 	serverKey := signalingBaseURL(opts.Server)
 	shareCode := strings.ToLower(strings.TrimSpace(opts.ResumeCode))
 	firstPaired := false
+	resumedPending := false
 	var currentKey resume.Key
 	if shareCode != "" {
 		if err := code.Validate(shareCode); err != nil {
@@ -354,8 +356,9 @@ func send(ctx context.Context, opts SendOptions, isText bool, files []FileSource
 		}
 		currentKey = resume.Key{Rendezvous: rec.Rendezvous, Secret: rec.Secret}
 		firstPaired = true
-		// Refresh the recorded source metadata for the host's pending list.
-		senderStateSave(serverKey, shareCode, currentKey, sources)
+		resumedPending = true
+		// Refresh the recorded source metadata we match on after a reload.
+		senderStateSave(serverKey, opts.Server, shareCode, currentKey, sources)
 	} else {
 		shareCode, err = code.Generate()
 		if err != nil {
@@ -440,8 +443,8 @@ func send(ctx context.Context, opts SendOptions, isText bool, files []FileSource
 		// how long we wait for the receiver to come back.
 		waitCtx := ctx
 		cancelWait := func() {}
-		if attempt > 1 {
-			waitCtx, cancelWait = context.WithTimeout(ctx, resumeJoinBudget)
+		if attempt > 1 || resumedPending {
+			waitCtx, cancelWait = context.WithTimeout(ctx, resumeReconnectWait)
 		}
 		var waitErr error
 		for {
@@ -460,6 +463,23 @@ func send(ctx context.Context, opts SendOptions, isText bool, files []FileSource
 			if ctx.Err() != nil {
 				forgetSender()
 				return nil, ctx.Err()
+			}
+			if resumedPending && attempt == 1 && errors.Is(waitErr, context.DeadlineExceeded) {
+				// The interrupted send's receiver did not come back for the
+				// saved resume key. Fall back transparently to a fresh code
+				// rather than leaving the sender waiting forever.
+				forgetSender()
+				fresh, gerr := code.Generate()
+				if gerr != nil {
+					return nil, fmt.Errorf("generating code: %w", gerr)
+				}
+				shareCode = fresh
+				currentKey = resume.CodeKey(fresh)
+				firstPaired = false
+				resumedPending = false
+				lastErr = nil
+				attempt = 0
+				continue
 			}
 			if attempt > 1 && errors.Is(waitErr, context.DeadlineExceeded) {
 				if lastErr != nil {
@@ -505,9 +525,10 @@ func send(ctx context.Context, opts SendOptions, isText bool, files []FileSource
 				currentKey = resume.FromBinding(res.Streams.Binding)
 				firstPaired = true
 				if !isText {
-					senderStateSave(serverKey, shareCode, currentKey, sources)
+					senderStateSave(serverKey, opts.Server, shareCode, currentKey, sources)
 				}
 			}
+			resumedPending = false
 			var stream io.Reader
 			if isText {
 				stream = strings.NewReader(text)

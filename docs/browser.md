@@ -94,32 +94,34 @@ partials and resume key.
 `accept` may be synchronous or asynchronous. It runs on the main thread with
 the offer object; the engine waits for the Promise result.
 
-### Retrying an interrupted send after reload
+### Retrying after reload
 
-In-session sender reconnects happen automatically. A sender page reload loses
-the browser's `File` objects, so after reload the host re-acquires the same
-source files (for example by letting the user reselect them, or by reopening
-persistent File System Access handles) and resumes:
+Retries are transparent to the host API:
+
+- A network drop while the sender page stays open reconnects automatically.
+- After a sender page reload, the browser has lost the `File` objects. The
+  host just lets the user re-select the same files/folder (or reopen persistent
+  File System Access handles) and calls `fsend.send()` normally. The library
+  matches the interrupted send's persisted metadata (server, paths, sizes and
+  modification times), automatically reuses its share code and PAKE-derived
+  resume key, and the receiver reconnects to its existing partial.
 
 ```js
-const pending = await fsend.pendingSends();
-// [{ code, server, files: [{ path, size, modTime }], savedAt }]
-
-if (pending.length) {
-  const transfer = pending[0];
-  // host re-acquires the same file/folder selection
-  const { code } = await fsend.resumeSend(transfer.code, reselectedFiles, {
-    server: transfer.server,
-    onProgress: (p) => {},
-  });
-}
+// After reload + user re-selects the same files:
+await fsend.send(fileInput.files, {
+  server: "https://fsend.example",
+  onCode: (code) => {
+    // same code as before the reload if the receiver reconnected;
+    // a fresh code if the old receiver was gone
+  },
+  onProgress: (p) => {},
+});
 ```
 
-`pendingSends()` lists interrupted file/folder sends saved in this browser for
-up to 24 hours. `resumeSend()` reuses the original share code, source listing
-metadata and PAKE-derived resume key, so the receiver's existing partial and
-resume key reconnect without starting over. Pending state is removed on
-successful completion or explicit cancellation.
+Interrupted sender state is kept in this browser for up to 24 hours and is
+removed on completion or cancellation. If no receiver reconnects to the saved
+resume key within 10 seconds, the library falls back to a fresh send/code
+automatically.
 
 ### Automatic storage and delivery
 
@@ -147,12 +149,14 @@ For text transfers, only `result.text`/`onText` is used.
 - **Sender reconnect:** after a drop, the sender re-pairs on the PAKE-derived
   resume rendezvous and re-offers the files automatically while the page stays
   alive.
-- **Sender page reload:** interrupted file sends persist their share code and
-  resume key. The host can list them with `pendingSends()` and resume with
-  `resumeSend(code, reacquiredFiles)`. Plain browser `<input type="file">`
-  objects cannot be reopened automatically after a reload, so the host must
-  re-select files or reopen persistent File System Access handles. The CLI
-  sender resumes across process restarts from its original files.
+- **Sender page reload:** interrupted file sends persist their share code,
+  resume key and source metadata. Once the host re-supplies the same files
+  through a normal `send()` call, the library reuses that state automatically.
+  Plain browser `<input type="file">` objects cannot be reopened automatically
+  after a reload, so the host must re-select files or reopen persistent File
+  System Access handles. If the saved receiver does not reconnect within 10
+  seconds, the send falls back to a fresh code. The CLI sender resumes across
+  process restarts from its original files.
 - Progress/text/files streams that cannot be resumed are restarted or fail as
   appropriate; file/folder transfers use the resumable path.
 
@@ -196,9 +200,9 @@ with cleanup, and the worker-isolated engine.
 ## Current limitations
 
 - A browser sender page reload cannot reopen the old `File` object by itself;
-  the host re-supplies the sources through `resumeSend()` (see above). A send
-  interrupted before the first PAKE pairing has no persisted sender resume key
-  and must be restarted with a fresh code.
+  the host re-supplies the sources through a normal `send()` call (see above).
+  A send interrupted before the first PAKE pairing has no persisted sender
+  resume key and starts with a fresh code.
 - Direct fallback to the relay still works when ICE fails, including networks
   that block UDP.
 - A browser still needs a reachable signaling server; it cannot perform LAN

@@ -434,14 +434,56 @@ export async function createFSend(options = {}) {
     });
   };
 
-  const runSend = async (input, opts, resumeCode = "") => {
+  const findPendingSender = (server, files) => {
+    try {
+      const storage = globalThis.localStorage;
+      if (!storage) return "";
+      const wanted = files
+        .map((f) => ({
+          path: f.path,
+          size: Number(f.size || 0),
+          modTime: Math.floor(Number(f.lastModified || 0) / 1000),
+        }))
+        .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+      const wantedKey = JSON.stringify(wanted);
+      const now = Date.now();
+      let best = null;
+      const keys = [];
+      for (let i = 0; i < storage.length; i++) {
+        const key = storage.key(i);
+        if (key && key.startsWith(SENDER_RESUME_PREFIX)) keys.push(key);
+      }
+      for (const key of keys) {
+        try {
+          const rec = JSON.parse(storage.getItem(key) || "null");
+          if (!rec || typeof rec.code !== "string") continue;
+          if (rec.saved && now - rec.saved * 1000 > 24 * 60 * 60 * 1000) {
+            storage.removeItem(key);
+            continue;
+          }
+          if ((rec.server || "") !== server) continue;
+          const have = (rec.files || [])
+            .map((f) => ({ path: String(f.path), size: Number(f.size || 0), modTime: Number(f.modTime || 0) }))
+            .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+          if (JSON.stringify(have) !== wantedKey) continue;
+          if (!best || (rec.saved || 0) > (best.saved || 0)) best = rec;
+        } catch {}
+      }
+      return best ? best.code : "";
+    } catch {
+      return "";
+    }
+  };
+
+  const runSend = async (input, opts) => {
     let payload;
     if (typeof input === "string") {
-      if (resumeCode) throw new Error("fsend.resumeSend: files are required to resume a send");
       payload = { text: input, files: [] };
     } else {
       payload = { text: null, files: normalizeSources(input) };
     }
+    const server = opts.server ?? defaults.server;
+    const resumeCode = payload.files.length ? findPendingSender(server, payload.files) : "";
     if (opts.signal?.aborted) throw abortError();
     await ensureWorker();
     if (opts.signal?.aborted) throw abortError();
@@ -456,7 +498,7 @@ export async function createFSend(options = {}) {
           lastModified: f.lastModified,
           file: f.file,
         })),
-        server: opts.server ?? defaults.server,
+        server,
         serverPassword: opts.serverPassword ?? defaults.serverPassword,
         password: opts.password ?? "",
         deviceName: opts.deviceName ?? defaults.deviceName,
@@ -470,53 +512,6 @@ export async function createFSend(options = {}) {
   return {
     send(input, opts = {}) {
       return runSend(input, opts);
-    },
-
-    // Interrupted file sends saved by this browser. Each entry is
-    // { code, server, files: [{ path, size, modTime }], savedAt }.
-    async pendingSends() {
-      const out = [];
-      try {
-        const storage = globalThis.localStorage;
-        if (!storage) return out;
-        const keys = [];
-        for (let i = 0; i < storage.length; i++) {
-          const key = storage.key(i);
-          if (key && key.startsWith(SENDER_RESUME_PREFIX)) keys.push(key);
-        }
-        const now = Date.now();
-        for (const key of keys) {
-          try {
-            const rec = JSON.parse(storage.getItem(key) || "null");
-            if (!rec || typeof rec.code !== "string") continue;
-            if (rec.saved && now - rec.saved * 1000 > 24 * 60 * 60 * 1000) {
-              storage.removeItem(key);
-              continue;
-            }
-            out.push({
-              code: rec.code,
-              server: typeof rec.server === "string" ? rec.server : "",
-              files: Array.isArray(rec.files)
-                ? rec.files.map((f) => ({
-                    path: String(f.path),
-                    size: Number(f.size || 0),
-                    modTime: Number(f.modTime || 0),
-                  }))
-                : [],
-              savedAt: rec.saved ? rec.saved * 1000 : null,
-            });
-          } catch {}
-        }
-      } catch {}
-      out.sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
-      return out;
-    },
-
-    async resumeSend(code, input, opts = {}) {
-      if (typeof code !== "string" || !code.trim()) {
-        throw new Error("fsend.resumeSend: code is required");
-      }
-      return runSend(input, opts, code.trim().toLowerCase());
     },
 
     async receive(code, opts = {}) {

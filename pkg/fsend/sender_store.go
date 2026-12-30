@@ -71,10 +71,10 @@ func senderStateLoad(serverKey, code string) (SenderRecord, bool) {
 	return rec, true
 }
 
-func senderStateSave(serverKey, code string, key resume.Key, sources []transfer.Source) {
+func senderStateSave(serverKey, serverRaw, code string, key resume.Key, sources []transfer.Source) {
 	b, err := json.Marshal(SenderRecord{
 		Code:       code,
-		Server:     serverKey,
+		Server:     serverRaw,
 		Rendezvous: key.Rendezvous,
 		Secret:     key.Secret,
 		Saved:      time.Now().Unix(),
