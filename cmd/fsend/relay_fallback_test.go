@@ -34,6 +34,7 @@ type relayFixture struct {
 	receiver *server.JoinSessionResponse
 	wsOpens  *atomic.Int32 // WebSocket upgrades the server saw
 	wsFirst  *atomic.Int64 // when the first one arrived, UnixNano
+	opts     session.RelayOptions
 }
 
 func newRelayFixture(t *testing.T, withWS bool) *relayFixture {
@@ -41,9 +42,8 @@ func newRelayFixture(t *testing.T, withWS bool) *relayFixture {
 	// These tests pin the UDP-first order; the TCP-first default has its
 	// own test below.
 	t.Setenv("FSEND_RELAY_TRANSPORT", "udp")
-	old := relayUDPWait
-	relayUDPWait = 200 * time.Millisecond
-	t.Cleanup(func() { relayUDPWait = old })
+	opts := session.DefaultRelayOptions()
+	opts.UDPWait = 200 * time.Millisecond
 
 	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -91,7 +91,7 @@ func newRelayFixture(t *testing.T, withWS bool) *relayFixture {
 		t.Fatalf("Join: %v", err)
 	}
 	return &relayFixture{client: client, realUDP: udp.LocalAddr().String(), sender: created, receiver: joined,
-		wsOpens: &wsOpens, wsFirst: &wsFirst}
+		wsOpens: &wsOpens, wsFirst: &wsFirst, opts: opts}
 }
 
 // udpOnlyRelay hides the relay's WebSocket side, like a server that predates it.
@@ -106,7 +106,7 @@ func (f *relayFixture) dial(t *testing.T, sessionID, roleToken string, realUDP b
 	if realUDP {
 		alloc.RelayAddr = f.realUDP
 	}
-	return session.DialRelay(context.Background(), f.client, alloc, sessionID, roleToken, relayOptions())
+	return session.DialRelay(context.Background(), f.client, alloc, sessionID, roleToken, f.opts)
 }
 
 // TestDialRelay_UDPBlockedFallsBackToTCP: with UDP to the relay blocked,
@@ -148,10 +148,8 @@ func TestDialRelay_UDPBlockedFallsBackToTCP(t *testing.T) {
 // handshake on top of the whole UDP wait.
 func TestDialRelay_TCPFallbackOpensDuringTheUDPWait(t *testing.T) {
 	f := newRelayFixture(t, true)
-	relayUDPWait = 800 * time.Millisecond // the fixture restores it
-	old := relayTCPHeadStart
-	relayTCPHeadStart = 50 * time.Millisecond
-	t.Cleanup(func() { relayTCPHeadStart = old })
+	f.opts.UDPWait = 800 * time.Millisecond
+	f.opts.TCPHeadStart = 50 * time.Millisecond
 
 	start := time.Now()
 	pc, path, err := f.dial(t, f.sender.SessionID, f.sender.RoleToken, false)
@@ -163,13 +161,13 @@ func TestDialRelay_TCPFallbackOpensDuringTheUDPWait(t *testing.T) {
 		t.Fatalf("path = %q, want the TCP fallback", path.RelayAddr)
 	}
 	opened := time.Unix(0, f.wsFirst.Load()).Sub(start)
-	if f.wsOpens.Load() != 1 || opened >= relayUDPWait {
+	if f.wsOpens.Load() != 1 || opened >= f.opts.UDPWait {
 		t.Fatalf("WebSocket opened %d time(s), first %v after the start; want once, inside the %v UDP wait",
-			f.wsOpens.Load(), opened, relayUDPWait)
+			f.wsOpens.Load(), opened, f.opts.UDPWait)
 	}
 	// UDP still gets its whole wait: the fallback must not cut it short.
-	if took := time.Since(start); took < relayUDPWait {
-		t.Fatalf("dialRelay returned after %v, before the %v UDP wait ended", took, relayUDPWait)
+	if took := time.Since(start); took < f.opts.UDPWait {
+		t.Fatalf("dialRelay returned after %v, before the %v UDP wait ended", took, f.opts.UDPWait)
 	}
 }
 
@@ -185,7 +183,7 @@ func TestDialRelay_UDPAnswersWithoutOpeningTheFallback(t *testing.T) {
 	if strings.HasSuffix(path.RelayAddr, "over TCP") {
 		t.Fatalf("path = %q, want UDP", path.RelayAddr)
 	}
-	time.Sleep(relayTCPHeadStart + 200*time.Millisecond)
+	time.Sleep(f.opts.TCPHeadStart + 200*time.Millisecond)
 	if n := f.wsOpens.Load(); n != 0 {
 		t.Fatalf("the fallback's WebSocket was opened %d time(s) although UDP answered", n)
 	}

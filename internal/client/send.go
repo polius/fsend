@@ -68,28 +68,26 @@ type Notice struct {
 	ReceiverClose bool
 }
 
+// SendTiming overrides sender wait and retry timings. Zero values use the
+// shared defaults.
+type SendTiming struct {
+	PairTTL           time.Duration
+	ExpiryWarn        time.Duration
+	ServerRetryMax    time.Duration
+	WaitRetryStep     time.Duration
+	SessionWatchEvery time.Duration
+	SessionGoneGrace  time.Duration
+}
+
 // SendRequest is the policy input for a sender.
 type SendRequest struct {
-	Mode                 wire.TransferMode
-	PathMode             PathMode
-	NewSignaling         func() (*signaling.Client, error)
-	PairTTL              time.Duration
-	ExpiryWarn           time.Duration
-	ServerRetryMax       time.Duration
-	WaitRetryStep        time.Duration
-	MaxConsecFails       int
-	SessionWatchEvery    time.Duration
-	SessionGoneGrace     time.Duration
-	SessionDeleteTimeout time.Duration
-	FirstAcceptTimeout   time.Duration
-	ReacceptTimeout      time.Duration
-	ICEBudget            time.Duration
-	NoSrflxCutoff        time.Duration
-	PathDecisionWait     time.Duration
-	RelayOptions         session.RelayOptions
-	Debugf               func(format string, args ...any)
-	Hooks                SendHooks
-	DisableLAN           bool
+	Mode         wire.TransferMode
+	PathMode     PathMode
+	NewSignaling func() (*signaling.Client, error)
+	Timing       SendTiming
+	Debugf       func(format string, args ...any)
+	Hooks        SendHooks
+	DisableLAN   bool
 }
 
 // SendHooks are behavior callbacks. They do not know about terminal UI.
@@ -327,14 +325,8 @@ func runSendRound(ctx context.Context, req SendRequest, hooks SendHooks, sess *s
 		}()
 	}
 
-	ttl := req.PairTTL
-	if ttl <= 0 {
-		ttl = time.Hour
-	}
-	warn := req.ExpiryWarn
-	if warn <= 0 {
-		warn = 10 * time.Minute
-	}
+	ttl := durationOr(req.Timing.PairTTL, DefaultPairTTL)
+	warn := durationOr(req.Timing.ExpiryWarn, DefaultExpiryWarn)
 	deadline := time.Now().Add(ttl)
 	ttlTimer := time.NewTimer(ttl)
 	defer ttlTimer.Stop()
@@ -487,7 +479,7 @@ func runSendRound(ctx context.Context, req SendRequest, hooks SendHooks, sess *s
 	if winner.lan != nil {
 		defer winner.lan.cleanup()
 		err := runTransferLoop(ctx, req, hooks, pathInfo, winner.lan.firstRes, func(ctx context.Context) (*quicconn.AcceptResult, error) {
-			acceptCtx, cancel := context.WithTimeout(ctx, durationOr(req.ReacceptTimeout, 5*time.Second))
+			acceptCtx, cancel := context.WithTimeout(ctx, DefaultReacceptTimeout)
 			defer cancel()
 			res, err := session.AcceptCounting(acceptCtx, winner.lan.listener, "", nil)
 			if err != nil {
@@ -502,7 +494,7 @@ func runSendRound(ctx context.Context, req SendRequest, hooks SendHooks, sess *s
 	}
 	defer winner.server.cleanup()
 	err := runTransferLoop(ctx, req, hooks, pathInfo, winner.server.firstRes, func(ctx context.Context) (*quicconn.AcceptResult, error) {
-		acceptCtx, cancel := context.WithTimeout(ctx, durationOr(req.ReacceptTimeout, 5*time.Second))
+		acceptCtx, cancel := context.WithTimeout(ctx, DefaultReacceptTimeout)
 		defer cancel()
 		res, err := session.AcceptCounting(acceptCtx, winner.server.listener, "", nil)
 		if err != nil {
@@ -640,13 +632,13 @@ func pairInternet(ctx context.Context, req SendRequest, round *senderRound, budg
 		created, err := session.CreateWithRetry(ctx, client, key.Rendezvous, session.CreateOptions{
 			RetryTransient: onDown != nil,
 			OnDown:         onDown,
-			MaxDelay:       durationOr(req.ServerRetryMax, 30*time.Second),
+			MaxDelay:       durationOr(req.Timing.ServerRetryMax, defaultServerRetryMax),
 		})
 		if err != nil {
 			return nil, err
 		}
 		endSession := func() {
-			cctx, cancel := context.WithTimeout(context.Background(), durationOr(req.SessionDeleteTimeout, 3*time.Second))
+			cctx, cancel := context.WithTimeout(context.Background(), defaultSessionDeleteTimeout)
 			defer cancel()
 			if round.consumeCode() {
 				_ = client.Consume(cctx, created.SessionID, created.RoleToken)
@@ -655,10 +647,9 @@ func pairInternet(ctx context.Context, req SendRequest, round *senderRound, budg
 			}
 		}
 		waitResp, err := session.WaitForReceiver(ctx, client, created.Code, session.WaitOptions{
-			RetryStep:      durationOr(req.WaitRetryStep, 2*time.Second),
-			MaxDelay:       durationOr(req.ServerRetryMax, 30*time.Second),
-			MaxConsecFails: req.MaxConsecFails,
-			OnDown:         onDown,
+			RetryStep: durationOr(req.Timing.WaitRetryStep, defaultWaitRetryStep),
+			MaxDelay:  durationOr(req.Timing.ServerRetryMax, defaultServerRetryMax),
+			OnDown:    onDown,
 		})
 		if errors.Is(err, fserrors.ErrSessionExpired) && ctx.Err() == nil {
 			continue
@@ -684,7 +675,7 @@ func pairInternet(ctx context.Context, req SendRequest, round *senderRound, budg
 			}
 			return nil, err
 		}
-		acceptCtx, cancelAccept := context.WithTimeout(ctx, durationOr(req.FirstAcceptTimeout, 60*time.Second))
+		acceptCtx, cancelAccept := context.WithTimeout(ctx, defaultFirstAcceptTimeout)
 		watched := make(chan struct{})
 		go func() {
 			defer close(watched)
@@ -722,8 +713,8 @@ func pairInternet(ctx context.Context, req SendRequest, round *senderRound, budg
 }
 
 func watchSessionGone(ctx context.Context, client *signaling.Client, created *signaling.CreateResult, cancel context.CancelFunc, req SendRequest) {
-	every := durationOr(req.SessionWatchEvery, time.Second)
-	grace := durationOr(req.SessionGoneGrace, 2*time.Second)
+	every := durationOr(req.Timing.SessionWatchEvery, defaultSessionWatchEvery)
+	grace := durationOr(req.Timing.SessionGoneGrace, defaultSessionGoneGrace)
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -732,7 +723,7 @@ func watchSessionGone(ctx context.Context, client *signaling.Client, created *si
 			return
 		case <-t.C:
 		}
-		rctx, rcancel := context.WithTimeout(ctx, durationOr(req.SessionDeleteTimeout, 3*time.Second))
+		rctx, rcancel := context.WithTimeout(ctx, defaultSessionDeleteTimeout)
 		_, err := client.PullCandidates(rctx, created.SessionID, created.RoleToken, 1<<30)
 		rcancel()
 		if !errors.Is(err, fserrors.ErrCodeNotFound) {
@@ -755,12 +746,12 @@ type relayPrep struct {
 	err    error
 }
 
-func prepareRelay(ctx context.Context, client *signaling.Client, sessionID, roleToken string, opts session.RelayOptions) *relayPrep {
+func prepareRelay(ctx context.Context, client *signaling.Client, sessionID, roleToken string) *relayPrep {
 	rctx, cancel := context.WithCancel(ctx)
 	p := &relayPrep{done: make(chan struct{}), cancel: cancel}
 	go func() {
 		defer close(p.done)
-		p.pc, p.path, p.err = session.AllocateAndDialRelay(rctx, client, sessionID, roleToken, opts)
+		p.pc, p.path, p.err = session.AllocateAndDialRelay(rctx, client, sessionID, roleToken, session.DefaultRelayOptions())
 	}()
 	return p
 }
@@ -787,12 +778,12 @@ func (p *relayPrep) discard() {
 func establishInternetDataPath(ctx context.Context, req SendRequest, client *signaling.Client, created *signaling.CreateResult, waitResp *server.WaitResponse) (net.PacketConn, connpath.Info, error) {
 	if req.PathMode == PathRelay {
 		session.PublishPathChoice(ctx, client, created.SessionID, created.RoleToken, session.PathChoiceRelay)
-		return session.AllocateAndDialRelay(ctx, client, created.SessionID, created.RoleToken, req.RelayOptions)
+		return session.AllocateAndDialRelay(ctx, client, created.SessionID, created.RoleToken, session.DefaultRelayOptions())
 	}
 	stun := stunAddrForICE(ctx, client, created.RelayAddr, created.SessionID, created.RoleToken)
 	var prep *relayPrep
 	if req.PathMode != PathDirect && !created.RelayForwardingDisabled {
-		prep = prepareRelay(ctx, client, created.SessionID, created.RoleToken, req.RelayOptions)
+		prep = prepareRelay(ctx, client, created.SessionID, created.RoleToken)
 	}
 	conn, pathInfo, err := session.ICE(ctx, client, created.SessionID, created.RoleToken, session.ICEOptions{
 		Connection: iceconn.Options{
@@ -802,11 +793,8 @@ func establishInternetDataPath(ctx context.Context, req SendRequest, client *sig
 			RemotePwd:   waitResp.PeerIceCredentials.Pwd,
 			STUNAddr:    stun,
 		},
-		Controlling:      true,
-		Debugf:           req.Debugf,
-		Budget:           req.ICEBudget,
-		NoSrflxCutoff:    req.NoSrflxCutoff,
-		PathDecisionWait: req.PathDecisionWait,
+		Controlling: true,
+		Debugf:      req.Debugf,
 	})
 	if err == nil {
 		prep.discard()

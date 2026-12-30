@@ -9,6 +9,7 @@ import (
 	"github.com/polius/fsend/internal/connpath"
 	"github.com/polius/fsend/internal/quicconn"
 	"github.com/polius/fsend/internal/resume"
+	"github.com/polius/fsend/internal/retry"
 	"github.com/polius/fsend/internal/signaling"
 	"github.com/polius/fsend/internal/uxlog"
 )
@@ -91,7 +92,7 @@ func (a *cliRecvAdapter) onJoinWait(retryClaimed bool) {
 	msg := "No sender on this code yet — waiting"
 	if retryClaimed {
 		wait := quicconn.QuicConfig().MaxIdleTimeout +
-			time.Duration(3-1)*reacceptTimeout
+			time.Duration(retry.DefaultAttempts-1)*client.DefaultReacceptTimeout
 		msg = fmt.Sprintf("Waiting for the sender to reconnect (about %s if the transfer just dropped)", uxlog.HumanDuration(wait))
 	}
 	a.spin.SetMessage(msg)
@@ -140,23 +141,11 @@ func runReceiveEngine(ctx context.Context, f *flags, code string, a *cliRecvAdap
 		}
 	}
 	return client.Receive(ctx, client.ReceiveRequest{
-		Code:                 code,
-		PathMode:             clientPathMode(f),
-		Sink:                 a.sink,
-		NewSignaling:         func() (*signaling.Client, error) { c, _, err := signalingClient(loadConfig(f.quiet)); return c, err },
-		JoinRetryBudget:      joinRetryBudget,
-		ResumeJoinBudget:     resumeJoinBudget,
-		LANQueryWindow:       lanQueryWindow,
-		LANHeadStart:         lanHeadStart,
-		LANFirstDialTimeout:  lanFirstDialTimeout,
-		TCPConnectTimeout:    tcpConnectTimeout,
-		MaxRepairRounds:      maxRepairRounds,
-		SessionDeleteTimeout: sessionDeleteTimeout,
-		ICEBudget:            iceBudget,
-		NoSrflxCutoff:        noSrflxCutoff,
-		PathDecisionWait:     pathDecisionWait,
-		RelayOptions:         relayOptions(),
-		Debugf:               debugf,
+		Code:         code,
+		PathMode:     clientPathMode(f),
+		Sink:         a.sink,
+		NewSignaling: func() (*signaling.Client, error) { c, _, err := signalingClient(loadConfig(f.quiet)); return c, err },
+		Debugf:       debugf,
 		LoadResume: func(c string) (resume.Key, bool) {
 			k, ok := loadResumeKey(c)
 			return resume.Key{Rendezvous: k.rendezvous, Secret: k.secret}, ok

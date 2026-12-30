@@ -92,7 +92,7 @@ res, err := fsend.Receive(ctx, fsend.ReceiveOptions{
     Overwrite:      false,
     Accept: func(offer fsend.Offer) bool {
         fmt.Printf("incoming from %s: %d files, %d bytes\n",
-            offer.Peer, offer.FileCount, offer.TotalBytes)
+            offer.Peer, len(offer.Files), offer.TotalBytes)
         return true
     },
     PromptPassword: func(attempt int) (string, error) {
@@ -108,9 +108,20 @@ if err != nil {
 fmt.Println("received", len(res.Files), "files from", res.Peer, "over", res.Route)
 ```
 
-`Accept` may inspect `Offer.Files`, `Entries`, `Text`, `Peer`, `Route` and
-`HasPassword` before accepting. `Overwrite` replaces conflicting files instead
-of keeping both copies.
+`Accept` may inspect `Offer.Files` (path, size and classification status),
+`Text`, `TotalBytes`, `Peer`, `Route` and `HasPassword` before accepting.
+`Overwrite` replaces conflicting files instead of keeping both copies.
+
+Callbacks run in sequence on the goroutine running `Send` or `Receive`.
+`Accept` and `PromptPassword` are synchronous and may block for user input; the
+transfer waits for them and stops when `ctx` is cancelled. Notification
+callbacks (`OnCode`, `OnPeer`, `OnProgress`, `OnText`) should return promptly
+and must not call `Send` or `Receive` recursively. Use your own synchronization
+if they read state shared with other goroutines.
+
+Peer-supplied display strings exposed through `Offer`, `Progress` and the
+`Peer`/`DisplayName` fields are sanitized: control characters, Unicode format
+characters and bidirectional overrides are stripped before your UI sees them.
 
 ## Receive text or a stream
 

@@ -20,15 +20,6 @@ import (
 	"github.com/polius/fsend/internal/version"
 )
 
-// ICE timing knobs remain package variables so existing tests can shrink
-// them; the handshake itself is shared in internal/session.
-const (
-	iceBudget        = session.ICEBudget
-	pathDecisionWait = session.PathDecisionWait
-)
-
-var noSrflxCutoff = session.DefaultNoSrflxCutoff
-
 func signalingClient(cfg *config.Config) (*signaling.Client, string, error) {
 	addr := cfg.EffectiveServer()
 	pw, err := effectiveServerPassword(cfg)
@@ -76,21 +67,6 @@ func isLocalAddr(addr string) bool {
 	}
 	return h == "" || h == "localhost" || h == "127.0.0.1" || h == "::1"
 }
-
-var joinRetryBudget = 6 * time.Second
-var resumeJoinBudget = 90 * time.Second
-
-func relayOptions() session.RelayOptions {
-	opts := session.DefaultRelayOptions()
-	opts.UDPWait = relayUDPWait
-	opts.TCPHeadStart = relayTCPHeadStart
-	return opts
-}
-
-var (
-	relayUDPWait      = session.DefaultRelayUDPWait
-	relayTCPHeadStart = session.DefaultRelayTCPHeadStart
-)
 
 func validateRelayAddr(relayAddr, serverHost string) error {
 	return session.ValidateRelayAddr(relayAddr, serverHost)

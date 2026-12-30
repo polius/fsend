@@ -16,10 +16,12 @@ func TestSendWaitingWarnsBeforeExpiry(t *testing.T) {
 	notified := make(chan struct{}, 8)
 	req := sendRequestFor(baseURL, func(r *SendRequest) {
 		r.PathMode = PathDirect
-		r.PairTTL = 300 * time.Millisecond
-		r.ExpiryWarn = 150 * time.Millisecond
-		r.WaitRetryStep = 10 * time.Millisecond
-		r.ServerRetryMax = 20 * time.Millisecond
+		r.Timing = SendTiming{
+			PairTTL:        300 * time.Millisecond,
+			ExpiryWarn:     150 * time.Millisecond,
+			WaitRetryStep:  10 * time.Millisecond,
+			ServerRetryMax: 20 * time.Millisecond,
+		}
 		r.Hooks = SendHooks{OnWaiting: func(_ WaitKind, remaining time.Duration) {
 			notifications = append(notifications, remaining)
 			select {
@@ -66,10 +68,12 @@ func TestSendWaitingNoWarningWhenLifetimeWithinWarn(t *testing.T) {
 	notified := make(chan struct{}, 4)
 	req := sendRequestFor(baseURL, func(r *SendRequest) {
 		r.PathMode = PathDirect
-		r.PairTTL = 80 * time.Millisecond
-		r.ExpiryWarn = 200 * time.Millisecond
-		r.WaitRetryStep = 10 * time.Millisecond
-		r.ServerRetryMax = 20 * time.Millisecond
+		r.Timing = SendTiming{
+			PairTTL:        80 * time.Millisecond,
+			ExpiryWarn:     200 * time.Millisecond,
+			WaitRetryStep:  10 * time.Millisecond,
+			ServerRetryMax: 20 * time.Millisecond,
+		}
 		r.Hooks = SendHooks{OnWaiting: func(WaitKind, time.Duration) {
 			count.Add(1)
 			select {

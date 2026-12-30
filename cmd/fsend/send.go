@@ -20,6 +20,7 @@ import (
 
 	"github.com/polius/fsend/internal/connpath"
 	"github.com/polius/fsend/internal/conv"
+	"github.com/polius/fsend/internal/display"
 	"github.com/polius/fsend/internal/fserrors"
 	"github.com/polius/fsend/internal/transfer"
 	"github.com/polius/fsend/internal/uxlog"
@@ -128,7 +129,7 @@ func collectPlan(f *flags, paths []string) (*sendPlan, error) {
 			return nil, fmt.Errorf("%w: --as cannot be .fsend (reserved for partial downloads)", fserrors.ErrUsage)
 		}
 		for _, r := range f.as {
-			if unsafeDisplayRune(r) {
+			if display.IsUnsafeRune(r) {
 				return nil, fmt.Errorf("%w: --as cannot contain control or invisible characters", fserrors.ErrUsage)
 			}
 		}

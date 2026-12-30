@@ -47,6 +47,16 @@ type ReceiveNotice struct {
 	Err  error
 }
 
+const (
+	defaultLANQueryWindow      = 1500 * time.Millisecond
+	defaultLANHeadStart        = 300 * time.Millisecond
+	defaultLANFirstDialTimeout = 2 * time.Second
+	defaultTCPConnectTimeout   = 300 * time.Millisecond
+	defaultJoinRetryBudget     = 6 * time.Second
+	defaultResumeJoinBudget    = 90 * time.Second
+	defaultMaxRepairRounds     = 2
+)
+
 // RelayProbe identifies a relay allocation for eviction classification.
 type RelayProbe struct {
 	Client    *signaling.Client
@@ -67,28 +77,16 @@ type Link struct {
 
 // ReceiveRequest is the policy input for a receiver.
 type ReceiveRequest struct {
-	Code                 string
-	PathMode             PathMode
-	Sink                 bool
-	NewSignaling         func() (*signaling.Client, error)
-	JoinRetryBudget      time.Duration
-	ResumeJoinBudget     time.Duration
-	LANQueryWindow       time.Duration
-	LANHeadStart         time.Duration
-	LANFirstDialTimeout  time.Duration
-	TCPConnectTimeout    time.Duration
-	MaxRepairRounds      int
-	SessionDeleteTimeout time.Duration
-	ICEBudget            time.Duration
-	NoSrflxCutoff        time.Duration
-	PathDecisionWait     time.Duration
-	RelayOptions         session.RelayOptions
-	Debugf               func(format string, args ...any)
-	LoadResume           func(code string) (resume.Key, bool)
-	SaveResume           func(code string, key resume.Key)
-	ForgetResume         func(code string)
-	Hooks                ReceiveHooks
-	DisableLAN           bool
+	Code         string
+	PathMode     PathMode
+	Sink         bool
+	NewSignaling func() (*signaling.Client, error)
+	Debugf       func(format string, args ...any)
+	LoadResume   func(code string) (resume.Key, bool)
+	SaveResume   func(code string, key resume.Key)
+	ForgetResume func(code string)
+	Hooks        ReceiveHooks
+	DisableLAN   bool
 }
 
 // ReceiveHooks are receiver behavior callbacks.
@@ -136,10 +134,7 @@ func Receive(ctx context.Context, req ReceiveRequest) error {
 	}
 	req.Code = codeStr
 	rs := newRecvSessionState(req)
-	maxRounds := req.MaxRepairRounds
-	if maxRounds <= 0 {
-		maxRounds = 2
-	}
+	maxRounds := defaultMaxRepairRounds
 	var dropErr error
 	for round := 0; ; round++ {
 		link, err := discoverSender(ctx, req, rs)
@@ -191,7 +186,7 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 		lanCtx, cancel := context.WithCancel(ctx)
 		cancelLAN = cancel
 		lanCh := make(chan session.LANResult, 1)
-		window := durationOr(req.LANQueryWindow, 1500*time.Millisecond)
+		window := defaultLANQueryWindow
 		go func() {
 			q, err := landisc.Query(lanCtx, rs.key.Rendezvous, window)
 			lanCh <- session.LANResult{Query: q, Err: err}
@@ -212,7 +207,7 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 			cancel()
 			return nil, fmt.Errorf("%w: not found on the local network (--local)", fserrors.ErrCodeNotFound)
 		}
-		head := time.NewTimer(durationOr(req.LANHeadStart, 300*time.Millisecond))
+		head := time.NewTimer(defaultLANHeadStart)
 		defer head.Stop()
 		race = (<-chan session.LANResult)(lanCh)
 		select {
@@ -239,9 +234,9 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 	if err != nil {
 		return nil, err
 	}
-	budget := durationOr(req.JoinRetryBudget, 6*time.Second)
+	budget := defaultJoinRetryBudget
 	if rs.resumed {
-		budget = durationOr(req.ResumeJoinBudget, 90*time.Second)
+		budget = defaultResumeJoinBudget
 	}
 	opts := session.JoinOptions{
 		Budget:       budget,
@@ -289,7 +284,7 @@ func dialLAN(ctx context.Context, req ReceiveRequest, rs *recvSessionState, q *l
 	if req.Hooks.OnPhase != nil {
 		req.Hooks.OnPhase(PhaseLAN)
 	}
-	first, err := dialLANRoute(ctx, req, addr, rs.key.Secret, durationOr(req.LANFirstDialTimeout, 2*time.Second))
+	first, err := dialLANRoute(ctx, req, addr, rs.key.Secret, defaultLANFirstDialTimeout)
 	if err != nil {
 		if req.Hooks.OnNotice != nil {
 			req.Hooks.OnNotice(ReceiveNotice{Kind: NoticeLANFallback, Err: err})
@@ -308,7 +303,7 @@ func dialLAN(ctx context.Context, req ReceiveRequest, rs *recvSessionState, q *l
 }
 
 func dialLANRoute(ctx context.Context, req ReceiveRequest, addr, secret string, quicConnect time.Duration) (*quicconn.AcceptResult, error) {
-	res, err := quicconn.DialTCP(ctx, addr, secret, durationOr(req.TCPConnectTimeout, 300*time.Millisecond))
+	res, err := quicconn.DialTCP(ctx, addr, secret, defaultTCPConnectTimeout)
 	if err == nil {
 		if req.Debugf != nil {
 			req.Debugf("route: TCP")
@@ -339,7 +334,7 @@ func linkViaInternet(ctx context.Context, req ReceiveRequest, client *signaling.
 	stun := stunAddrForICE(ctx, client, joined.RelayAddr, joined.SessionID, joined.RoleToken)
 	var prep *relayPrep
 	if !joined.RelayForwardingDisabled && req.PathMode != PathDirect {
-		prep = prepareRelay(ctx, client, joined.SessionID, joined.RoleToken, req.RelayOptions)
+		prep = prepareRelay(ctx, client, joined.SessionID, joined.RoleToken)
 	}
 	pc, pathInfo, iceErr := session.ICE(ctx, client, joined.SessionID, joined.RoleToken, session.ICEOptions{
 		Connection: iceconn.Options{
@@ -349,11 +344,8 @@ func linkViaInternet(ctx context.Context, req ReceiveRequest, client *signaling.
 			RemotePwd:   joined.PeerIceCredentials.Pwd,
 			STUNAddr:    stun,
 		},
-		Controlling:      false,
-		Debugf:           req.Debugf,
-		Budget:           req.ICEBudget,
-		NoSrflxCutoff:    req.NoSrflxCutoff,
-		PathDecisionWait: req.PathDecisionWait,
+		Controlling: false,
+		Debugf:      req.Debugf,
 	})
 	var probe *RelayProbe
 	if iceErr == nil {
@@ -373,7 +365,7 @@ func linkViaInternet(ctx context.Context, req ReceiveRequest, client *signaling.
 		if prep != nil {
 			pc, pathInfo, err = prep.wait()
 		} else {
-			pc, pathInfo, err = session.AllocateAndDialRelay(ctx, client, joined.SessionID, joined.RoleToken, req.RelayOptions)
+			pc, pathInfo, err = session.AllocateAndDialRelay(ctx, client, joined.SessionID, joined.RoleToken, session.DefaultRelayOptions())
 		}
 		if err != nil {
 			return nil, err
@@ -396,7 +388,7 @@ func linkViaInternet(ctx context.Context, req ReceiveRequest, client *signaling.
 }
 
 func leaveSession(client *signaling.Client, joined *server.JoinSessionResponse, req ReceiveRequest) {
-	ctx, cancel := context.WithTimeout(context.Background(), durationOr(req.SessionDeleteTimeout, 3*time.Second))
+	ctx, cancel := context.WithTimeout(context.Background(), defaultSessionDeleteTimeout)
 	defer cancel()
 	_ = client.Delete(ctx, joined.SessionID, joined.RoleToken)
 }

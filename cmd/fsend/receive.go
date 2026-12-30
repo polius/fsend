@@ -5,17 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
-	"unicode"
 
 	"github.com/polius/fsend/internal/code"
 	"github.com/polius/fsend/internal/conv"
+	"github.com/polius/fsend/internal/display"
 	"github.com/polius/fsend/internal/fserrors"
 	"github.com/polius/fsend/internal/quicconn"
 	"github.com/polius/fsend/internal/retry"
@@ -23,31 +22,6 @@ import (
 	"github.com/polius/fsend/internal/uxlog"
 	"github.com/polius/fsend/internal/wire"
 )
-
-// lanQueryWindow bounds how long the receiver asks for a same-LAN sender;
-// lanHeadStart is how long it waits on that alone before also trying the
-// pairing server. An mDNS answer that arrives after the server path
-// started still wins until the join succeeds, so an offline LAN transfer
-// survives a slow first answer (Wi-Fi power save).
-const (
-	lanQueryWindow = 1500 * time.Millisecond
-	lanHeadStart   = 300 * time.Millisecond
-)
-
-// lanFirstDialTimeout bounds the QUIC connect to an mDNS-discovered
-// sender. A failure means mDNS responded but the listener is unreachable
-// — a stale announce, or a firewall silently dropping the port (Windows
-// Defender blocks the listener by default while its built-in 5353 rule
-// lets discovery work) — so we fall through to the server. RTT-scale: a
-// real same-LAN connect takes milliseconds. The PAKE that follows gets
-// the full HandshakeTimeout (see quicconn.DialTimeout).
-const lanFirstDialTimeout = 2 * time.Second
-
-const tcpConnectTimeout = 300 * time.Millisecond
-
-// maxRepairRounds caps how often a receiver re-discovers the sender after
-// its in-place retries run out (network change, laptop sleep).
-const maxRepairRounds = 2
 
 // peerCancelGrace is how long a failed attempt waits for the sender's
 // close to say whether it was a deliberate cancel.
@@ -421,62 +395,16 @@ func placePath(p string) string {
 
 // sanitizeForDisplay strips control characters, Unicode format and
 // bidirectional-override characters from peer-supplied text and caps it at
-// maxLen runes. Shared guard for any untrusted string we print: without
-// the bidi filter a peer can spoof display order with U+202E "RIGHT-TO-
-// LEFT OVERRIDE" and friends — the textbook display-spoofing trick.
+// maxLen runes, keeping the extension visible on truncation.
 func sanitizeForDisplay(s string, maxLen int) string {
-	return sanitizeRunes(s, maxLen, false)
+	return display.Sanitize(s, maxLen)
 }
 
 // sanitizeTextPayload is the TTY-mode filter for peer-supplied --text:
 // same strip as sanitizeForDisplay but keeps \n and \t so multi-line
 // text stays readable. Piped stdout bypasses it — bytes must stay exact.
 func sanitizeTextPayload(s string) string {
-	return sanitizeRunes(s, math.MaxInt, true)
-}
-
-func sanitizeRunes(s string, maxLen int, keepWhitespace bool) string {
-	out := make([]rune, 0, len(s))
-	for _, r := range s {
-		if keepWhitespace && (r == '\n' || r == '\t') {
-			out = append(out, r)
-			continue
-		}
-		if unsafeDisplayRune(r) {
-			continue
-		}
-		out = append(out, r)
-	}
-	if len(out) <= maxLen {
-		return string(out)
-	}
-	if maxLen <= 0 {
-		return ""
-	}
-	if maxLen < 4 {
-		return string(out[:maxLen])
-	}
-	// Truncate in the middle with a visible ellipsis: this name is what
-	// the user consents to, so a cut must not masquerade as complete, and
-	// keeping the tail leaves the real extension in view.
-	tail := 16
-	if maxLen-tail-1 < 1 {
-		tail = maxLen / 2
-	}
-	return string(out[:maxLen-tail-1]) + "…" + string(out[len(out)-tail:])
-}
-
-// unsafeDisplayRune reports a control or spoofing character that must never
-// reach a terminal: C0, DEL, C1 controls (some terminals interpret U+0080–
-// U+009F as 8-bit CSI/OSC), line/paragraph separators, bidi controls, and
-// Unicode format characters.
-func unsafeDisplayRune(r rune) bool {
-	switch {
-	case r < 0x20, r == 0x7F, unicode.IsControl(r),
-		r == 0x2028, r == 0x2029, isBidi(r), unicode.Is(unicode.Cf, r):
-		return true
-	}
-	return false
+	return display.SanitizeText(s)
 }
 
 // sanitizeRemote sanitizes a peer-supplied hostname for display, then
@@ -491,18 +419,4 @@ func sanitizeRemote(s string) string {
 		return "peer"
 	}
 	return clean
-}
-
-// isBidi reports whether r is one of the bidirectional formatting
-// codepoints that can be abused to spoof display order.
-func isBidi(r rune) bool {
-	switch {
-	case r >= 0x202A && r <= 0x202E: // LRE, RLE, PDF, LRO, RLO
-		return true
-	case r >= 0x2066 && r <= 0x2069: // LRI, RLI, FSI, PDI
-		return true
-	case r == 0x200E || r == 0x200F: // LRM, RLM
-		return true
-	}
-	return false
 }

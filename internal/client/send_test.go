@@ -264,7 +264,6 @@ func testRecreatesLostSession(t *testing.T, onDown func(error)) {
 	defer ts.Close()
 
 	req := sendRequestFor(ts.URL, func(r *SendRequest) {
-		r.RelayOptions = session.DefaultRelayOptions()
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -298,7 +297,6 @@ func TestPairOverInternet_FailedPAKEsEndTheRound(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	req := sendRequestFor(ts.URL, func(r *SendRequest) {
-		r.RelayOptions = session.DefaultRelayOptions()
 	})
 	done := make(chan error, 1)
 	go func() {
@@ -318,7 +316,7 @@ func TestPairOverInternet_FailedPAKEsEndTheRound(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	recvReq := ReceiveRequest{PathMode: PathAuto, RelayOptions: session.DefaultRelayOptions()}
+	recvReq := ReceiveRequest{PathMode: PathAuto}
 	link, err := linkViaInternet(ctx, recvReq, rc, joined)
 	if err != nil {
 		t.Fatalf("link: %v", err)
@@ -364,7 +362,6 @@ func TestPairOverInternet_ReceiverThatLeavesFreesTheCode(t *testing.T) {
 				err error
 			}
 			req := sendRequestFor(baseURL, func(r *SendRequest) {
-				r.RelayOptions = session.DefaultRelayOptions()
 			})
 			done := make(chan result, 1)
 			go func() {
@@ -375,7 +372,7 @@ func TestPairOverInternet_ReceiverThatLeavesFreesTheCode(t *testing.T) {
 
 			first := signaling.New(baseURL, "test")
 			joined := joinUntil(ctx, t, first, code)
-			recvReq := ReceiveRequest{PathMode: PathAuto, RelayOptions: session.DefaultRelayOptions()}
+			recvReq := ReceiveRequest{PathMode: PathAuto}
 			if stage == "with its data path up" {
 				link, err := linkViaInternet(ctx, recvReq, first, joined)
 				if err != nil {
@@ -450,9 +447,8 @@ func TestPairOverInternet_SessionGoneGraceLetsTheReceiverFinish(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	req := sendRequestFor(ts.URL, func(r *SendRequest) {
-		r.SessionWatchEvery = 20 * time.Millisecond
-		r.SessionGoneGrace = 45 * time.Second
-		r.RelayOptions = session.DefaultRelayOptions()
+		r.Timing.SessionWatchEvery = 20 * time.Millisecond
+		r.Timing.SessionGoneGrace = 45 * time.Second
 	})
 	type paired struct {
 		p   *internetPairing
@@ -476,7 +472,7 @@ func TestPairOverInternet_SessionGoneGraceLetsTheReceiverFinish(t *testing.T) {
 
 	rc := signaling.New(ts.URL, "test")
 	joined := joinUntil(ctx, t, rc, code)
-	recvReq := ReceiveRequest{PathMode: PathAuto, RelayOptions: session.DefaultRelayOptions()}
+	recvReq := ReceiveRequest{PathMode: PathAuto}
 	link, err := linkViaInternet(ctx, recvReq, rc, joined)
 	if err != nil {
 		t.Fatalf("link: %v", err)
@@ -524,7 +520,7 @@ func TestWatchSessionGone_IgnoresAnUnreachableServer(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	req := SendRequest{SessionWatchEvery: 10 * time.Millisecond, SessionGoneGrace: 10 * time.Millisecond}
+	req := SendRequest{Timing: SendTiming{SessionWatchEvery: 10 * time.Millisecond, SessionGoneGrace: 10 * time.Millisecond}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cancelled := make(chan struct{})
@@ -605,8 +601,8 @@ func TestInternetPath_RelaySoonerWithoutDirectPath(t *testing.T) {
 	var senderPath, receiverPath connpath.Info
 	var senderErr, receiverErr error
 	wg.Add(2)
-	sendReq := SendRequest{PathMode: PathAuto, RelayOptions: session.DefaultRelayOptions()}
-	recvReq := ReceiveRequest{PathMode: PathAuto, RelayOptions: session.DefaultRelayOptions()}
+	sendReq := SendRequest{PathMode: PathAuto}
+	recvReq := ReceiveRequest{PathMode: PathAuto}
 	go func() {
 		defer wg.Done()
 		var pc net.PacketConn

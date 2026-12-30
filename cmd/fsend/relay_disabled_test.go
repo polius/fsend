@@ -30,7 +30,7 @@ func TestAllocAndDialRelay_ForwardingDisabled(t *testing.T) {
 	defer ts.Close()
 
 	_, _, err := session.AllocateAndDialRelay(context.Background(),
-		signaling.New(ts.URL, "test"), "sid", "role", relayOptions())
+		signaling.New(ts.URL, "test"), "sid", "role", session.DefaultRelayOptions())
 	if !errors.Is(err, fserrors.ErrConnectFailed) {
 		t.Fatalf("err = %v, want ErrConnectFailed", err)
 	}

@@ -324,25 +324,12 @@ func runSendEngine(ctx context.Context, f *flags, plan *sendPlan, cfg *config.Co
 		}
 	}
 	_, err := client.Send(ctx, client.SendRequest{
-		Mode:                 plan.mode,
-		PathMode:             clientPathMode(f),
-		NewSignaling:         func() (*signaling.Client, error) { c, _, err := signalingClient(cfg); return c, err },
-		PairTTL:              pairTTL,
-		ExpiryWarn:           expiryWarn,
-		ServerRetryMax:       serverRetryMax,
-		WaitRetryStep:        waitRetryStep,
-		MaxConsecFails:       waitMaxConsecFails,
-		SessionWatchEvery:    sessionWatchEvery,
-		SessionGoneGrace:     sessionGoneGrace,
-		SessionDeleteTimeout: sessionDeleteTimeout,
-		FirstAcceptTimeout:   firstAcceptTimeout,
-		ReacceptTimeout:      reacceptTimeout,
-		ICEBudget:            iceBudget,
-		NoSrflxCutoff:        noSrflxCutoff,
-		PathDecisionWait:     pathDecisionWait,
-		RelayOptions:         relayOptions(),
-		Debugf:               debugf,
-		Hooks:                hooks,
+		Mode:         plan.mode,
+		PathMode:     clientPathMode(f),
+		NewSignaling: func() (*signaling.Client, error) { c, _, err := signalingClient(cfg); return c, err },
+		Timing:       client.SendTiming{PairTTL: pairTTL, ExpiryWarn: expiryWarn},
+		Debugf:       debugf,
+		Hooks:        hooks,
 	})
 	if err != nil {
 		return err

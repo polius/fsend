@@ -111,8 +111,13 @@ func TestHeadlessSendReceivePathsAndTargetDir(t *testing.T) {
 		t.Fatalf("receive files = %+v", recvRes.Files)
 	}
 	mu.Lock()
-	if !accept || offer.Peer == "" || offer.Route == "" || offer.FileCount != 2 || len(offer.Files) != 2 || offer.DisplayName == "" {
+	if !accept || offer.Peer == "" || offer.Route == "" || len(offer.Files) != 2 || offer.DisplayName == "" || offer.TotalBytes != uint64(len(data1)+len(data2)) {
 		t.Fatalf("offer = %+v", offer)
+	}
+	for _, f := range offer.Files {
+		if f.Path == "" || f.Status != "new" {
+			t.Fatalf("offer file = %+v, want a new path", f)
+		}
 	}
 	mu.Unlock()
 	wrapper := filepath.Base(srcDir)
@@ -160,6 +165,12 @@ func TestHeadlessStreamSinkAndValidateCode(t *testing.T) {
 		Server:         serverURL,
 		ServerPassword: serverPw,
 		Sink:           &out,
+		Accept: func(o fsend.Offer) bool {
+			if !o.Text || len(o.Files) != 0 {
+				t.Errorf("text offer = %+v", o)
+			}
+			return true
+		},
 	})
 	if err != nil {
 		t.Fatalf("Receive: %v", err)
@@ -172,6 +183,45 @@ func TestHeadlessStreamSinkAndValidateCode(t *testing.T) {
 	}
 	if res.Peer == "" || res.Route == "" {
 		t.Fatalf("result = %+v", res)
+	}
+}
+
+func TestHeadlessRawStreamOffer(t *testing.T) {
+	serverURL := startTestServer(t, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	codeCh := make(chan string, 1)
+	sendErr := make(chan error, 1)
+	go func() {
+		_, err := fsend.Send(ctx, fsend.SendOptions{
+			Stream:      strings.NewReader("raw stream payload"),
+			DisplayName: "blob.bin",
+			Server:      serverURL,
+			OnCode:      func(c string) { codeCh <- c },
+		})
+		sendErr <- err
+	}()
+	var out bytes.Buffer
+	_, err := fsend.Receive(ctx, fsend.ReceiveOptions{
+		Code:   <-codeCh,
+		Server: serverURL,
+		Sink:   &out,
+		Accept: func(o fsend.Offer) bool {
+			if o.Text || len(o.Files) != 1 || o.Files[0].Path != "blob.bin" || o.Files[0].Status != "new" {
+				t.Errorf("raw stream offer = %+v", o)
+			}
+			return true
+		},
+	})
+	if err != nil {
+		t.Fatalf("Receive: %v", err)
+	}
+	if err := <-sendErr; err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if out.String() != "raw stream payload" {
+		t.Fatalf("sink got %q", out.String())
 	}
 }
 

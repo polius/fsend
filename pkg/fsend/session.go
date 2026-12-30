@@ -17,13 +17,13 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"github.com/polius/fsend/internal/client"
 	"github.com/polius/fsend/internal/code"
 	"github.com/polius/fsend/internal/config"
 	"github.com/polius/fsend/internal/connpath"
 	"github.com/polius/fsend/internal/conv"
+	"github.com/polius/fsend/internal/display"
 	"github.com/polius/fsend/internal/fserrors"
 	"github.com/polius/fsend/internal/quicconn"
 	"github.com/polius/fsend/internal/signaling"
@@ -40,11 +40,11 @@ const peerCancelGrace = 250 * time.Millisecond
 
 // Progress is one progress update sent to OnProgress.
 type Progress struct {
-	Path               string
-	Transferred        uint64
-	Total              uint64
-	OverallTransferred uint64
-	OverallTotal       uint64
+	Path               string // relative path of the current file; empty for streams
+	Transferred        uint64 // bytes transferred for Path
+	Total              uint64 // total size of Path; 0 when unknown
+	OverallTransferred uint64 // bytes transferred across all files
+	OverallTotal       uint64 // total offered bytes
 }
 
 // DefaultServer is the public pairing server used when Server is empty.
@@ -52,91 +52,114 @@ const DefaultServer = config.DefaultServer
 
 // SendOptions configures Send and SendText.
 type SendOptions struct {
-	Paths          []string
-	Stream         io.Reader
-	IsText         bool
-	DisplayName    string
-	Password       string
-	Server         string
+	// Paths names the local files or directories to transfer in file mode.
+	Paths []string
+	// Stream supplies bytes for stream or text mode when Paths is empty.
+	Stream io.Reader
+	// IsText marks Stream as UTF-8 text rather than an opaque byte stream.
+	IsText bool
+	// DisplayName overrides the peer-visible transfer label.
+	DisplayName string
+	// Password enables secondary Argon2id + PSK passphrase verification.
+	Password string
+	// Server overrides DefaultServer (host, host:port, or http(s):// URL).
+	Server string
+	// ServerPassword authenticates against a password-protected server.
 	ServerPassword string
-	DeviceName     string
-	LocalOnly      bool
-	OnCode         func(shareCode string)
-	OnPeer         func(peer string, route string, accepted bool)
-	OnProgress     func(Progress)
+	// DeviceName overrides os.Hostname() in the peer greeting.
+	DeviceName string
+	// LocalOnly restricts discovery to same-LAN mDNS without contacting a server.
+	LocalOnly bool
+	// OnCode fires once when the share code is ready, before pairing starts.
+	OnCode func(shareCode string)
+	// OnPeer fires when a receiver answers the greeting. accepted reports
+	// whether the receiver agreed to receive.
+	OnPeer func(peer string, route string, accepted bool)
+	// OnProgress fires as payload bytes are sent. Progress can repeat or reset
+	// after an automatic retry.
+	OnProgress func(Progress)
 }
 
 // SendResult reports the outcome of a completed Send transfer.
 type SendResult struct {
-	Code          string
-	Peer          string
-	Route         string
-	TotalFiles    int
-	TotalBytes    uint64
-	VerifiedFiles int
+	Code          string // share code presented to the receiver
+	Peer          string // sanitized receiver device name
+	Route         string // selected connection route
+	TotalFiles    int    // number of files offered (directories excluded)
+	TotalBytes    uint64 // total offered file bytes
+	VerifiedFiles int    // files verified by the receiver
 }
 
-// OfferEntry describes one incoming file.
-type OfferEntry struct {
-	Index uint32
-	Path  string
-	Kind  string // "file"
-	Size  uint64
-}
-
-// OfferFile describes one incoming entry with its classification status.
+// OfferFile describes one incoming file and its classification against the
+// destination. Status is one of "new", "identical", "differs", "resume", or
+// "refused".
 type OfferFile struct {
-	Path   string
+	Path   string // sanitized path relative to TargetDir, or stream file name
 	Size   uint64
 	Status string
 }
 
 // Offer is shown to Accept before any payload bytes are written.
 type Offer struct {
-	Text       bool
-	TextSize   uint64
-	Entries    []OfferEntry
-	TotalBytes uint64
-
-	Peer        string
-	DisplayName string
-	Route       string
-	HasPassword bool
-	FileCount   int
-	Files       []OfferFile
+	Text        bool        // true for a text transfer
+	Files       []OfferFile // incoming files; a byte stream has one unspecified-size file
+	TotalBytes  uint64      // total offered bytes in file mode
+	Peer        string      // sanitized sender device name
+	DisplayName string      // sanitized sender-provided label
+	Route       string      // connection route
+	HasPassword bool        // sender requires Password or PromptPassword
 }
 
 // FileInfo describes one received file.
 type FileInfo struct {
-	Path string
+	Path string // saved path under TargetDir
 	Size uint64
 }
 
 // ReceiveOptions configures Receive.
 type ReceiveOptions struct {
-	Code           string
-	TargetDir      string
-	Sink           io.Writer
-	Password       string
+	// Code is the sender's share code (for example "abc-defg-jkm").
+	Code string
+	// TargetDir is the directory where received files are written when Sink is nil.
+	TargetDir string
+	// Sink streams received bytes directly: raw bytes for one file/stream, or a
+	// tar archive for a folder/multiple files.
+	Sink io.Writer
+	// Password supplies the sender's secondary transfer passphrase, if any.
+	Password string
+	// PromptPassword synchronously requests a passphrase when Password is empty
+	// or rejected. attempt starts at 1 and grows on retries. The transfer waits
+	// for the callback to return or ctx to be cancelled.
 	PromptPassword func(attempt int) (string, error)
-	Server         string
+	// Server overrides DefaultServer (host, host:port, or http(s):// URL).
+	Server string
+	// ServerPassword authenticates against a password-protected server.
 	ServerPassword string
-	DeviceName     string
-	LocalOnly      bool
-	Overwrite      bool
-	Accept         func(offer Offer) bool
-	OnProgress     func(Progress)
-	OnText         func(string)
+	// DeviceName overrides os.Hostname() in the peer greeting.
+	DeviceName string
+	// LocalOnly restricts discovery to same-LAN mDNS without contacting a server.
+	LocalOnly bool
+	// Overwrite replaces conflicting files instead of renaming incoming copies.
+	Overwrite bool
+	// Accept synchronously inspects the incoming offer and returns true to
+	// proceed. nil auto-accepts. Returning false declines the transfer; the
+	// transfer waits for the callback to return or ctx to be cancelled.
+	Accept func(offer Offer) bool
+	// OnProgress fires as payload bytes are written. Progress can repeat after
+	// an automatic retry.
+	OnProgress func(Progress)
+	// OnText receives the decoded text payload for text transfers.
+	OnText func(string)
 }
 
 // ReceiveResult reports the outcome of a completed Receive transfer.
 type ReceiveResult struct {
-	Files         []FileInfo
-	Text          string
-	Peer          string
-	Route         string
-	TotalBytes    uint64
-	VerifiedFiles int
+	Files         []FileInfo // files saved under TargetDir
+	Text          string     // decoded text payload, for text transfers
+	Peer          string     // sanitized sender device name
+	Route         string     // selected connection route
+	TotalBytes    uint64     // bytes written or offered when nothing moved
+	VerifiedFiles int        // files whose content hash was verified
 }
 
 // GenerateCode returns a fresh fsend share code.
@@ -177,20 +200,7 @@ func newSignalingFactory(serverAddr, serverPassword string) func() (*signaling.C
 }
 
 func cleanDisplay(s string, limit int) string {
-	var b strings.Builder
-	n := 0
-	for _, r := range strings.TrimSpace(s) {
-		if n >= limit {
-			b.WriteRune('…')
-			break
-		}
-		if unicode.IsControl(r) {
-			continue
-		}
-		b.WriteRune(r)
-		n++
-	}
-	return b.String()
+	return display.Sanitize(strings.TrimSpace(s), limit)
 }
 
 func deviceName(name string) string {
@@ -203,7 +213,10 @@ func deviceName(name string) string {
 	return "fsend-client"
 }
 
-// Send executes a headless sender session.
+// Send executes a headless sender session. Callbacks are invoked in sequence
+// during Send and are not called concurrently with each other. Notification
+// callbacks should return promptly and must not call Send or Receive
+// recursively; cancel the transfer through ctx instead.
 func Send(ctx context.Context, opts SendOptions) (*SendResult, error) {
 	var (
 		mode        wire.TransferMode
@@ -350,7 +363,11 @@ func SendText(ctx context.Context, text string, opts SendOptions) (*SendResult, 
 	return Send(ctx, opts)
 }
 
-// Receive joins a sender and receives files or text.
+// Receive joins a sender and receives files or text. Callbacks are invoked in
+// sequence during Receive and are not called concurrently with each other.
+// Accept and PromptPassword may block for user input; the transfer waits for
+// them. Other callbacks should return promptly and must not call Send or
+// Receive recursively; cancel the transfer through ctx instead.
 func Receive(ctx context.Context, opts ReceiveOptions) (*ReceiveResult, error) {
 	codeStr := strings.ToLower(strings.TrimSpace(opts.Code))
 	if err := code.Validate(codeStr); err != nil {
@@ -394,9 +411,9 @@ func Receive(ctx context.Context, opts ReceiveOptions) (*ReceiveResult, error) {
 }
 
 func offerSize(offer Offer, path string) uint64 {
-	for _, e := range offer.Entries {
-		if e.Path == path {
-			return e.Size
+	for _, f := range offer.Files {
+		if f.Path == path {
+			return f.Size
 		}
 	}
 	return 0
@@ -519,16 +536,16 @@ func (st *receiveState) runAttempt(ctx context.Context, res *quicconn.AcceptResu
 		sink = capture
 	}
 	accept := func(hello wire.SenderHello, summary transfer.ClassifySummary) bool {
-		offer := decorateOffer(offerFrom(hello, summary), hello, summary, route)
+		offer := offerFrom(hello, summary, route)
 		st.progMu.Lock()
 		st.offer = offer
 		st.peerName = cleanDisplay(hello.Hostname, 128)
 		st.routeName = route
 		if hello.Mode == wire.ModeFiles {
 			st.overallTotal = summary.OfferedBytes
-			for _, e := range offer.Entries {
-				st.sizeByIndex[e.Index] = e.Size
-				st.pathByIndex[e.Index] = e.Path
+			for _, f := range summary.Files {
+				st.sizeByIndex[f.Index] = f.Size
+				st.pathByIndex[f.Index] = cleanDisplay(f.RelativePath, 180)
 			}
 		}
 		st.progMu.Unlock()
@@ -619,32 +636,32 @@ func terminalRecvError(err error) bool {
 	return false
 }
 
-func offerFrom(hello wire.SenderHello, summary transfer.ClassifySummary) Offer {
+func offerFrom(hello wire.SenderHello, summary transfer.ClassifySummary, route string) Offer {
+	offer := Offer{
+		Peer:        cleanDisplay(hello.Hostname, 128),
+		DisplayName: cleanDisplay(hello.DisplayName, 128),
+		Route:       route,
+		HasPassword: hello.HasPassword,
+	}
 	if hello.Mode == wire.ModeStream {
 		if hello.IsText {
-			return Offer{Text: true}
+			offer.Text = true
+		} else {
+			offer.Files = []OfferFile{{
+				Path:   cleanDisplay(transfer.StreamFileName(hello.DisplayName), 180),
+				Status: "new",
+			}}
 		}
-		return Offer{Entries: []OfferEntry{{Path: cleanDisplay(transfer.StreamFileName(hello.DisplayName), 180), Kind: "file"}}}
+		return offer
 	}
-	offer := Offer{TotalBytes: summary.OfferedBytes}
-	for _, f := range summary.Files {
-		if f.Type == wire.EntryDir {
-			continue
-		}
-		offer.Entries = append(offer.Entries, OfferEntry{Index: f.Index, Path: cleanDisplay(f.RelativePath, 180), Kind: "file", Size: f.Size})
-	}
-	return offer
-}
-
-func decorateOffer(offer Offer, hello wire.SenderHello, summary transfer.ClassifySummary, route string) Offer {
-	offer.Peer = cleanDisplay(hello.Hostname, 128)
-	offer.DisplayName = cleanDisplay(hello.DisplayName, 128)
-	offer.Route = route
-	offer.HasPassword = hello.HasPassword
-	offer.FileCount = len(summary.Files)
+	offer.TotalBytes = summary.OfferedBytes
 	offer.Files = make([]OfferFile, 0, len(summary.Files))
 	for _, f := range summary.Files {
-		offer.Files = append(offer.Files, OfferFile{Path: cleanDisplay(f.RelativePath, 180), Size: f.Size, Status: f.Status})
+		offer.Files = append(offer.Files, OfferFile{
+			Path:   cleanDisplay(f.RelativePath, 180),
+			Size:   f.Size,
+			Status: f.Status,
+		})
 	}
 	return offer
 }

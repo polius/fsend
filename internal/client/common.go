@@ -14,6 +14,22 @@ import (
 	"github.com/polius/fsend/internal/signaling"
 )
 
+// Shared sender/receiver defaults. They match the CLI's shipped timings and
+// can be overridden by internal tests through SendTiming or direct session
+// options.
+const (
+	DefaultPairTTL         = time.Hour
+	DefaultExpiryWarn      = 10 * time.Minute
+	DefaultReacceptTimeout = 5 * time.Second
+
+	defaultServerRetryMax       = 30 * time.Second
+	defaultWaitRetryStep        = 2 * time.Second
+	defaultSessionWatchEvery    = time.Second
+	defaultSessionGoneGrace     = 2 * time.Second
+	defaultSessionDeleteTimeout = 3 * time.Second
+	defaultFirstAcceptTimeout   = 60 * time.Second
+)
+
 // ClassifyRelayDrop promotes a relay-path failure to the relay eviction
 // reason the server reports, when it was evicted for a known cause.
 func ClassifyRelayDrop(ctx context.Context, client *signaling.Client, sessionID, roleToken string, runErr error) error {
