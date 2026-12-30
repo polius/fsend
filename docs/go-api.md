@@ -1,9 +1,10 @@
 # Headless Go API
 
 `pkg/fsend` exposes fsend's end-to-end encrypted transfer engine to Go
-applications, mobile bindings and desktop GUIs without invoking the CLI or
-embedding a browser runtime. It uses the same protocol, crypto, ICE/QUIC
-direct path, relay fallback, LAN discovery and resume engine as the CLI.
+applications and desktop GUIs on the platforms fsend supports without invoking
+the CLI or embedding a browser runtime. It uses the same protocol, crypto,
+ICE/QUIC direct path, relay fallback, LAN discovery and resume engine as the
+CLI.
 
 ## Install
 

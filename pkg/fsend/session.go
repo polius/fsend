@@ -1,5 +1,5 @@
 // Package fsend exposes fsend's end-to-end encrypted transfer engine to
-// embedders such as Go/mobile/desktop applications. Callers use Send with
+// embedders such as Go and desktop applications. Callers use Send with
 // local Paths or a Stream, and Receive with a TargetDir or an io.Writer Sink,
 // without invoking the CLI.
 package fsend
