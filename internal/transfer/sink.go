@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path"
 	"path/filepath"
 	"time"
 
@@ -22,35 +21,16 @@ import (
 func recvFilesToSink(ctx context.Context, s *Streams, hello *wire.SenderHello, entries []wire.ListingEntry, opts RecvOptions) error {
 	single := len(entries) == 1 && entries[0].Type == wire.EntryFile
 	allowLinks := hello.Caps.Has(wire.CapSymlinks) && opts.caps().Has(wire.CapSymlinks)
+	validated, err := sanitizeListingEntries(entries, allowLinks, true)
+	if err != nil {
+		declineTransfer(s, wire.ErrCodeListingInvalid, "only files, folders, negotiated links are accepted")
+		return err
+	}
 	names := make([]string, len(entries))
-	seen := make(map[string]struct{}, len(entries))
 	summary := ClassifySummary{Total: len(entries)}
-	for i, e := range entries {
-		if !e.Type.Valid() || (e.Type == wire.EntrySymlink && !allowLinks) {
-			declineTransfer(s, wire.ErrCodeListingInvalid, "only files, folders and negotiated links are accepted")
-			return fmt.Errorf("%w: peer sent an entry of type %d (%q)", fserrors.ErrPathTraversal, e.Type, e.RelativePath)
-		}
-		rel, err := SanitizeRelativePath(e.RelativePath)
-		var un *UnplaceableError
-		switch {
-		case err == nil:
-			names[i] = filepath.ToSlash(rel)
-		case errors.As(err, &un):
-			// A name this system could not create (Windows: "aux.c",
-			// "a:b") is no obstacle here: nothing is created on disk, the
-			// name only labels the bytes in the archive. It already
-			// passed every traversal rule (those run first), so it goes
-			// out as the sender wrote it.
-			names[i] = path.Clean(e.RelativePath)
-		default:
-			declineTransfer(s, wire.ErrCodeListingInvalid, "invalid path")
-			return fmt.Errorf("%w: %v", fserrors.ErrPathTraversal, err)
-		}
-		if _, dup := seen[names[i]]; dup {
-			declineTransfer(s, wire.ErrCodeListingInvalid, "duplicate path")
-			return fmt.Errorf("%w: duplicate path %q", fserrors.ErrProtocolError, e.RelativePath)
-		}
-		seen[names[i]] = struct{}{}
+	for i, v := range validated {
+		e := v.entry
+		names[i] = v.slash
 		summary.NewItems++
 		summary.BytesToRecv += e.Size
 		summary.OfferedBytes += e.Size

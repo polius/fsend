@@ -13,6 +13,7 @@ import (
 	"github.com/polius/fsend/internal/config"
 	"github.com/polius/fsend/internal/fserrors"
 	"github.com/polius/fsend/internal/server"
+	"github.com/polius/fsend/internal/session"
 	"github.com/polius/fsend/internal/signaling"
 )
 
@@ -187,7 +188,7 @@ func TestPairOverInternet_FailedPAKEsEndTheRound(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := pairOverInternet(ctx, &flags{quiet: true}, &sendRound{key: codeKey(code)}, newPairBudget(code),
+		_, err := pairOverInternet(ctx, &flags{quiet: true}, &sendRound{key: codeKey(code)}, session.NewBudget(code),
 			&config.Config{Server: ts.URL}, func(error) {}, nil)
 		done <- err
 	}()
@@ -218,7 +219,7 @@ func TestPairOverInternet_FailedPAKEsEndTheRound(t *testing.T) {
 		t.Fatalf("the sender ended the round after one wrong code: %v", err)
 	default:
 	}
-	for i := 1; i < maxPairAuthFailures; i++ {
+	for i := 1; i < session.MaxPairAuthFailures; i++ {
 		if _, err := link.dial(ctx, "xyz-pqrs-tuv"); err == nil {
 			t.Fatalf("wrong code %d authenticated", i)
 		}
@@ -227,10 +228,10 @@ func TestPairOverInternet_FailedPAKEsEndTheRound(t *testing.T) {
 	select {
 	case err := <-done:
 		if !errors.Is(err, fserrors.ErrTooManyPairingFailures) {
-			t.Fatalf("after %d wrong codes = %v, want ErrTooManyPairingFailures", maxPairAuthFailures, err)
+			t.Fatalf("after %d wrong codes = %v, want ErrTooManyPairingFailures", session.MaxPairAuthFailures, err)
 		}
 	case <-ctx.Done():
-		t.Fatalf("the sender kept waiting after %d wrong codes", maxPairAuthFailures)
+		t.Fatalf("the sender kept waiting after %d wrong codes", session.MaxPairAuthFailures)
 	}
 	if got := atomic.LoadInt32(&creates); got != 1 {
 		t.Errorf("Create called %d times, want 1: a failed PAKE must not re-open the code", got)

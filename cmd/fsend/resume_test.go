@@ -15,6 +15,7 @@ import (
 	"github.com/polius/fsend/internal/config"
 	"github.com/polius/fsend/internal/fserrors"
 	"github.com/polius/fsend/internal/quicconn"
+	"github.com/polius/fsend/internal/session"
 )
 
 func TestResumeKey_DerivedFromBinding(t *testing.T) {
@@ -135,43 +136,43 @@ func TestAcceptCounting_CodeBudget(t *testing.T) {
 
 	// Two guesses, with noise between them. The noise must not spend a
 	// guess, and two failures must leave one.
-	b := newPairBudget(code)
+	b := session.NewBudget(code)
 	mixed := &fakeAccepter{errs: []error{authErr, gaveUp, malformed, notAGuess, authErr}}
-	if _, err := acceptCounting(context.Background(), mixed, code, b); err != nil {
+	if _, err := session.AcceptCounting(context.Background(), mixed, code, b); err != nil {
 		t.Fatalf("two guesses ended the code early: %v", err)
 	}
-	if got := b.failures(); got != 2 {
+	if got := b.Failures(); got != 2 {
 		t.Fatalf("charged %d failures, want 2", got)
 	}
 
 	// The third failure ends the code; it does not fall through to a
 	// successful Accept.
-	if _, err := acceptCounting(context.Background(), &fakeAccepter{errs: []error{authErr}}, code, b); !errors.Is(err, fserrors.ErrTooManyPairingFailures) {
+	if _, err := session.AcceptCounting(context.Background(), &fakeAccepter{errs: []error{authErr}}, code, b); !errors.Is(err, fserrors.ErrTooManyPairingFailures) {
 		t.Fatalf("third guess = %v, want ErrTooManyPairingFailures", err)
 	}
 
 	// The budget survives a listener re-creation: the second call sees
 	// the two failures the first one charged. This is the reconnect hole
 	// the old per-call counter left open.
-	b2 := newPairBudget(code)
-	if _, err := acceptCounting(context.Background(), &fakeAccepter{errs: []error{authErr, authErr}}, code, b2); err != nil {
+	b2 := session.NewBudget(code)
+	if _, err := session.AcceptCounting(context.Background(), &fakeAccepter{errs: []error{authErr, authErr}}, code, b2); err != nil {
 		t.Fatalf("two guesses: %v", err)
 	}
-	if _, err := acceptCounting(context.Background(), &fakeAccepter{errs: []error{authErr}}, code, b2); !errors.Is(err, fserrors.ErrTooManyPairingFailures) {
+	if _, err := session.AcceptCounting(context.Background(), &fakeAccepter{errs: []error{authErr}}, code, b2); !errors.Is(err, fserrors.ErrTooManyPairingFailures) {
 		t.Fatalf("after a listener restart = %v, want ErrTooManyPairingFailures", err)
 	}
 
 	// A resume secret is full-strength and is not charged to the code.
-	b3 := newPairBudget(code)
-	if _, err := acceptCounting(context.Background(), &fakeAccepter{errs: []error{authErr, authErr, authErr}}, "resume-secret", b3); err != nil {
+	b3 := session.NewBudget(code)
+	if _, err := session.AcceptCounting(context.Background(), &fakeAccepter{errs: []error{authErr, authErr, authErr}}, "resume-secret", b3); err != nil {
 		t.Fatalf("resume-key failures ended the code: %v", err)
 	}
-	if got := b3.failures(); got != 0 {
+	if got := b3.Failures(); got != 0 {
 		t.Fatalf("charged %d resume-key failures to the code, want 0", got)
 	}
 
 	// A failed listener is still surfaced, not retried.
-	if _, err := acceptCounting(context.Background(), &fakeAccepter{errs: []error{errors.New("listener closed")}}, code, b3); err == nil {
+	if _, err := session.AcceptCounting(context.Background(), &fakeAccepter{errs: []error{errors.New("listener closed")}}, code, b3); err == nil {
 		t.Fatal("a failed listener was retried")
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/polius/fsend/internal/fserrors"
 	"github.com/polius/fsend/internal/landisc"
 	"github.com/polius/fsend/internal/server"
+	"github.com/polius/fsend/internal/session"
 	"github.com/polius/fsend/internal/signaling"
 	"github.com/polius/fsend/internal/uxlog"
 )
@@ -345,11 +346,11 @@ func TestJoinWithRetry_ClaimedCodeFailsFast(t *testing.T) {
 // wins: the receiver takes the LAN route instead of timing out on E002.
 func TestJoinRace_LANAnswerWins(t *testing.T) {
 	_, baseURL := newSignalingTestServer(t)
-	lan := make(chan lanResult, 1)
+	lan := make(chan session.LANResult, 1)
 	hit := &landisc.QueryResult{IP: net.IPv4(127, 0, 0, 1), Port: 50001}
 	go func() {
 		time.Sleep(300 * time.Millisecond)
-		lan <- lanResult{q: hit}
+		lan <- session.LANResult{Query: hit}
 	}()
 	joined, q, err := joinRace(context.Background(), signaling.New(baseURL, "test"), "abc-defg-jkm",
 		&flags{quiet: true}, nil, joinOpts{budget: 5 * time.Second, lan: lan})
@@ -361,11 +362,11 @@ func TestJoinRace_LANAnswerWins(t *testing.T) {
 // A server that can't be reached doesn't end discovery while the mDNS
 // query may still answer: offline LAN transfers must not die on E001.
 func TestJoinRace_UnreachableServerWaitsForLAN(t *testing.T) {
-	lan := make(chan lanResult, 1)
+	lan := make(chan session.LANResult, 1)
 	hit := &landisc.QueryResult{IP: net.IPv4(127, 0, 0, 1), Port: 50001}
 	go func() {
 		time.Sleep(200 * time.Millisecond)
-		lan <- lanResult{q: hit}
+		lan <- session.LANResult{Query: hit}
 	}()
 	_, q, err := joinRace(context.Background(), signaling.New("http://127.0.0.1:1", "test"), "abc-defg-jkm",
 		&flags{quiet: true}, nil, joinOpts{budget: 5 * time.Second, lan: lan})

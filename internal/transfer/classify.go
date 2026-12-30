@@ -2,7 +2,6 @@ package transfer
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -213,52 +212,36 @@ func (c *classifier) memoWalk(memo *map[string]bool, target string, decide func(
 // run returns the per-entry plans (in listing order) or an error if any path
 // is unsafe or the listing names one path twice.
 func (c *classifier) run(entries []wire.ListingEntry) ([]entryPlan, error) {
-	plans := make([]entryPlan, 0, len(entries))
-	exact := make(map[string]struct{}, len(entries))
-	keys := make(map[string]string, len(entries)) // fs identity → first path
 	absDir, err := filepath.Abs(c.targetDir)
 	if err != nil {
 		return nil, err
 	}
-	for _, e := range entries {
-		// Only files, folders and negotiated links: the sender never emits
-		// anything else. A symlink entry without CapSymlinks on both sides
-		// (or type 2, the retired one) would be a malicious sender planting a
-		// link that a later write traverses to escape targetDir, which the
-		// lexical path checks here can't see through; any other type is just
-		// as unknown.
-		if !e.Type.Valid() || (e.Type == wire.EntrySymlink && !c.allowSymlinks) {
-			return nil, fmt.Errorf("%w: peer sent an entry of type %d (%q); fsend accepts only files, folders and negotiated links", fserrors.ErrPathTraversal, e.Type, e.RelativePath)
-		}
-		rel, err := SanitizeRelativePath(e.RelativePath)
-		if err != nil {
+	validated, err := sanitizeListingEntries(entries, c.allowSymlinks, true)
+	if err != nil {
+		return nil, err
+	}
+	plans := make([]entryPlan, 0, len(entries))
+	keys := make(map[string]string, len(entries)) // fs identity → first path
+	for _, v := range validated {
+		e := v.entry
+		if v.unplaceableReason != "" {
 			// A name this system cannot create costs that entry, not the
 			// transfer, and is not an attack (E012 stays for traversal).
-			// rel is display-only here: a refused plan is never written.
-			var un *UnplaceableError
-			if !errors.As(err, &un) {
-				return nil, fmt.Errorf("%w: %v", fserrors.ErrPathTraversal, err)
-			}
-			slash := e.RelativePath
-			if _, dup := exact[slash]; dup {
-				return nil, fmt.Errorf("%w: duplicate path %q", fserrors.ErrProtocolError, e.RelativePath)
-			}
-			exact[slash] = struct{}{}
-			plans = append(plans, entryPlan{entry: e, rel: filepath.FromSlash(slash), disp: dispRefused,
-				skipReason: "the name isn't allowed on this system (" + un.Reason + ")"})
+			plans = append(plans, entryPlan{
+				entry:      e,
+				rel:        filepath.FromSlash(v.slash),
+				disp:       dispRefused,
+				skipReason: "the name isn't allowed on this system (" + v.unplaceableReason + ")",
+			})
 			continue
 		}
+		rel := v.rel
 		target := filepath.Join(c.targetDir, rel)
 		// Defense-in-depth: target must stay under targetDir.
 		if abs, err := filepath.Abs(target); err != nil || !pathIsUnder(abs, absDir) {
 			return nil, fserrors.ErrPathTraversal
 		}
-		slash := filepath.ToSlash(rel)
-		if _, dup := exact[slash]; dup {
-			return nil, fmt.Errorf("%w: duplicate path %q", fserrors.ErrProtocolError, e.RelativePath)
-		}
-		exact[slash] = struct{}{}
-
+		slash := v.slash
 		key := c.sem.nameKey(slash)
 		first, collides := keys[key]
 		if !collides {

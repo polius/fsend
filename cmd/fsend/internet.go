@@ -13,8 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/quic-go/quic-go"
-
 	"github.com/polius/fsend/internal/config"
 	"github.com/polius/fsend/internal/connpath"
 	"github.com/polius/fsend/internal/conv"
@@ -25,61 +23,11 @@ import (
 	"github.com/polius/fsend/internal/relay"
 	"github.com/polius/fsend/internal/retry"
 	"github.com/polius/fsend/internal/server"
+	"github.com/polius/fsend/internal/session"
 	"github.com/polius/fsend/internal/signaling"
 	"github.com/polius/fsend/internal/uxlog"
 	"github.com/polius/fsend/internal/version"
-	"github.com/polius/fsend/internal/webrtc"
 )
-
-// webrtcConnectTimeout bounds the WebRTC DataChannel handshake with a
-// browser peer. Direct ICE normally opens in well under a second; the
-// timeout only covers a stalled/blocked path before falling back to relay.
-const webrtcConnectTimeout = 4 * time.Second
-
-func webrtcOptions(relayAddr string) webrtc.Options {
-	if u := webrtc.STUNURL(relayAddr); u != "" {
-		return webrtc.Options{ICEServers: []string{u}}
-	}
-	return webrtc.Options{}
-}
-
-func tryWebRTCAnswer(parent context.Context, client *signaling.Client, relayAddr, sessionID, roleToken string) (net.PacketConn, error) {
-	ctx, cancel := context.WithTimeout(parent, webrtcConnectTimeout)
-	defer cancel()
-	ex := webrtc.NewSignalingExchange(client, sessionID, roleToken)
-	pc, err := webrtc.Answer(ctx, webrtcOptions(relayAddr), ex)
-	if err != nil {
-		return nil, err
-	}
-	return &lingerConn{PacketConn: pc}, nil
-}
-
-func tryWebRTCOffer(parent context.Context, client *signaling.Client, relayAddr, sessionID, roleToken string) (net.PacketConn, error) {
-	ctx, cancel := context.WithTimeout(parent, webrtcConnectTimeout)
-	defer cancel()
-	ex := webrtc.NewSignalingExchange(client, sessionID, roleToken)
-	pc, err := webrtc.Offer(ctx, webrtcOptions(relayAddr), ex)
-	if err != nil {
-		return nil, err
-	}
-	return &lingerConn{PacketConn: pc}, nil
-}
-
-// lingerConn keeps the WebRTC transport alive briefly on Close so the peer
-// can finish its final QUIC close/ack before the channel disappears.
-type lingerConn struct {
-	net.PacketConn
-	once sync.Once
-	err  error
-}
-
-func (c *lingerConn) Close() error {
-	c.once.Do(func() {
-		time.Sleep(200 * time.Millisecond)
-		c.err = c.PacketConn.Close()
-	})
-	return c.err
-}
 
 // iceBudget caps the total time we'll spend trying to establish a direct
 // path before falling back to the relay. With srflx candidates (STUN via
@@ -185,24 +133,6 @@ var joinRetryBudget = 6 * time.Second
 // retries) before it re-creates the session.
 var resumeJoinBudget = 90 * time.Second
 
-// joinOpts tunes joinRace.
-type joinOpts struct {
-	budget time.Duration
-	// retryClaimed keeps retrying 409: a resume slot may still hold the
-	// session of the connection that just dropped until the sender
-	// recycles it. A fresh code's 409 is final (E003).
-	retryClaimed bool
-	// lan, when set, races an in-flight mDNS query: an answer before the
-	// join succeeds wins.
-	lan <-chan lanResult
-}
-
-// lanResult is a finished mDNS query.
-type lanResult struct {
-	q   *landisc.QueryResult
-	err error
-}
-
 // classifyRelayDrop probes the relay-status endpoint when a relay-path
 // transfer ends in a transient-looking error. If the relay tells us
 // the allocation was evicted for a known reason, we promote the error
@@ -233,6 +163,18 @@ func classifyRelayDrop(ctx context.Context, client *signaling.Client, sessionID,
 	return runErr
 }
 
+// joinOpts tunes joinRace.
+type joinOpts struct {
+	budget time.Duration
+	// retryClaimed keeps retrying 409: a resume slot may still hold the
+	// session of the connection that just dropped until the sender
+	// recycles it. A fresh code's 409 is final (E003).
+	retryClaimed bool
+	// lan, when set, races an in-flight mDNS query: an answer before the
+	// join succeeds wins.
+	lan <-chan session.LANResult
+}
+
 // joinWithRetry joins a fresh code: joinRace with the default budget and
 // no LAN race.
 func joinWithRetry(ctx context.Context, client *signaling.Client, code string, f *flags, existing *uxlog.Spinner) (*server.JoinSessionResponse, error) {
@@ -240,117 +182,40 @@ func joinWithRetry(ctx context.Context, client *signaling.Client, code string, f
 	return joined, err
 }
 
-// joinRace calls Join, retrying ErrCodeNotFound (and, with
-// opts.retryClaimed, ErrCodeAlreadyClaimed) within opts.budget.
-// Not-found covers the receiver winning the race against the sender's
-// Create (or, on a resume key, the sender still detecting the drop).
-//
-// Other errors propagate immediately: server-unreachable, ctx-cancelled,
-// etc., are not transient and the caller should hear about them on the
-// first try — unless an mDNS query is still running, which then decides.
-// A LAN answer arriving first returns (nil, hit, nil).
-//
-// Every join — including a 404 — counts against the server's per-IP
-// new-session budget (that's what stops code-space probing), so the
-// schedule is deliberately sparse rather than a tight poll. And if the
-// server starts throttling us mid-loop after retryable answers, the honest
-// error is the last retryable one (E002/E003), not E017 — a mistyped code
-// must not surface as "too many attempts".
+// joinRace joins while the optional mDNS query races it, then restores the
+// caller's spinner and shows the retry notice while waiting.
 func joinRace(ctx context.Context, client *signaling.Client, rendezvous string, f *flags, existing *uxlog.Spinner, opts joinOpts) (*server.JoinSessionResponse, *landisc.QueryResult, error) {
-	// Say what we're actually doing — waiting for a sender that isn't on
-	// this code (yet) — rather than a reassuring "Connecting".
 	waitMsg := "No sender on this code yet — waiting"
 	if opts.retryClaimed {
-		// The dominant wait is the sender noticing the drop: QUIC's idle
-		// timeout plus the bounded re-accepts before it re-pairs. Derive
-		// the bound from the constants so it can't go stale (the idle
-		// timeout is env-tunable in tests).
 		wait := quicconn.QuicConfig().MaxIdleTimeout +
 			time.Duration(retry.DefaultAttempts-1)*reacceptTimeout
 		waitMsg = fmt.Sprintf("Waiting for the sender to reconnect (about %s if the transfer just dropped)", uxlog.HumanDuration(wait))
 	}
-
-	deadline := time.Now().Add(opts.budget)
-	delay := 500 * time.Millisecond
-	var lastRetryable error
 	var spin *uxlog.Spinner
 	retitled := false
-	// Close over the variable so a spinner started inside the loop is
-	// still Stopped on return — a plain `defer spin.Stop()` would only
-	// stop the nil pointer captured at defer-time.
 	defer func() { spin.Stop() }()
-	lan := opts.lan
-	// lanHit drains a finished query without blocking; a miss disarms it.
-	lanHit := func() *landisc.QueryResult {
-		select {
-		case r := <-lan:
-			lan = nil
-			if r.err == nil {
-				return r.q
+	joined, hit, err := session.JoinRace(ctx, client, rendezvous, session.JoinOptions{
+		Budget:       opts.budget,
+		RetryClaimed: opts.retryClaimed,
+		LAN:          opts.lan,
+		OnWait: func() {
+			if f.quiet || retitled {
+				return
 			}
-		default:
-		}
-		return nil
-	}
-	for {
-		if q := lanHit(); q != nil {
-			return nil, q, nil
-		}
-		joined, err := client.Join(ctx, rendezvous)
-		if err == nil {
-			if retitled {
-				// The caller's spinner keeps running through ICE/relay setup;
-				// hand it back with its original label.
-				existing.SetMessage("Connecting")
-			}
-			return joined, nil, nil
-		}
-		throttled := lastRetryable != nil && errors.Is(err, fserrors.ErrRateLimited)
-		if throttled {
-			err = lastRetryable
-		}
-		retryable := !throttled && (errors.Is(err, fserrors.ErrCodeNotFound) ||
-			(opts.retryClaimed && errors.Is(err, fserrors.ErrCodeAlreadyClaimed)))
-		if !retryable || time.Now().After(deadline) {
-			// The server can't help; a LAN query still in flight might.
-			if lan != nil && ctx.Err() == nil {
-				select {
-				case r := <-lan:
-					if r.err == nil {
-						return nil, r.q, nil
-					}
-				case <-ctx.Done():
-				}
-			}
-			return nil, nil, err
-		}
-		lastRetryable = err
-		// Animate a single line for the duration of the wait so the user
-		// knows we're holding for the sender rather than stuck. A caller-
-		// owned spinner is retitled in place — starting a second one would
-		// fight it on stderr.
-		if !retitled && !f.quiet {
 			if existing != nil {
 				existing.SetMessage(waitMsg)
 			} else if spin == nil {
 				spin = uxlog.StartSpinner(waitMsg, uxlog.HintCancel)
 			}
 			retitled = existing != nil
-		}
-		select {
-		case <-ctx.Done():
-			return nil, nil, ctx.Err()
-		case r := <-lan:
-			lan = nil
-			if r.err == nil {
-				return nil, r.q, nil
+		},
+		OnJoined: func() {
+			if retitled {
+				existing.SetMessage("Connecting")
 			}
-		case <-time.After(delay):
-		}
-		if delay < 4*time.Second {
-			delay *= 2
-		}
-	}
+		},
+	})
+	return joined, hit, err
 }
 
 // publishPathChoice tells the receiver which path the sender committed to.
@@ -631,240 +496,27 @@ func (c *iceOwningConn) Close() error {
 	return err
 }
 
-// relayUDPWait is how long the relay's UDP registration may go unanswered
-// before we take UDP as blocked and switch to the TCP fallback. A reachable
-// relay answers in one RTT. Var so tests can shrink it.
-var relayUDPWait = 2 * time.Second
+// relay timing knobs remain package variables so existing tests can shrink
+// them; the dial implementation itself is shared in internal/session.
+var (
+	relayUDPWait      = session.DefaultRelayUDPWait
+	relayTCPHeadStart = session.DefaultRelayTCPHeadStart
+)
 
-// relayTCPWait bounds the TCP fallback's dial, and then its registration.
-const relayTCPWait = 15 * time.Second
-
-// relayTCPHeadStart is how long UDP may stay silent before the TCP
-// fallback's WebSocket is opened alongside it. A reachable relay answers
-// in one round trip, so on most networks the WebSocket is never opened;
-// where UDP is blocked it is ready by the time UDP is given up on, and the
-// switch costs a registration instead of a TLS handshake. Opening it
-// decides nothing: the relay routes a peer by its last registration, and
-// only the transport that wins registers. Var so tests can shrink it.
-var relayTCPHeadStart = 700 * time.Millisecond
-
-// wsPrep is the TCP fallback's WebSocket being opened in the background.
-type wsPrep struct {
-	done   chan struct{}
-	now    chan struct{} // closed by wait: stop holding back
-	once   sync.Once
-	cancel context.CancelFunc
-	link   *relay.WSLink
-	err    error
+func relayOptions() session.RelayOptions {
+	opts := session.DefaultRelayOptions()
+	opts.UDPWait = relayUDPWait
+	opts.TCPHeadStart = relayTCPHeadStart
+	return opts
 }
 
-// prepareRelayWS opens the fallback's WebSocket once delay has passed or
-// wait is called, whichever comes first, unless discarded before that.
-func prepareRelayWS(ctx context.Context, client *signaling.Client, sessionID, roleToken string, delay time.Duration) *wsPrep {
-	wctx, cancel := context.WithTimeout(ctx, delay+relayTCPWait)
-	p := &wsPrep{done: make(chan struct{}), now: make(chan struct{}), cancel: cancel}
-	go func() {
-		defer close(p.done)
-		t := time.NewTimer(delay)
-		defer t.Stop()
-		select {
-		case <-t.C:
-		case <-p.now:
-		case <-wctx.Done():
-			p.err = wctx.Err()
-			return
-		}
-		wsURL, hdr := client.RelayWSEndpoint(sessionID, roleToken)
-		p.link, p.err = relay.ConnectWS(wctx, wsURL, hdr)
-	}()
-	return p
-}
-
-// wait returns the open link (or why there is none), opening it now if
-// the delay is still running: UDP has been given up on.
-func (p *wsPrep) wait() (*relay.WSLink, error) {
-	p.once.Do(func() { close(p.now) })
-	<-p.done
-	return p.link, p.err
-}
-
-// discard abandons the WebSocket: UDP answered. Nil-safe.
-func (p *wsPrep) discard() {
-	if p == nil {
-		return
-	}
-	p.cancel()
-	go func() {
-		<-p.done
-		if p.link != nil {
-			p.link.Close()
-		}
-	}()
-}
-
-// dialRelay connects to the relay for alloc and registers this side,
-// returning a net.PacketConn ready for QUIC and the path to show the user.
-// UDP first; if the relay never answers over UDP (or UDP fails outright),
-// the same relay frames go over a WebSocket on the server's HTTPS port,
-// opened while UDP was still being tried (see relayTCPHeadStart).
-// Shared by sender and receiver.
+// dialRelay connects to the relay for alloc and registers this side.
 func dialRelay(ctx context.Context, client *signaling.Client, alloc *server.RelayAllocateResponse, sessionID, roleToken string) (net.PacketConn, connpath.Info, error) {
-	tok, err := relay.ParseToken(alloc.SessionToken)
-	if err != nil {
-		return nil, connpath.Info{}, fmt.Errorf("%w: parsing relay token: %v", fserrors.ErrConnectFailed, err)
-	}
-	// Stable per side, so a re-dial (or the switch to TCP) reclaims this
-	// side's relay slot.
-	id := relay.PeerIDFor(roleToken)
-	// TCP first: the stream path measured ~2x the UDP relay for QUIC
-	// (99 vs 48 MB/s on loopback), so prefer it when the server offers it.
-	// UDP stays the fallback, and FSEND_RELAY_TRANSPORT=udp forces the old
-	// UDP-first behavior.
-	if alloc.TCPFallback && !forceRelayUDP() {
-		if pc, info, err := dialRelayTCP(ctx, client, sessionID, roleToken, tok, id); err == nil {
-			return pc, info, nil
-		} else if ctx.Err() != nil {
-			return nil, connpath.Info{}, ctx.Err()
-		}
-	}
-	var ws *wsPrep
-	if !forceRelayTCP() {
-		if alloc.TCPFallback {
-			ws = prepareRelayWS(ctx, client, sessionID, roleToken, relayTCPHeadStart)
-		}
-		pc, err := dialRelayUDP(ctx, alloc.RelayAddr, client.ServerHost(), tok, id)
-		switch {
-		case err == nil:
-			ws.discard()
-			return pc, connpath.FromRelay(alloc.RelayAddr), nil
-		case ctx.Err() != nil:
-			ws.discard()
-			return nil, connpath.Info{}, ctx.Err()
-		case !alloc.TCPFallback && errors.Is(err, relay.ErrNoReply):
-			//nolint:staticcheck // ST1005: shown verbatim as E042's detail line
-			return nil, connpath.Info{}, fmt.Errorf("%w: No UDP reply from the relay, and this server has no TCP fallback (it may need an update).", fserrors.ErrUDPBlocked)
-		case !alloc.TCPFallback:
-			return nil, connpath.Info{}, fmt.Errorf("%w: %v", fserrors.ErrConnectFailed, err)
-		}
-	} else if !alloc.TCPFallback {
-		return nil, connpath.Info{}, fmt.Errorf("%w: this server has no relay TCP fallback", fserrors.ErrConnectFailed)
-	}
-	if ws == nil {
-		ws = prepareRelayWS(ctx, client, sessionID, roleToken, 0)
-	}
-	defer ws.cancel() // bounds the dial only; an open link outlives it
-	var pc net.PacketConn
-	link, err := ws.wait()
-	if err == nil {
-		rctx, cancel := context.WithTimeout(ctx, relayTCPWait)
-		defer cancel()
-		pc, err = link.Register(rctx, tok, id)
-	}
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, connpath.Info{}, ctx.Err()
-		}
-		//nolint:staticcheck // ST1005: shown verbatim as E042's detail line
-		return nil, connpath.Info{}, fmt.Errorf("%w: The relay was unreachable over UDP, and the TCP fallback failed (%v).", fserrors.ErrUDPBlocked, err)
-	}
-	return pc, connpath.FromRelay(client.ServerHost() + " over TCP"), nil
+	return session.DialRelay(ctx, client, alloc, sessionID, roleToken, relayOptions())
 }
 
-// forceRelayTCP skips the UDP relay. Undocumented test knob: the e2e suite
-// can't block UDP on loopback.
-func forceRelayTCP() bool { return os.Getenv("FSEND_RELAY_TRANSPORT") == "tcp" }
-
-// forceRelayUDP keeps the UDP-first order (the pre-TCP-first behavior), for
-// tests and for a deployment that must not put QUIC over TCP.
-func forceRelayUDP() bool { return os.Getenv("FSEND_RELAY_TRANSPORT") == "udp" }
-
-// dialRelayTCP registers with the relay over the WebSocket on the server's
-// HTTPS port: the same relay frames, carried by TCP. It measured about twice
-// the UDP relay's QUIC throughput on loopback, at the cost of TCP's
-// head-of-line blocking, which is why UDP stays the fallback.
-func dialRelayTCP(ctx context.Context, client *signaling.Client, sessionID, roleToken string, tok relay.Token, id relay.PeerID) (net.PacketConn, connpath.Info, error) {
-	wsURL, hdr := client.RelayWSEndpoint(sessionID, roleToken)
-	wctx, cancel := context.WithTimeout(ctx, relayTCPWait)
-	defer cancel()
-	link, err := relay.ConnectWS(wctx, wsURL, hdr)
-	if err != nil {
-		return nil, connpath.Info{}, err
-	}
-	pc, err := link.Register(wctx, tok, id)
-	if err != nil {
-		link.Close()
-		return nil, connpath.Info{}, err
-	}
-	return pc, connpath.FromRelay(client.ServerHost() + " over TCP"), nil
-}
-
-// dialRelayUDP registers with the relay over UDP. It returns
-// relay.ErrNoReply when the relay stays silent for relayUDPWait.
-//
-// serverHost is the signaling server's host (signaling.Client.ServerHost);
-// the relay address is server-chosen, so validateRelayAddr screens it before
-// we dial (SSRF-ish defense against a hostile/misconfigured server).
-func dialRelayUDP(ctx context.Context, relayAddr, serverHost string, tok relay.Token, id relay.PeerID) (net.PacketConn, error) {
-	if err := validateRelayAddr(relayAddr, serverHost); err != nil {
-		return nil, err
-	}
-	relayUDPAddr, err := net.ResolveUDPAddr("udp", relayAddr)
-	if err != nil {
-		return nil, fmt.Errorf("resolving relay: %w", err)
-	}
-	myUDP, err := net.ListenUDP("udp", &net.UDPAddr{Port: 0})
-	if err != nil {
-		return nil, fmt.Errorf("local UDP: %w", err)
-	}
-	iceconn.SizeBuffers(myUDP) // bursts at relay speed overflow the OS default
-	rc := relay.NewClient(myUDP, relayUDPAddr, tok).WithPeerID(id)
-	regCtx, cancel := context.WithTimeout(ctx, relayUDPWait)
-	defer cancel()
-	if err := rc.Register(regCtx); err != nil {
-		_ = rc.Close()
-		return nil, err
-	}
-	return rc, nil
-}
-
-// validateRelayAddr refuses a relay address the signaling server chose
-// unless it is the same host we trusted enough to speak signaling to, or a
-// public address. relayAddrFor normally pairs the client's Host with the
-// relay's UDP port, so the trusted case is exact-host equality — even for a
-// single-box deploy whose server host is loopback or a LAN IP. Anything else
-// is a redirect we didn't ask for: a hostile/misconfigured server could
-// otherwise aim our QUIC dialer at loopback, RFC1918, link-local, multicast,
-// or a cloud-metadata address.
 func validateRelayAddr(relayAddr, serverHost string) error {
-	host, port, err := net.SplitHostPort(relayAddr)
-	if err != nil {
-		return fmt.Errorf("relay address %q: %w", relayAddr, err)
-	}
-	if host == "" || port == "" {
-		return fmt.Errorf("relay address %q: missing host or port", relayAddr)
-	}
-	if serverHost != "" && strings.EqualFold(host, serverHost) {
-		return nil
-	}
-	ip := net.ParseIP(host)
-	if ip == nil {
-		// A name pointing somewhere other than our server. Resolving it
-		// would invite DNS-rebinding, and the supported relay layout never
-		// advertises a different host, so refuse.
-		return fmt.Errorf("relay address %q: host is not the signaling server %q", relayAddr, serverHost)
-	}
-	if unsafeRelayIP(ip) {
-		return fmt.Errorf("relay address %q: refusing non-public relay host", relayAddr)
-	}
-	return nil
-}
-
-// unsafeRelayIP reports whether ip is anything other than a globally
-// routable address — the set a relay must never redirect a client to.
-func unsafeRelayIP(ip net.IP) bool {
-	return ip.IsUnspecified() || ip.IsLoopback() || ip.IsPrivate() ||
-		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip.IsMulticast() || ip.IsInterfaceLocalMulticast()
+	return session.ValidateRelayAddr(relayAddr, serverHost)
 }
 
 // linkViaInternet turns a successful join into a recvLink: ICE direct
@@ -873,43 +525,33 @@ func unsafeRelayIP(ip net.IP) bool {
 // link dials QUIC over the established PacketConn.
 func linkViaInternet(ctx context.Context, f *flags, client *signaling.Client, joined *server.JoinSessionResponse) (*recvLink, error) {
 	if joined.PeerBrowser {
-		pc, werr := tryWebRTCOffer(ctx, client, joined.RelayAddr, joined.SessionID, joined.RoleToken)
-		if werr == nil {
-			tr := quicconn.NewTransport(pc)
-			return &recvLink{
-				path: connpath.Info{Kind: connpath.KindDirectNAT},
-				dial: func(ctx context.Context, secret string) (*quicconn.AcceptResult, error) {
-					return dialOverTransport(ctx, tr, secret)
-				},
-				close: func() {
-					_ = tr.Close()
-					_ = pc.Close()
-				},
-			}, nil
+		pc, path, _, werr := session.WebRTCOrRelay(ctx, client, joined.SessionID, joined.RoleToken, joined.RelayAddr, session.DirectOptions{
+			Offer:              true,
+			ForwardingDisabled: joined.RelayForwardingDisabled,
+			Relay:              relayOptions(),
+			OnWebRTCError: func(err error) {
+				if f.debug && !f.quiet {
+					uxlog.Debug(fmt.Sprintf("WebRTC failed: %v", err))
+				}
+			},
+		})
+		if werr != nil {
+			return nil, werr
 		}
-		if f.debug && !f.quiet {
-			uxlog.Debug(fmt.Sprintf("WebRTC failed: %v", werr))
+		tr := quicconn.NewTransport(pc)
+		var probe *relayProbe
+		if path.Kind == connpath.KindRelay {
+			probe = &relayProbe{client: client, sessionID: joined.SessionID, roleToken: joined.RoleToken}
 		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if joined.RelayForwardingDisabled {
-			return nil, fmt.Errorf("%w: WebRTC direct connection failed and this server has relay forwarding disabled", fserrors.ErrConnectFailed)
-		}
-		pc2, path2, err := allocAndDialRelay(ctx, client, joined.SessionID, joined.RoleToken)
-		if err != nil {
-			return nil, err
-		}
-		tr := quicconn.NewTransport(pc2)
 		return &recvLink{
-			path:  path2,
-			relay: &relayProbe{client: client, sessionID: joined.SessionID, roleToken: joined.RoleToken},
+			path:  path,
+			relay: probe,
 			dial: func(ctx context.Context, secret string) (*quicconn.AcceptResult, error) {
-				return dialOverTransport(ctx, tr, secret)
+				return session.DialQUICReceiver(ctx, tr, secret)
 			},
 			close: func() {
 				_ = tr.Close()
-				_ = pc2.Close()
+				_ = pc.Close()
 			},
 		}, nil
 	}
@@ -956,7 +598,7 @@ func linkViaInternet(ctx context.Context, f *flags, client *signaling.Client, jo
 		path:  path,
 		relay: probe,
 		dial: func(ctx context.Context, secret string) (*quicconn.AcceptResult, error) {
-			return dialOverTransport(ctx, tr, secret)
+			return session.DialQUICReceiver(ctx, tr, secret)
 		},
 		close: func() {
 			_ = tr.Close()
@@ -1021,24 +663,6 @@ func (p *relayPrep) discard() {
 			_ = p.pc.Close()
 		}
 	}()
-}
-
-// dialOverTransport is one QUIC dial plus the receiver PAKE over an
-// established ICE or relay PacketConn.
-func dialOverTransport(ctx context.Context, tr *quic.Transport, secret string) (*quicconn.AcceptResult, error) {
-	dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	// The PacketConn ignores the dial address (both relay.Conn and our
-	// iceOwningConn route via fixed underlying paths). quic-go uses the
-	// address as a per-peer routing tag — the shared synthetic value
-	// suffices. See relay.SyntheticPeer.
-	qc, err := tr.Dial(dialCtx, relay.SyntheticPeer, quicconn.ReceiverTLSConfig(), quicconn.QuicConfig())
-	if err != nil {
-		return nil, fmt.Errorf("QUIC dial: %w", err)
-	}
-	// ReceiverHandshake bounds itself by HandshakeTimeout: a stalled peer
-	// or a hostile relay can't hang the receiver.
-	return quicconn.ReceiverHandshakeOver(ctx, tr, qc, secret)
 }
 
 // relayProbe identifies a relay allocation for classifyRelayDrop.

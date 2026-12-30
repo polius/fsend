@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"sync"
 	"syscall/js"
 )
@@ -325,26 +324,6 @@ func (p *jsPeer) bindDataChannel(dc js.Value) {
 	}
 }
 
-func waitJSReady(ctx context.Context, p *jsPeer, sigCh <-chan recvResult, handle func(Signal) error) (net.PacketConn, error) {
-	for {
-		select {
-		case c := <-p.ready:
-			return c, nil
-		case err := <-p.fail:
-			return nil, err
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case r := <-sigCh:
-			if r.err != nil {
-				return nil, r.err
-			}
-			if err := handle(r.sig); err != nil {
-				return nil, err
-			}
-		}
-	}
-}
-
 func parseCandidate(raw json.RawMessage) (js.Value, error) {
 	if len(raw) == 0 {
 		return js.Value{}, fmt.Errorf("empty candidate")
@@ -352,103 +331,20 @@ func parseCandidate(raw json.RawMessage) (js.Value, error) {
 	return js.Global().Get("JSON").Call("parse", string(raw)), nil
 }
 
-// Offer creates a WebRTC offer with the fsend DataChannel and returns the
-// opened DataChannel as a PacketConn.
-func Offer(ctx context.Context, opts Options, ex Exchange) (net.PacketConn, error) {
-	p, err := newJSPeer(ctx, opts, ex)
-	if err != nil {
-		return nil, err
-	}
-	success := false
-	defer func() {
-		if !success {
-			_ = p.close()
-		}
-	}()
-
-	dc, err := jsCallSafe(p.pc, "createDataChannel", "fsend")
-	if err != nil {
-		return nil, err
-	}
-	p.bindDataChannel(dc)
-
-	offer, err := callPromise(p.pc, "createOffer")
-	if err != nil {
-		return nil, err
-	}
-	if _, err := callPromise(p.pc, "setLocalDescription", offer); err != nil {
-		return nil, err
-	}
-	sdp := offer.Get("sdp")
-	if local := p.pc.Get("localDescription"); local.Type() == js.TypeObject {
-		if s := local.Get("sdp"); s.Type() == js.TypeString && s.String() != "" {
-			sdp = s
-		}
-	}
-	p.enqueueSignal(Signal{Kind: "offer", SDP: sdp.String()})
-
-	sigCh, stopPump := startRecvPump(ctx, ex)
-	defer stopPump()
-
-	var (
-		remoteSet bool
-		pending   []js.Value
-	)
-	conn, err := waitJSReady(ctx, p, sigCh, func(sig Signal) error {
-		switch sig.Kind {
-		case "answer":
-			if remoteSet {
-				return nil
-			}
-			desc := js.Global().Get("Object").New()
-			desc.Set("type", "answer")
-			desc.Set("sdp", sig.SDP)
-			if _, err := callPromise(p.pc, "setRemoteDescription", desc); err != nil {
-				return err
-			}
-			remoteSet = true
-			for _, cand := range pending {
-				if _, err := callPromise(p.pc, "addIceCandidate", cand); err != nil {
-					return err
-				}
-			}
-			pending = nil
-		case "candidate":
-			cand, err := parseCandidate(sig.Candidate)
-			if err != nil {
-				return err
-			}
-			if !remoteSet {
-				pending = append(pending, cand)
-				return nil
-			}
-			if _, err := callPromise(p.pc, "addIceCandidate", cand); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	success = true
-	return conn, nil
+func newPeer(parent context.Context, opts Options, ex Exchange) (handshakePeer, error) {
+	return newJSPeer(parent, opts, ex)
 }
 
-// Answer waits for a remote offer, answers it, and returns the opened
-// DataChannel as a PacketConn.
-func Answer(ctx context.Context, opts Options, ex Exchange) (net.PacketConn, error) {
-	p, err := newJSPeer(ctx, opts, ex)
+func (p *jsPeer) createDataChannel() error {
+	dc, err := jsCallSafe(p.pc, "createDataChannel", "fsend")
 	if err != nil {
-		return nil, err
+		return err
 	}
-	success := false
-	defer func() {
-		if !success {
-			_ = p.close()
-		}
-	}()
+	p.bindDataChannel(dc)
+	return nil
+}
 
+func (p *jsPeer) listenDataChannel() error {
 	onDC := js.FuncOf(func(_ js.Value, args []js.Value) any {
 		if len(args) > 0 {
 			p.bindDataChannel(args[0].Get("channel"))
@@ -459,77 +355,66 @@ func Answer(ctx context.Context, opts Options, ex Exchange) (net.PacketConn, err
 	p.keep(onDC)
 	p.mu.Unlock()
 	p.pc.Set("ondatachannel", onDC)
+	return nil
+}
 
-	sigCh, stopPump := startRecvPump(ctx, ex)
-	defer stopPump()
+func (p *jsPeer) localOffer() (string, error) {
+	return p.localDescription("createOffer")
+}
 
-	var pending []js.Value
-	for {
-		select {
-		case r := <-sigCh:
-			if r.err != nil {
-				return nil, r.err
-			}
-			switch r.sig.Kind {
-			case "offer":
-				desc := js.Global().Get("Object").New()
-				desc.Set("type", "offer")
-				desc.Set("sdp", r.sig.SDP)
-				if _, err := callPromise(p.pc, "setRemoteDescription", desc); err != nil {
-					return nil, err
-				}
-				goto gotOffer
-			case "candidate":
-				cand, err := parseCandidate(r.sig.Candidate)
-				if err != nil {
-					return nil, err
-				}
-				pending = append(pending, cand)
-			}
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case err := <-p.fail:
-			return nil, err
-		}
-	}
+func (p *jsPeer) localAnswer() (string, error) {
+	return p.localDescription("createAnswer")
+}
 
-gotOffer:
-	answer, err := callPromise(p.pc, "createAnswer")
+func (p *jsPeer) localDescription(method string) (string, error) {
+	desc, err := callPromise(p.pc, method)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	if _, err := callPromise(p.pc, "setLocalDescription", answer); err != nil {
-		return nil, err
+	if _, err := callPromise(p.pc, "setLocalDescription", desc); err != nil {
+		return "", err
 	}
-	sdp := answer.Get("sdp")
+	sdp := desc.Get("sdp")
 	if local := p.pc.Get("localDescription"); local.Type() == js.TypeObject {
 		if s := local.Get("sdp"); s.Type() == js.TypeString && s.String() != "" {
 			sdp = s
 		}
 	}
-	p.enqueueSignal(Signal{Kind: "answer", SDP: sdp.String()})
-	for _, cand := range pending {
-		if _, err := callPromise(p.pc, "addIceCandidate", cand); err != nil {
-			return nil, err
-		}
-	}
-
-	conn, err := waitJSReady(ctx, p, sigCh, func(sig Signal) error {
-		if sig.Kind != "candidate" {
-			return nil
-		}
-		cand, err := parseCandidate(sig.Candidate)
-		if err != nil {
-			return err
-		}
-		if _, err := callPromise(p.pc, "addIceCandidate", cand); err != nil {
-			return err
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	success = true
-	return conn, nil
+	return sdp.String(), nil
 }
+
+func (p *jsPeer) setRemoteOffer(sdp string) error {
+	return p.setRemoteDescription("offer", sdp)
+}
+
+func (p *jsPeer) setRemoteAnswer(sdp string) error {
+	return p.setRemoteDescription("answer", sdp)
+}
+
+func (p *jsPeer) setRemoteDescription(kind, sdp string) error {
+	desc := js.Global().Get("Object").New()
+	desc.Set("type", kind)
+	desc.Set("sdp", sdp)
+	_, err := callPromise(p.pc, "setRemoteDescription", desc)
+	return err
+}
+
+func (p *jsPeer) addRemoteCandidate(raw json.RawMessage) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	cand, err := parseCandidate(raw)
+	if err != nil {
+		return err
+	}
+	_, err = callPromise(p.pc, "addIceCandidate", cand)
+	return err
+}
+
+func (p *jsPeer) sendSignal(sig Signal) error {
+	p.enqueueSignal(sig)
+	return nil
+}
+
+func (p *jsPeer) readyCh() <-chan *packetConn { return p.ready }
+func (p *jsPeer) failCh() <-chan error        { return p.fail }

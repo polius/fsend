@@ -24,6 +24,7 @@ import (
 	"github.com/polius/fsend/internal/quicconn"
 	"github.com/polius/fsend/internal/retry"
 	"github.com/polius/fsend/internal/server"
+	"github.com/polius/fsend/internal/session"
 	"github.com/polius/fsend/internal/signaling"
 	"github.com/polius/fsend/internal/transfer"
 	"github.com/polius/fsend/internal/uxlog"
@@ -58,7 +59,7 @@ type sendSession struct {
 	// budget is the code's failed-PAKE budget. It lives here, not in a
 	// round or listener, so a reconnect, a listener re-creation, or a
 	// re-announcement cannot hand an attacker a fresh set of guesses.
-	budget *pairBudget
+	budget *session.Budget
 }
 
 func (s *sendSession) current() (pairKey, bool) {
@@ -76,44 +77,6 @@ func (s *sendSession) paired(binding []byte) pairKey {
 		s.key, s.resumed = resumeKey(binding), true
 	}
 	return s.key
-}
-
-// accepter is the part of quicconn.Listener acceptCounting uses.
-type accepter interface {
-	Accept(ctx context.Context) (*quicconn.AcceptResult, error)
-}
-
-// acceptCounting accepts the next authenticated connection, absorbing
-// failed handshakes. A failed PAKE is charged to the code's budget; the
-// maxPairAuthFailures-th one ends the code with
-// ErrTooManyPairingFailures. Nothing else is charged: a version or
-// group mismatch, a malformed frame that never reached the PAKE, and a
-// transport error before the peer committed to a guess are not code
-// guesses, and charging them would let an attacker burn the budget
-// without guessing.
-//
-// A nil budget keeps the old re-Accept behaviour: absorb failures and
-// keep accepting until the context ends. Mid-transfer re-Accepts use
-// that (the code is already spent; the resume key is full-strength).
-func acceptCounting(ctx context.Context, ln accepter, key string, budget *pairBudget) (*quicconn.AcceptResult, error) {
-	for {
-		res, err := ln.Accept(ctx)
-		if err == nil {
-			return res, nil
-		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if !errors.Is(err, quicconn.ErrHandshakeFailed) {
-			return nil, err // the listener itself failed
-		}
-		if errors.Is(err, quicconn.ErrMalformedPake) {
-			continue // malformed framing never reached the PAKE: no guess
-		}
-		if errors.Is(err, fserrors.ErrPeerAuthFailed) && budget.fail(key) {
-			return nil, fmt.Errorf("%w: %v", fserrors.ErrTooManyPairingFailures, err)
-		}
-	}
 }
 
 // sendRound is one pairing round.
@@ -190,7 +153,7 @@ func (o sendPairOutcome) firstRes() *quicconn.AcceptResult {
 // Errors: setup failure (port conflict, no interface) is returned
 // immediately. Context cancellation while waiting surfaces as ctx.Err()
 // — the coordinator treats that as "loser, no-op".
-func pairOverLAN(ctx context.Context, key pairKey, budget *pairBudget) (*lanSenderPairing, error) {
+func pairOverLAN(ctx context.Context, key pairKey, budget *session.Budget) (*lanSenderPairing, error) {
 	epoch := codepkg.Epoch(time.Now())
 	port := landisc.PortForCode(key.rendezvous, epoch)
 	ln, err := listenLANWithRetry(ctx, port, key.secret)
@@ -215,7 +178,7 @@ func pairOverLAN(ctx context.Context, key pairKey, budget *pairBudget) (*lanSend
 	// failure is charged to the code's budget, and the third ends the code.
 	// That is a deliberate availability trade: an attacker on the LAN can
 	// force a new transfer, but cannot buy more than three guesses.
-	res, err := acceptCounting(ctx, ln, key.secret, budget)
+	res, err := session.AcceptCounting(ctx, ln, key.secret, budget)
 	stopMDNS()
 	if err != nil {
 		_ = ln.Close()
@@ -407,7 +370,7 @@ var errPairedGone = fmt.Errorf("%w: the receiver paired but the connection could
 // different: that is a guess, charged to the code's three-failure budget
 // (see acceptCounting), and the third one ends the round for good.
 // onVanished, when non-nil, hears about each return to waiting.
-func pairOverInternet(ctx context.Context, f *flags, round *sendRound, budget *pairBudget, cfg *config.Config, onDown func(error), onVanished func()) (*internetSenderPairing, error) {
+func pairOverInternet(ctx context.Context, f *flags, round *sendRound, budget *session.Budget, cfg *config.Config, onDown func(error), onVanished func()) (*internetSenderPairing, error) {
 	client, _, err := signalingClient(cfg)
 	if err != nil {
 		return nil, err
@@ -482,7 +445,7 @@ func pairOverInternet(ctx context.Context, f *flags, round *sendRound, budget *p
 			defer close(watched)
 			watchSessionGone(acceptCtx, client, created, cancelAccept)
 		}()
-		ln, res, teardown, err := senderQUICAccept(acceptCtx, pc, round.key.secret, budget)
+		ln, res, teardown, err := session.AcceptSenderQUIC(acceptCtx, pc, round.key.secret, budget)
 		cancelAccept()
 		<-watched // nothing of the watch runs once the accept has returned
 		if err != nil {
@@ -525,35 +488,15 @@ func pairOverInternet(ctx context.Context, f *flags, round *sendRound, budget *p
 	}
 }
 
-// createWithRetry creates the session. With onDown set, transient
-// failures (unreachable, rate-limited, 5xx, an intercepted TLS session)
-// are reported once and retried with capped backoff: a sender started
-// right after wake, behind a captive portal, or during a server deploy
-// must still become reachable across networks. Auth and retirement
-// errors need the user, so they return at once.
+// createWithRetry creates the session. With onDown set, transient failures
+// are reported and retried with capped backoff; without one the first failure
+// is returned so a caller with another pairing path can react.
 func createWithRetry(ctx context.Context, client *signaling.Client, rendezvous string, onDown func(error)) (*signaling.CreateResult, error) {
-	wait := min(time.Second, serverRetryMax)
-	for {
-		created, err := client.Create(ctx, rendezvous)
-		if err == nil {
-			return created, nil
-		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if onDown == nil || errors.Is(err, fserrors.ErrServerAuthRequired) ||
-			errors.Is(err, fserrors.ErrServerRetired) || errors.Is(err, fserrors.ErrCodeAlreadyClaimed) ||
-			errors.Is(err, fserrors.ErrClientTooOld) {
-			return nil, err
-		}
-		onDown(err)
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(wait):
-		}
-		wait = min(2*wait, serverRetryMax)
-	}
+	return session.CreateWithRetry(ctx, client, rendezvous, session.CreateOptions{
+		RetryTransient: onDown != nil,
+		OnDown:         onDown,
+		MaxDelay:       serverRetryMax,
+	})
 }
 
 // listenLANWithRetry binds the deterministic LAN port, retrying briefly:
@@ -593,49 +536,15 @@ func listenLANWithRetry(ctx context.Context, port int, secret string) (*quicconn
 // n-th consecutive failure). Var so tests can shrink it.
 var waitRetryStep = 2 * time.Second
 
-// waitForReceiver long-polls Wait until the receiver pairs, the user
-// cancels, or the server reaps the session. The server's per-call
-// long-poll timeout returns nil periodically; we just re-issue. There
-// is no client-side deadline here — the round's pairTTL bounds it.
-//
-// If the server reaps the session (ErrCodeNotFound from Wait), we
-// surface ErrSessionExpired; a persistent caller re-creates it.
-//
-// Anything else is retried with backoff: senders wait minutes, and a
-// single dropped poll (wifi roam, laptop sleep/wake) must not abandon a
-// session the server still holds. The threshold counts consecutive
-// failures, not elapsed time — a wall-clock deadline would expire during
-// a long sleep and kill the code on wake. Past it, a nil onDown gives up;
-// otherwise onDown hears about it and polling continues at capped backoff.
+// waitForReceiver long-polls Wait until the receiver pairs, ctx ends, or the
+// server reaps the session. The shared retry policy lives in internal/session.
 func waitForReceiver(ctx context.Context, client *signaling.Client, code string, onDown func(error)) (*server.WaitResponse, error) {
-	consecFails := 0
-	for {
-		resp, err := client.Wait(ctx, code)
-		switch {
-		case err == nil:
-			consecFails = 0
-			if resp != nil {
-				return resp, nil
-			}
-		case ctx.Err() != nil:
-			return nil, ctx.Err()
-		case errors.Is(err, fserrors.ErrCodeNotFound):
-			return nil, fserrors.ErrSessionExpired
-		default:
-			consecFails++
-			if consecFails >= waitMaxConsecFails {
-				if onDown == nil {
-					return nil, err
-				}
-				onDown(err)
-			}
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(min(time.Duration(consecFails)*waitRetryStep, serverRetryMax)):
-			}
-		}
-	}
+	return session.WaitForReceiver(ctx, client, code, session.WaitOptions{
+		RetryStep:      waitRetryStep,
+		MaxDelay:       serverRetryMax,
+		MaxConsecFails: waitMaxConsecFails,
+		OnDown:         onDown,
+	})
 }
 
 // establishInternetDataPath wraps the ICE-then-relay ladder. On ICE
@@ -660,23 +569,26 @@ func establishInternetDataPath(ctx context.Context, f *flags, client *signaling.
 		return allocAndDialRelay(ctx, client, created.SessionID, created.RoleToken)
 	}
 	if waitResp != nil && waitResp.PeerBrowser {
-		pc, werr := tryWebRTCAnswer(ctx, client, created.RelayAddr, created.SessionID, created.RoleToken)
-		if werr == nil {
+		if f != nil && f.mode == modeDirect {
+			pc, werr := session.WebRTCAnswer(ctx, client, created.RelayAddr, created.SessionID, created.RoleToken)
+			if werr != nil {
+				return nil, connpath.Info{}, fmt.Errorf("%w: WebRTC failed under --mode=direct: %v", fserrors.ErrConnectFailed, werr)
+			}
 			return pc, connpath.Info{Kind: connpath.KindDirectNAT}, nil
 		}
-		if f != nil && f.debug && !f.quiet {
-			uxlog.Debug(fmt.Sprintf("WebRTC failed: %v", werr))
+		pc, path, _, werr := session.WebRTCOrRelay(ctx, client, created.SessionID, created.RoleToken, created.RelayAddr, session.DirectOptions{
+			ForwardingDisabled: created.RelayForwardingDisabled,
+			Relay:              relayOptions(),
+			OnWebRTCError: func(err error) {
+				if f != nil && f.debug && !f.quiet {
+					uxlog.Debug(fmt.Sprintf("WebRTC failed: %v", err))
+				}
+			},
+		})
+		if werr != nil {
+			return nil, connpath.Info{}, werr
 		}
-		if ctx.Err() != nil {
-			return nil, connpath.Info{}, ctx.Err()
-		}
-		if f != nil && f.mode == modeDirect {
-			return nil, connpath.Info{}, fmt.Errorf("%w: WebRTC failed under --mode=direct: %v", fserrors.ErrConnectFailed, werr)
-		}
-		if created.RelayForwardingDisabled {
-			return nil, connpath.Info{}, fmt.Errorf("%w: WebRTC direct connection failed and this server has relay forwarding disabled", fserrors.ErrConnectFailed)
-		}
-		return allocAndDialRelay(ctx, client, created.SessionID, created.RoleToken)
+		return pc, path, nil
 	}
 	// The STUN address rides on the create response.
 	stunAddr := stunAddrForICE(ctx, client, created.RelayAddr, created.SessionID, created.RoleToken)
@@ -736,57 +648,10 @@ func validatedSTUNAddr(addr, serverHost string) string {
 	return addr
 }
 
-// allocAndDialRelay performs the relay allocation + dial steps. Shared
-// between the default ICE-failure fallback and the debug --mode=relay
-// short-circuit so both produce identical errors and pathInfo.
+// allocAndDialRelay performs the relay allocation + dial steps using the
+// shared transport implementation.
 func allocAndDialRelay(ctx context.Context, client *signaling.Client, sessionID, roleToken string) (net.PacketConn, connpath.Info, error) {
-	alloc, err := client.AllocateRelay(ctx, sessionID, roleToken)
-	if err != nil {
-		return nil, connpath.Info{}, fmt.Errorf("%w: %v", fserrors.ErrConnectFailed, err)
-	}
-	if alloc.BudgetExhausted {
-		return nil, connpath.Info{}, fserrors.ErrRelayBudgetExhausted
-	}
-	if alloc.ForwardingDisabled {
-		return nil, connpath.Info{}, fmt.Errorf("%w: this server has relay forwarding disabled", fserrors.ErrConnectFailed)
-	}
-	return dialRelay(ctx, client, alloc, sessionID, roleToken)
-}
-
-// senderQUICAccept brings up a quic.Transport on the established
-// PacketConn, accepts and authenticates inbound QUIC connections, and
-// returns the listener (for retries), the first AcceptResult, and a
-// teardown closure. Failed PAKEs are charged to the code's budget; the
-// third ends the round with ErrTooManyPairingFailures.
-func senderQUICAccept(ctx context.Context, pc net.PacketConn, secret string, budget *pairBudget) (*quicconn.Listener, *quicconn.AcceptResult, func(), error) {
-	tlsCfg, err := quicconn.SenderTLSConfig()
-	if err != nil {
-		_ = pc.Close()
-		return nil, nil, nil, err
-	}
-	tr := quicconn.NewTransport(pc)
-	qln, err := tr.Listen(tlsCfg, quicconn.QuicConfig())
-	if err != nil {
-		_ = tr.Close()
-		_ = pc.Close()
-		return nil, nil, nil, fmt.Errorf("QUIC listen: %w", err)
-	}
-	ln := quicconn.NewListener(qln, secret)
-	teardown := func() {
-		_ = ln.Close()
-		_ = tr.Close()
-		_ = pc.Close()
-	}
-	// The first failed PAKEs are charged to the code's shared budget; the
-	// third ends the round. A peer that joined this session and failed the
-	// PAKE is not going to start passing it, and the budget survives the
-	// session's re-creation (it lives on sendSession).
-	res, err := acceptCounting(ctx, ln, secret, budget)
-	if err != nil {
-		teardown()
-		return nil, nil, nil, fmt.Errorf("QUIC accept: %w", err)
-	}
-	return ln, res, teardown, nil
+	return session.AllocateAndDialRelay(ctx, client, sessionID, roleToken, relayOptions())
 }
 
 // runSendParallel pairs and transfers, returning to "Waiting for
@@ -798,14 +663,14 @@ func senderQUICAccept(ctx context.Context, pc net.PacketConn, secret string, bud
 // Stdin/--text transfers can't replay their reader, so they fail as
 // before instead of re-pairing.
 func runSendParallel(ctx context.Context, f *flags, plan *sendPlan, code string, cfg *config.Config, waitSpin *uxlog.Spinner) error {
-	sess := &sendSession{key: codeKey(code), budget: newPairBudget(code)}
+	sess := &sendSession{key: codeKey(code), budget: session.NewBudget(code)}
 	transferDropped := false
 	for {
 		err := runSendOnce(ctx, f, plan, sess, cfg, waitSpin)
 		// The budget is shared by PAKE and password failures: once it is
 		// spent the code is dead, however the last failure surfaced (a
 		// receiver close can arrive before its password error).
-		if ctx.Err() == nil && sess.budget.failures() >= maxPairAuthFailures {
+		if ctx.Err() == nil && sess.budget.Failures() >= session.MaxPairAuthFailures {
 			return fserrors.ErrTooManyPairingFailures
 		}
 		// A receiver that had no password, or mistyped one, can rerun with
@@ -897,7 +762,7 @@ func runSendOnce(ctx context.Context, f *flags, plan *sendPlan, sess *sendSessio
 	// A wrong password spends the code's shared three-strike budget,
 	// exactly as a failed PAKE does. Charge the code, not the current
 	// key: pairing has already switched the session to its resume key.
-	charge := func() bool { return sess.budget.failPassword() }
+	charge := func() bool { return sess.budget.FailPassword() }
 
 	key, resumed := sess.current()
 	round := &sendRound{key: key, resume: resumed}
@@ -1170,7 +1035,7 @@ func runSenderTransferOverLAN(ctx context.Context, f *flags, plan *sendPlan, pai
 	return runSenderTransferLoop(ctx, f, plan, connpath.FromLAN(), pair.firstRes, func(ctx context.Context) (*quicconn.AcceptResult, error) {
 		acceptCtx, cancel := context.WithTimeout(ctx, reacceptTimeout)
 		defer cancel()
-		res, err := acceptCounting(acceptCtx, pair.listener, "", nil)
+		res, err := session.AcceptCounting(acceptCtx, pair.listener, "", nil)
 		if err != nil {
 			return nil, fmt.Errorf("QUIC accept: %w", err)
 		}
@@ -1189,7 +1054,7 @@ func runSenderTransferOverInternet(ctx context.Context, f *flags, plan *sendPlan
 	err := runSenderTransferLoop(ctx, f, plan, pair.pathInfo, pair.firstRes, func(ctx context.Context) (*quicconn.AcceptResult, error) {
 		acceptCtx, cancel := context.WithTimeout(ctx, reacceptTimeout)
 		defer cancel()
-		res, err := acceptCounting(acceptCtx, pair.listener, "", nil)
+		res, err := session.AcceptCounting(acceptCtx, pair.listener, "", nil)
 		if err != nil {
 			return nil, fmt.Errorf("QUIC accept: %w", err)
 		}

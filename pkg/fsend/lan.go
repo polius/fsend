@@ -2,13 +2,10 @@ package fsend
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net"
-	"runtime"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/polius/fsend/internal/code"
@@ -16,8 +13,8 @@ import (
 	"github.com/polius/fsend/internal/fserrors"
 	"github.com/polius/fsend/internal/landisc"
 	"github.com/polius/fsend/internal/quicconn"
+	"github.com/polius/fsend/internal/session"
 	"github.com/polius/fsend/internal/transfer"
-	"github.com/polius/fsend/internal/version"
 	"github.com/polius/fsend/internal/wire"
 )
 
@@ -49,109 +46,19 @@ func sendLAN(ctx context.Context, opts SendOptions, mode wire.TransferMode, sour
 			landisc.StopAnnounce(ann)
 		}
 	}()
-	strikes := 0
-	var res *quicconn.AcceptResult
-	for {
-		r, aerr := ln.Accept(ctx)
-		if aerr == nil {
-			res = r
-			break
-		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if errors.Is(aerr, quicconn.ErrHandshakeFailed) {
-			if errors.Is(aerr, fserrors.ErrPeerAuthFailed) && !errors.Is(aerr, quicconn.ErrMalformedPake) {
-				strikes++
-				if strikes >= 3 {
-					return nil, fserrors.ErrTooManyPairingFailures
-				}
-			}
-			continue
-		}
-		return nil, aerr
+	budget := session.NewBudget(shareCode)
+	res, err := session.AcceptCounting(ctx, ln, shareCode, budget)
+	if err != nil {
+		return nil, err
 	}
 	landisc.StopAnnounce(ann)
 	announced = false
 	defer res.Close()
 
 	route := connpath.FromLAN().Chip()
-	pathByIndex := make(map[uint32]string, len(sources))
-	sizeByIndex := make(map[uint32]uint64, len(sources))
-	for _, src := range sources {
-		pathByIndex[src.Entry.Index] = src.Entry.RelativePath
-		if src.Entry.Type == wire.EntryFile {
-			sizeByIndex[src.Entry.Index] = src.Entry.Size
-		}
-	}
-	var (
-		progMu   sync.Mutex
-		perFile  = make(map[uint32]uint64)
-		overall  uint64
-		peer     string
-		verified int
-		fails    int
-	)
-	progress := func(index uint32, n uint64) {
-		if opts.OnProgress == nil {
-			return
-		}
-		progMu.Lock()
-		prev := perFile[index]
-		perFile[index] = n
-		if n >= prev {
-			overall += n - prev
-		} else {
-			overall -= prev - n
-		}
-		p := Progress{
-			Path:               pathByIndex[index],
-			Transferred:        n,
-			Total:              sizeByIndex[index],
-			OverallTransferred: overall,
-			OverallTotal:       totalBytes,
-		}
-		progMu.Unlock()
-		opts.OnProgress(p)
-	}
-	var stream io.Reader
-	if streamFactory != nil {
-		stream = streamFactory()
-	}
-	connCtx := ctx
-	if res.Conn != nil {
-		connCtx = res.Conn.Context()
-	}
-	err = transfer.Send(ctx, &res.Streams, transfer.SendOptions{
-		Conn:          connCtx,
-		Hostname:      deviceName(opts.DeviceName),
-		OS:            runtime.GOOS,
-		ClientVersion: version.Version,
-		Mode:          mode,
-		Sources:       sources,
-		Stream:        stream,
-		IsText:        isText,
-		DisplayName:   displayName,
-		Password:      opts.Password,
-		ProgressFn:    progress,
-		OnPeer: func(hostname string, accepted bool) {
-			peer = hostname
-			if opts.OnPeer != nil {
-				opts.OnPeer(hostname, route, accepted)
-			}
-		},
-		OnVerified: func(n int) {
-			verified = n
-		},
-		OnPasswordFail: func() bool {
-			fails++
-			return fails >= 3
-		},
-	})
+	send := newSendTransfer(opts, mode, sources, streamFactory, isText, displayName, totalBytes)
+	peer, verified, err := send.run(ctx, res, route, budget)
 	if err != nil {
-		if quicconn.IsCancelClose(err) {
-			return nil, fserrors.ErrPeerCancelled
-		}
 		return nil, err
 	}
 	return &SendResult{

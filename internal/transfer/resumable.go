@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
 
 	"github.com/polius/fsend/internal/conv"
 	"github.com/polius/fsend/internal/fserrors"
@@ -61,26 +60,17 @@ type resumableFile struct {
 func recvFilesResumable(ctx context.Context, s *Streams, hello *wire.SenderHello, entries []wire.ListingEntry, opts RecvOptions) error {
 	sink := opts.ResumableSink
 
-	plans := make([]resumablePlan, len(entries))
-	seen := make(map[string]struct{}, len(entries))
+	validated, err := sanitizeListingEntries(entries, false, false)
+	if err != nil {
+		declineTransfer(s, wire.ErrCodeListingInvalid, "invalid listing")
+		return err
+	}
+	plans := make([]resumablePlan, len(validated))
 	var summary ClassifySummary
-	summary.Total = len(entries)
-	for i, e := range entries {
-		if !e.Type.Valid() || e.Type == wire.EntrySymlink {
-			declineTransfer(s, wire.ErrCodeListingInvalid, "unsupported entry type")
-			return fmt.Errorf("%w: unsupported entry %q", fserrors.ErrProtocolError, e.RelativePath)
-		}
-		rel, err := SanitizeRelativePath(e.RelativePath)
-		if err != nil {
-			declineTransfer(s, wire.ErrCodeListingInvalid, "invalid path")
-			return fmt.Errorf("%w: %v", fserrors.ErrPathTraversal, err)
-		}
-		slash := filepath.ToSlash(rel)
-		if _, dup := seen[slash]; dup {
-			declineTransfer(s, wire.ErrCodeListingInvalid, "duplicate path")
-			return fmt.Errorf("%w: duplicate path %q", fserrors.ErrProtocolError, e.RelativePath)
-		}
-		seen[slash] = struct{}{}
+	summary.Total = len(validated)
+	for i, v := range validated {
+		e := v.entry
+		slash := v.slash
 		p := resumablePlan{entry: e, rel: slash}
 		p.decision = wire.Decision{Index: e.Index, Action: wire.DecisionSend}
 		summary.OfferedBytes += e.Size

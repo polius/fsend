@@ -23,6 +23,7 @@ import (
 	"github.com/polius/fsend/internal/landisc"
 	"github.com/polius/fsend/internal/quicconn"
 	"github.com/polius/fsend/internal/retry"
+	"github.com/polius/fsend/internal/session"
 	"github.com/polius/fsend/internal/transfer"
 	"github.com/polius/fsend/internal/uxlog"
 	"github.com/polius/fsend/internal/wire"
@@ -247,18 +248,18 @@ func runReceive(f *flags, c string) error {
 func discoverSender(ctx context.Context, f *flags, rs *recvSession, spin *uxlog.Spinner) (*recvLink, error) {
 	lanCtx, cancelLAN := context.WithCancel(ctx)
 	defer cancelLAN()
-	lanCh := make(chan lanResult, 1)
+	lanCh := make(chan session.LANResult, 1)
 	go func() {
 		q, err := landisc.Query(lanCtx, rs.key.rendezvous, lanQueryWindow)
-		lanCh <- lanResult{q, err}
+		lanCh <- session.LANResult{Query: q, Err: err}
 	}()
 
 	if f.mode == modeLocal {
 		// --local: the local network only, never the pairing server.
 		select {
 		case r := <-lanCh:
-			if r.err == nil {
-				if link := dialLAN(ctx, f, rs, r.q, spin); link != nil {
+			if r.Err == nil {
+				if link := dialLAN(ctx, f, rs, r.Query, spin); link != nil {
 					return link, nil
 				}
 			}
@@ -270,12 +271,12 @@ func discoverSender(ctx context.Context, f *flags, rs *recvSession, spin *uxlog.
 
 	head := time.NewTimer(lanHeadStart)
 	defer head.Stop()
-	race := (<-chan lanResult)(lanCh)
+	race := (<-chan session.LANResult)(lanCh)
 	select {
 	case r := <-lanCh:
 		race = nil
-		if r.err == nil {
-			if link := dialLAN(ctx, f, rs, r.q, spin); link != nil {
+		if r.Err == nil {
+			if link := dialLAN(ctx, f, rs, r.Query, spin); link != nil {
 				return link, nil
 			}
 		}
