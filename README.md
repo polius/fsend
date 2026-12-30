@@ -150,12 +150,17 @@ Install fsend on the other computer first, then run the code. See
 | No part of the code reaches a server | ✓ | ✗ | ✗ | — | — |
 | Strength of the default code | ~45 bits | ~38 bits¹ | 16 bits | — | — |
 | Stdin and stdout streaming | ✓ | ✓ | ✗ | ✗ | ✗ |
+| Headless / embeddable API | ✓ | ✓² | ~² | ✗² | ~² |
 
 ¹ croc's default `--pake auto` is post-quantum only when both ends
 support it; otherwise it falls back to classical SPAKE2 (`--pake pq`
 forces it). Its default code is three words from a 7,223-word list, about
 38 bits. fsend's CPaceOQUAKE authentication is post-quantum by default,
 with no fallback.
+² croc's Go packages mirror the CLI options and have no embedding
+guide; magic-wormhole's Python library is a record pipe without file
+transfer; sendme is a binary-only crate; LocalSend documents its
+protocol and has a headless CLI mode, but no published library.
 [Security comparison](docs/comparison.md#security-fsend-vs-croc).
 
 **Speed** on an emulated internet link (100 Mbit/s, 30 ms round trip, 0.1%

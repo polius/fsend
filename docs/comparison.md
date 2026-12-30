@@ -33,6 +33,7 @@ they work, what a server learns, and how fast they are
 | **Tooling** | | | | | |
 | Received-file manifest with SHA-256 | ✓ | ✗ | ✗ | ✗ | ✗ |
 | JSON output and built-in diagnostics | ✓ | ✗ | ✗ | ✗ | ✗ |
+| Headless / embeddable API | ✓ | ✓¹⁴ | ~¹⁵ | ✗¹⁶ | ~¹⁷ |
 | Stdin and stdout streaming | ✓ | ✓ | ✗ | ✗ | ✗ |
 | Signed releases | Checksums⁷ | ✗ | n/a⁴ | ✗ | Windows binaries |
 
@@ -96,6 +97,18 @@ factor.
 
 ¹³ croc's library says a nil `Finish` error does not authenticate the
 peer and leaves final key confirmation to the caller.
+¹⁴ Go package only (`github.com/schollz/croc/v11/src/croc`: `New`,
+`Send`, `Receive`); its options mirror the CLI, it has no separate
+embedding guide, and final key confirmation is left to the caller
+(see ¹³).
+¹⁵ The Python library provides the encrypted record pipe and Transit
+connection, not the file-transfer protocol; applications must implement
+send/receive negotiation themselves.
+¹⁶ The `sendme` crate is a binary, not a library. Its `iroh` and
+`iroh-blobs` dependencies are the reusable layers.
+¹⁷ The protocol is documented and third-party libraries exist, and the
+official CLI has a headless `send --to` mode, but the core Rust crate is
+an unpublished path dependency inside the LocalSend repository.
 
 **Bottom line:** fsend is the stronger security design: PQ is mandatory
 for the end-to-end content and peer authentication, the PAKE is bound to
@@ -272,12 +285,14 @@ fsend is a command-line tool: one code, one receiver, by design.
 - **croc** [v11.7.2](https://github.com/schollz/croc/tree/v11.7.2):
   `src/codephrase/codephrase.go` (word list, room hash),
   `src/croc/tailcat_negotiation.go` (128 MiB threshold),
-  `src/tcp/defaults.go` (join caps), `disco.json` (relay ports).
+  `src/croc/croc.go` (library entry points), `src/tcp/defaults.go`
+  (join caps), `disco.json` (relay ports).
 - **croc PQ** [`schollz/pqpake` v0.1.0](https://github.com/schollz/pqpake):
   README (draft-04 suites, application-level final confirmation,
   unaudited research software).
 - **magic-wormhole** [0.25.0](https://github.com/magic-wormhole/magic-wormhole/tree/0.25.0):
-  `cli/cli.py`, `cli/public_relay.py`; its
+  `cli/cli.py`, `cli/public_relay.py`, `docs/introduction.rst` (library
+  is a record pipe; file transfer is in the CLI); its
   [threat model](https://magic-wormhole.readthedocs.io/en/latest/attacks.html)
   notes the 16-bit default has no rate limiting.
 - **sendme** [v0.37.3](https://github.com/n0-computer/sendme/tree/v0.37.3):
@@ -285,6 +300,8 @@ fsend is a command-line tool: one code, one receiver, by design.
 - **LocalSend** [v1.19.1](https://github.com/localsend/localsend/tree/v1.19.1):
   `app/lib/provider/network/webrtc/signaling_provider.dart`
   (`webRTCEnabled = false`: internet transfer is not enabled),
+  `cli/src/app/headless.rs` (headless send mode) and
+  `packages/core/Cargo.toml` (internal crate),
   `packages/core/src/http/client/` (rustls with the `ring` provider,
   certificate pinned to the announced fingerprint),
   `packages/core/src/http/server/mod.rs` (receive PIN), and
