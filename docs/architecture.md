@@ -18,9 +18,14 @@ On one network, devices find each other over mDNS. Across the internet
 they can't: NATs hide them. The server is a meeting point where both
 sides get introduced.
 
-They meet at a **slot**, a value both sides derive from the code
-(argon2id, salted with the UTC day). The server matches equal slots. It
-never learns the code or anything about your files
+They meet in a **room**: the first four letters of the code (`abc` from
+`abc-defg-jkm`, plus the fourth letter — `abcd`). The server keeps a
+short list of waiting senders per room, and the receiver gets that
+candidate list. The remaining six letters are the **PAKE secret**; they
+never leave the two devices. A receiver pairs candidates one at a time
+and tries the PAKE secret against each until one matches, so a room
+collision does not kill either sender. The server never learns the PAKE
+secret or anything about your files
 ([Security](security.md#what-the-pairing-server-can-see)).
 
 The server has two jobs:
@@ -42,9 +47,11 @@ server offline.
      │ ═══════════════ direct local transfer ═══════════► │
 ```
 
+- The sender announces the 4-letter room over mDNS; the receiver gets
+  every responder for that room and tries the PAKE secret against each.
 - The receiver connects over **TCP** first, the fastest route on a
   local link. If TCP doesn't connect within 300 ms, it uses **QUIC**.
-- Both run the same TLS 1.3 and code check; with `--password`, a
+- Both run the same TLS 1.3 and PAKE check; with `--password`, a
   symmetric PSK gate follows.
 - The data never touches the server.
 
@@ -60,13 +67,18 @@ connect.
 
 ```
    Sender               Pairing server               Receiver
-     │ ── register ──────► │ ◄────────────── join ──── │
-     │ ── addresses ─────► │ ◄───────── addresses ──── │
+     │ ── register room ─► │ ◄──────────── join room ─ │
+     │                     │ ── candidates ──────────► │
+     │ ◄── pair + peer ICE ─│ ◄── pick candidate ─────── │
+     │ ── addresses ──────► │ ◄───────── addresses ──── │
      │ ◄── peer address ── │ ── peer address ────────► │
      │                                                  │
      │ ════════ direct, through both NATs (QUIC) ═════► │   usual case
      │ ═══════► relay (encrypted) ═══════►              │   fallback
 ```
+
+The pairing server only carries a room's candidate list, never the PAKE
+secret. The receiver establishes each candidate's data path and runs CPaceOQUAKE with its six-letter secret; a wrong candidate fails PAKE, is released back into the room, and the sender keeps waiting. When a pair succeeds, that sender's room entry is removed. Resumed transfers use a binding-derived room and a full-strength resume secret.
 
 - **Direct:** the NATs are hole-punched, and the data goes straight
   between the two devices. The slower connection sets the speed.
@@ -80,14 +92,29 @@ The relay over TCP doesn't help when an HTTPS proxy intercepts traffic
 (`E047`), the server is too old (`E042`), or the server has its relay
 turned off.
 
+### Rooms and collisions
+
+The room has 23^4 = 279,841 values (~18 bits), so two unrelated senders
+occasionally share one. The server's room index holds only rooms that
+currently have a waiting sender (bounded by a per-room waiter cap and a
+global cap), and a receiver is given up to that many candidates. It
+pairs each candidate in a shuffled order and tries its six-letter secret;
+the wrong senders see a failed PAKE (counted against their per-code
+budget), get released back into the room, and keep waiting for their own
+receiver. At 1,000,000 concurrent senders the average is about 1.8
+wrong-candidate attempts per join, far below the sender's 100-attempt
+cap. A longer code would be needed around 10,000,000 concurrent senders;
+the 10-letter format remains the compatibility boundary.
+
 For speeds on each route, see the [FAQ](faq.md#how-fast-is-it).
 
 ## If the connection drops
 
 fsend retries in place and continues from what the receiver already has.
 If that fails, both sides look for each other again. After the first
-handshake they use a resume key instead of the code, so only the
-original receiver can reconnect.
+handshake they use a resume key instead of the code — a derived 4-letter
+room with a 256-bit secret — so only the original receiver can
+reconnect.
 
 ## If the server is down
 

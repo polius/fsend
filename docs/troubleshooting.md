@@ -28,8 +28,8 @@ website to sign in, or try another network.
 | Code | Meaning | Fix |
 |---|---|---|
 | `E004` | Not a valid code. | Re-type it. Codes use `a–z` without `i`, `l`, `o`. |
-| `E002` | No sender is waiting on it. | Check for typos, or ask the sender to run again. If it says your clock is off, fix the date and time. Also check both sides run a compatible release; 1.22 and later do not pair with older versions ([compatibility](compatibility.md)). |
-| `E003` | Another receiver already used it. | A code works once. Ask the sender for a new one. |
+| `E002` | No sender is waiting in that room, or only senders with a different secret are there. | Check for typos, or ask the sender to run again. Also check both sides run a compatible release; protocol 5 (4-letter room split) does not pair with older versions ([compatibility](compatibility.md)). |
+| `E003` | That sender was already paired with another receiver (or another fsend on this device is receiving it). | A code works once. Ask the sender for a new one if the pairing is truly gone. |
 | `E003`, "already being received on this device" | Another fsend on this device is receiving it. | Wait for it, or stop it and try again. |
 
 ### No receiver within an hour (`E007`, sender)
@@ -86,12 +86,28 @@ The route shows `direct over internet` or `relay over internet` instead of `loca
   as Wi-Fi client isolation (guest networks) or a VPN. Try another
   network or a cable.
 
+### The server is busy (`E063`)
+
+The pairing server is at capacity: this 4-letter room already has the
+maximum number of waiting senders (16 by default), or the server hit its
+global waiting-session cap. Retry in a moment, or use a different server
+with `fsend --connect <host:port>`. A self-hosted operator can raise or
+disable the caps (`FSEND_SERVER_MAX_WAITERS_PER_ROOM`,
+`FSEND_SERVER_MAX_WAITING_SESSIONS`).
+
+### The server is too old (`E064`)
+
+This client uses the room + PAKE-secret protocol, and the server rejected
+the room field as a malformed old-style slot. Update the server, or
+switch to another server with `fsend --connect <host:port>`.
+
 ### "Stopped: too many failed attempts to connect with this code" (E046)
 
-Something tried to connect without the code. Three failed PAKEs end the
-code, whether the attacker came over the local network or the relay. The
-sender stops; run `fsend` again for a fresh code and share it only with
-the receiver. Reconnecting does not reset the count.
+Someone tried to connect without the PAKE secret (the last six letters of
+the code), or several senders shared the same 4-letter room. The sender
+warns after 3 failed PAKEs and stops at 100, over the local network or a
+server-paired candidate. Run `fsend` again for a fresh code and share it
+only with the receiver. Reconnecting does not reset the count.
 
 ## Passwords
 

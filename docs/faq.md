@@ -30,12 +30,12 @@ generated default is 256 bits). Details: [Security](security.md).
 
 ## What does the server see?
 
-It sees each device's IP address and fsend version, and a value derived
-from the code (not the code). When it relays, it sees the size and
-timing of the encrypted data.
+It sees each device's IP address and fsend version, and the code's
+4-letter room (not the 6-letter PAKE secret). When it relays, it sees the
+size and timing of the encrypted data.
 
-It never sees the code, file names, contents, device names or your
-password. It stores nothing on disk and, by default, logs no IP
+It never sees the PAKE secret (the last six letters of the code), file
+names, contents, device names or your password. It stores nothing on disk and, by default, logs no IP
 addresses. Details:
 [Security](security.md#what-the-pairing-server-can-see).
 
@@ -46,7 +46,8 @@ the relay and the update check; only local discovery remains.
 ## Do both sides need fsend?
 
 Yes, and both sides need a compatible release: 1.22 and later use
-protocol 4 (CPaceOQUAKE), a hard cut that does not pair with older peers
+protocol 5 (4-letter room split + CPaceOQUAKE), a hard cut that does not
+pair with older peers
 ([compatibility](compatibility.md)). A receiver
 without fsend can install it and receive in one line:
 
@@ -66,11 +67,15 @@ first.
 ## How long does a code last?
 
 - While the sender runs, for up to an hour per wait (then `E007`).
-- For one receiver. After that, others get `E003`.
-- Guessing is impractical: about 45 bits, and each guess costs a slow,
-  memory-hard computation. The code alone is post-quantum authenticated by
-  CPaceOQUAKE; add the generated `--password` for a second factor. Details:
-  [Security → Share codes](security.md#share-codes).
+- For one receiver. Once paired, that sender leaves the room; a late
+  receiver gets "no sender" (`E002`) unless another sender shares the
+  room, in which case the PAKE fails and it keeps looking.
+- Guessing is impractical: the 4-letter room (~18 bits) is all the server
+  sees, the 6-letter PAKE secret (~27 bits) never leaves the two devices,
+  and the sender stops after 100 failed PAKE attempts (worst-case online
+  chance ~6.7×10⁻⁷ for one code). The code alone is post-quantum
+  authenticated by CPaceOQUAKE; add the generated `--password` for a
+  second factor. Details: [Security → Share codes](security.md#share-codes).
 
 ## What if the transfer is interrupted?
 

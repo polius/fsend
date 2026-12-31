@@ -127,9 +127,11 @@ To keep the code out of the process list, use
 fsend checks for free space before writing (`E008` if there isn't
 enough).
 
-**Passwords.** Typed at the prompt, you get 3 tries. Given with
-`-p=`/`--password=` or `FSEND_PASSWORD`, a wrong one fails at once. The
-sender keeps waiting, so you can retry on the same device. The code's
+**Passwords.** Typed at the prompt, you get 3 tries per pairing. Given
+with `-p=`/`--password=` or `FSEND_PASSWORD`, a wrong one fails at once.
+The sender keeps waiting and warns after wrong attempts; password
+failures count against the code's shared 100-attempt failure budget, so
+the code stops with `E046` after enough wrong tries. The code's
 CPaceOQUAKE authentication is post-quantum; a password is an independent
 second factor. The generated default is 256 bits; a custom password is
 only as strong as its entropy. If you were told to use a password, pass it
@@ -182,8 +184,9 @@ Partial data is kept in a hidden `.fsend/` folder. Only the missing bytes
 move next time, and short network drops are retried on their own.
 
 - **Sender still running:** run the same `fsend <code>` again on the
-  same device. The code works only for that device now; anyone else gets
-  `E003`.
+  same device. The sender re-pairs under a resume key derived from the
+  session, so only that device can reconnect; anyone else using the
+  original code sees an empty room (`E002`).
 - **Sender has exited:** the sender runs its command again and gets a
   new code. The receiver runs the new code **in the same folder**.
 
@@ -491,6 +494,8 @@ declining a transfer. A prompt that gets no input at all (cron, CI,
 | `60` | `E060` This fsend is too old for the server. |
 | `61` | `E061` `fsend server` stopped: its relay socket failed. |
 | `62` | `E062` Could not save the config file. |
+| `63` | `E063` The pairing server is busy (room full or at capacity); retry or use another server. |
+| `64` | `E064` The pairing server is too old for this client; update it or switch servers. |
 | `99` | `E099` Unexpected error. Run with `--debug` and open an issue. |
 | `130` | `E026` Cancelled (Ctrl-C). |
 | `141` | The output pipe closed early (e.g. `\| head`). |
@@ -498,6 +503,8 @@ declining a transfer. A prompt that gets no input at all (cron, CI,
 ## Share codes
 
 Codes look like `abc-defg-jkm`: three groups of letters, without `i`,
-`l` or `o`. A code works for one receiver and dies when the sender
-exits. For how codes are protected, see
-[Security → Share codes](security.md#share-codes).
+`l` or `o`. The first four letters are the rendezvous **room** (sent to
+the server and used for LAN discovery); the remaining six are the PAKE
+**secret** and never leave the two devices. A code works for one receiver
+and dies when the sender exits. For how codes and room collisions are
+handled, see [Security → Share codes](security.md#share-codes).

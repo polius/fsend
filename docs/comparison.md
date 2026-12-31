@@ -5,10 +5,9 @@ they work, what a server learns, and how fast they are
 ([Speed](#speed)).
 
 > Behaviour checked against source code on 24 October 2026 (fsend PAKE
-> rows updated 12 December 2026); speed and memory measured on
-> 14 December 2026 against the latest releases: fsend (CPaceOQUAKE, wire
-> protocol 4), croc v11.7.2, magic-wormhole 0.25.0, sendme v0.37.3,
-> LocalSend CLI v1.19.1. Out of date?
+> and room-split rows updated 31 December 2026; croc room hashing
+> rechecked on v11.7.5); speed and memory measured on 14 December 2026
+> against fsend wire protocol 4 and v11.7.2. Out of date?
 > [Open an issue](https://github.com/polius/fsend/issues).
 
 ## At a glance
@@ -17,7 +16,8 @@ they work, what a server learns, and how fast they are
 |---|:---:|:---:|:---:|:---:|:---:|
 | **Security** | | | | | |
 | Peer authenticated by a shared secret | ✓ | ✓ | ✓ | Sender only¹ | ✗⁵ |
-| No part of the code reaches a server | ✓ | ✗ | ✗ | n/a¹ | n/a |
+| Server sees only room material, not the PAKE secret | ✓ | ~² | ✗ | n/a¹ | n/a |
+| Server-side room space / PAKE secret | **18.1 / 27.1 bits** | 12.8 / 25.6 bits² | 16-bit code | n/a¹ | n/a |
 | Default code strength | **~45 bits** | ~38 bits² | 16 bits | n/a¹ | n/a |
 | Post-quantum encryption | ✓ | ~⁸ | ✗ | ✗ | ✗ |
 | Post-quantum authentication | ✓ | ~⁸ | ✗ | ✗ | ✗ |
@@ -39,9 +39,13 @@ they work, what a server learns, and how fast they are
 
 ¹ sendme uses a long ticket that names the sender's public key. It must
 be copied whole, and anyone who sees it can download.
-² Three words from a 7,223-word list (~38 bits). croc's relay sees
-code-derived room material, so the relay-side search space is smaller;
-`--letters` raises the code to about 113 bits.
+² Three words from a 7,223-word list (~38.5 bits). croc's relay sees
+`sha256(first word + "croc")`, so it learns the first word (~12.8 bits)
+and the remaining two words (~25.6 bits) are only in the PAKE.
+fsend's server sees the 4-letter room (~18.1 bits); the remaining six
+letters (~27.1 bits) are only in the PAKE. fsend's room space is ~39×
+larger and its PAKE secret ~2.9× larger. croc's `--letters` raises the
+code to about 113 bits.
 ³ Under 128 MiB, croc sends data through its relay; above, through
 Tailscale's WireGuard with Tailscale's public DERP servers as fallback.
 ⁴ Distributed as a Python package on PyPI.
@@ -74,7 +78,8 @@ the PAKE is bound.
 | No classical auth fallback | ✓ | ~⁹ |
 | PQ TLS group enforced on control and data | ✓ | ✗¹⁰ |
 | PAKE bound to the TLS session | ✓ | ~¹¹ |
-| Relay/server never learns a code word | ✓ | ✗ |
+| Server learns no verifier for the PAKE secret | ✓ | ✓ |
+| Server-side room material / PAKE secret | **18.1 / 27.1 bits** | 12.8 / 25.6 bits² |
 | Default code strength | **45 bits** | 38 bits |
 | Optional end-to-end password factor | ✓ | ✗¹² |
 | Peer confirmation part of the handshake | ✓ | ~¹³ |
@@ -83,6 +88,13 @@ the PAKE is bound.
 
 ⁹ croc's `--pake pq` forces the PQ PAKE; the default `--pake auto` falls
 back to classical SPAKE2 when the peer does not support it.
+
+² croc's relay sees a hash of the first word, so the remaining two
+words (~25.6 bits) are the PAKE secret. fsend's server sees the 4-letter
+room (~18.1 bits), leaving six letters (~27.1 bits) in the PAKE. Neither
+server holds a verifier for the full code; fsend also tolerates multiple
+waiting senders in one room and resolves collisions with candidate PAKE
+trials, while croc's room map holds at most two connections.
 
 ¹⁰ croc's data keys follow the PAKE, but its separate transport group is
 not enforced. With `--pake pq` the data path is PQ; `auto` can be
@@ -112,18 +124,22 @@ an unpublished path dependency inside the LocalSend repository.
 
 **Bottom line:** fsend is the stronger security design: PQ is mandatory
 for the end-to-end content and peer authentication, the PAKE is bound to
-the enforced TLS session, the server never gets a code word, and the code
-is 45 bits rather than 38. croc's one genuine advantage here is mixed-version
-compatibility: `auto` can fall back to SPAKE2. That is the price of
-fsend's no-fallback design, not a free win.
+the enforced TLS session, the server gets only a room prefix with no
+full-code verifier, and the code is 45 bits rather than 38 (with a larger
+room space and a larger PAKE secret than croc). croc's one genuine
+advantage here is mixed-version compatibility: `auto` can fall back to
+SPAKE2. That is the price of fsend's no-fallback design, not a free win.
 
 Both PQ paths are unaudited; this table compares design and defaults, not
 implementation assurance.
 
 ## What sets fsend apart
 
-- **The server never learns the code.** It sees only argon2id(code),
-  salted daily. croc's relay learns the first of its three words.
+- **The server never learns the PAKE secret.** It sees only the 4-letter
+  room (~18 bits); the six-letter secret (~27 bits) stays in CPaceOQUAKE.
+  croc's relay learns a hash of the first of its three words (~13 bits),
+  leaving two words (~26 bits) in the PAKE. fsend's room space is ~39×
+  larger and its PAKE secret ~2.9× larger.
 - **The code authenticates the encrypted channel itself** (CPaceOQUAKE
   bound to TLS 1.3). A man in the middle, even the server, fails. Add the
   generated `--password` for an independent second factor. croc's
@@ -262,9 +278,10 @@ machine, median of 3–5 runs (`/usr/bin/time -l`), re-measured on
 
 ¹ Including the Python 3.14 interpreter.
 
-fsend's figure includes the memory-hard Argon2id stretch of the share
-code (8 MiB, [Security](security.md#share-codes)). LocalSend is a
-desktop app and wasn't measured.
+fsend's measured figure predates the 4-letter room split, which removed
+the share code's 8 MiB argon2id stretch from the rendezvous path
+([Security](security.md#share-codes)); default transfers no longer pay
+it. LocalSend is a desktop app and wasn't measured.
 
 ## Trade-offs
 

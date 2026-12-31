@@ -7,7 +7,8 @@ guarantee). On the same network, fsend doesn't need a server at all.
 The server does two jobs:
 
 - **Pairing.** It helps two devices find each other across the internet.
-  It never learns the code or anything about your files.
+  It learns only the code's 4-letter room, never the 6-letter PAKE secret
+  or anything about your files.
 - **Relay.** When no direct path exists, it forwards the encrypted data.
   It can't read it.
 
@@ -147,16 +148,24 @@ Every setting is optional. Set them under `environment:` in
 `docker-compose.yml`, then run `docker compose up -d`. At startup the
 server logs one line for each setting you changed from its default.
 
-**Limits** (recommended on a public server; the compose file has them
-commented out):
+**Limits** (on by default; set any to `0` for unlimited):
 
 | Variable | Default | What it does |
 |---|---|---|
-| `FSEND_SERVER_MAX_SESSIONS_PER_IP` | unlimited | Codes one IP address can have open at once. |
-| `FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE` | unlimited | New codes one IP address can open per minute. |
+| `FSEND_SERVER_MAX_SESSIONS_PER_IP` | `30` | Sessions one IP address can have open at once. |
+| `FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE` | `30` | New sessions and joins one IP address can make per minute (IPv4 or IPv6 /64; 4× per /48). |
+| `FSEND_SERVER_MAX_WAITERS_PER_ROOM` | `16` | Waiting senders in one 4-letter room (candidate-list bound). A 17th gets `E063`. |
+| `FSEND_SERVER_MAX_WAITING_SESSIONS` | `100000` | Active sessions across the whole server. |
+| `FSEND_SERVER_MAX_ROOM_JOINS_PER_MINUTE` | `60` | Join lookups and pair attempts in one room per minute. |
+| `FSEND_SERVER_MAX_JOINS_PER_MINUTE` | `100000` | Join lookups and pair attempts globally per minute. |
 | `FSEND_RELAY_MAX_BYTES_PER_SESSION` | unlimited | Most data one relayed transfer may use, e.g. `50GB`. |
 | `FSEND_RELAY_MAX_BYTES_PER_DAY` | unlimited | Most data the relay forwards per UTC day, e.g. `1TB`. Caps your bandwidth bill. |
 | `FSEND_MIN_CLIENT_VERSION` | none | Refuses older fsend versions, e.g. `1.15.0`. They get `E060`. |
+
+The pairing server keeps rooms and sessions in memory only. A room entry
+exists only while at least one sender is waiting in it; it is removed on
+pairing, cancellation, or expiry (at most one hour). Sessions are capped
+globally, so memory is O(active sessions), not O(all possible rooms).
 
 **Access and logging:**
 
@@ -198,10 +207,11 @@ The most useful ones:
 
 | Metric | What it tells you |
 |---|---|
-| `sessions_active` | Codes open right now. |
-| `sessions_created_total` | Codes opened since the server started. |
-| `sessions_paired_total` | Codes a receiver joined through the server. |
-| `sessions_rejected_total` | Codes refused, by reason (`rate_limit`, `concurrency_limit`, `unauthorized`). |
+| `sessions_active` | Sessions open right now. |
+| `rooms_active` | Ephemeral rooms with at least one waiting sender. |
+| `sessions_created_total` | Sessions opened since the server started. |
+| `sessions_paired_total` | Sessions a receiver paired through the server. |
+| `sessions_rejected_total` | Sessions refused, by reason (`rate_limit`, `concurrency_limit`, `room_limit`, `capacity_limit`, `unauthorized`). |
 | `relay.transfers_total` | Transfers that needed the relay. |
 | `relay.bytes_forwarded_total` | Data the relay has forwarded. |
 | `relay.budget_bytes_today` | Data forwarded today, against `FSEND_RELAY_MAX_BYTES_PER_DAY`. |

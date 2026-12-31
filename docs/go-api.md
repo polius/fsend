@@ -129,9 +129,9 @@ mutually exclusive.
 
 ## LAN discovery and `LocalOnly`
 
-By default, `Send` announces the share code on the local network over mDNS
-while also pairing through the configured server; `Receive` probes the local
-network first and falls back to the server, then relay.
+By default, `Send` announces the code's 4-letter room on the local network
+over mDNS while also pairing through the configured server; `Receive` probes
+the local network first and falls back to the server, then relay.
 
 Set `LocalOnly: true` on both sides to use LAN mDNS and QUIC without contacting
 any pairing server:

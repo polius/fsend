@@ -9,8 +9,9 @@
   the server, can't get in.
 - The optional `--password` is a high-entropy PSK and an independent
   second factor.
-- The pairing server never sees the code, password, file names or contents;
-  the relay sees only encrypted data and its size/timing.
+- The pairing server sees only the code's 4-letter room, never the
+  6-letter PAKE secret, password, file names or contents; the relay sees
+  only encrypted data and its size/timing.
 - The code is the first secret: whoever uses it first receives the
   transfer. Add `--password` for a second, independent factor.
 - Use `--local` for a transfer that never contacts the server, relay,
@@ -48,8 +49,9 @@ default makes that infeasible, and a quantum attacker gains nothing extra
 against it. The sender's bare `-p`/`--password`
 suggests a 32-byte password (43 base64url characters, 256 bits); press
 Enter to use it. Pass the same value on the receiver. The sender allows
-3 attempts per pairing and 3 pairings per send: at most 9 guesses. A
-custom password is only as strong as its entropy.
+3 attempts per pairing; password failures share the code's 100-attempt
+failure budget, so a code dies after at most 100 wrong password attempts
+across pairings. A custom password is only as strong as its entropy.
 
 If the receiver has a password and the sender claims none, the receiver
 aborts: a sender cannot skip the second factor by pretending it is not
@@ -68,11 +70,14 @@ ML-KEM-1024 is chosen over 768 because the draft's conservative
 attacker-chosen-seed term leaves roughly 104-bit quantum security for
 1024 versus about 75 for 768.
 
-**Authentication without a password.** The 45-bit code runs CPaceOQUAKE:
-CPace over X25519 composed with OQUAKE over ML-BUA-sKEM-1024. OQUAKE keeps
-the PAKE post-quantum even if X25519 falls, so an active quantum attacker
-cannot test code guesses offline against the OQUAKE component. The 45 bits
-still bound online guessing, as before.
+**Authentication without a password.** The six-letter PAKE secret
+(23^6 ≈ 1.48×10^8, ~27.1 bits) runs CPaceOQUAKE: CPace over X25519
+composed with OQUAKE over ML-BUA-sKEM-1024. OQUAKE keeps the PAKE
+post-quantum even if X25519 falls, so an active quantum attacker cannot
+test guesses offline against the OQUAKE component. The sender's 100-guess
+cap bounds online guessing to 100 / 23^6 ≈ 6.7×10^-7 per code; the
+four-letter room provides collision-resistant rendezvous space, not
+secret entropy.
 
 **Authentication with a password.** The generated password is 32 random
 bytes (256 bits). It is used as a symmetric PSK — Argon2id over the
@@ -116,79 +121,99 @@ outbound call at all.
 |---|---|
 | File contents, names, sizes, hashes | Never |
 | Device names | Never |
-| The share code | Never, only a value derived from it (the slot) |
+| The share code's 6-letter PAKE secret | Never |
+| The share code's 4-letter room | Yes, in memory while a sender waits; also in the mDNS name |
 | `--password` | Never |
-| Slot, session ID, role tokens | Yes, in memory, while the session lasts |
+| Session ID, ICE credentials, role tokens | Yes, in memory, while the session lasts |
 | Your public IP | Yes, in memory. Not logged by default. |
 | Your local addresses | Yes, the ones offered for a direct connection. Link-local, VPN, container and VM interfaces are never sent. |
 | Your fsend version | Yes |
 | Relayed data | Only as encrypted bytes, with their size and timing |
 
-After the first handshake, the two devices re-pair under a slot derived
-from their session secret. It can't be linked to the code.
+After the first handshake, the two devices re-pair under a room derived
+from their session secret with a 256-bit secret. It can't be linked to
+the original code, and room collisions are harmless because the resume
+secret is full-strength.
 
 **What it writes to disk:** almost nothing.
 
 - No database. Sessions live in memory and expire within an hour.
 - No line per transfer. At the default log level: startup, shutdown,
   errors, and one line per failed request (route and status, no IP or
-  slot). `FSEND_LOG_LEVEL=debug` adds IPs and slots.
+  room). `FSEND_LOG_LEVEL=debug` adds IPs and rooms.
 - Metrics, if enabled, are totals only, on a separate port.
 
 Don't want to trust the public server? [Run your own](self-hosting.md).
 
 ## Share codes
 
-A code like `abc-defg-jkm` has about **45 bits**: three groups of letters
-from a 23-letter alphabet (no `i`, `l`, `o`).
+A code like `abc-defg-jkm` has about **45 bits**: ten letters from a
+23-letter alphabet (no `i`, `l`, `o`), split into two parts.
 
-- **The server sees a slot, not the code.** The slot is argon2id of the
-  code (8 MiB, 5 passes, a little above one of OWASP's recommended
-  settings), salted with the UTC day, cut to 16 bytes with HKDF.
-  Reversing it means about 2^44 argon2id runs, far more than fit in the
-  hour a code lives, and the daily salt makes precomputed tables useless
-  after midnight. The mDNS name on the local network costs the same to
-  reverse. Up to 1.17 the stretch used 64 MiB and 2 passes: each guess
-  cost about three times as much, and fsend's memory peak was more than
-  twice as high.
-- **One receiver.** After the handshake, both sides switch to a resume
-  key from their session secret. The code is marked used for 10 minutes
-  (`E003`, then `E002`). A receiver that joins but never finishes the
-  handshake doesn't use up the code.
+- **Room (first 4 letters).** `abcd`: 23^4 = 279,841 rooms (~18.1 bits).
+  The room is the rendezvous key: the sender registers it with the
+  pairing server and publishes it in the mDNS name (`fsend-abcd.local`).
+  The server keeps a bounded list of waiting senders per room, only while
+  at least one is waiting; an empty lookup creates nothing. A room entry
+  is removed on pairing, cancellation, or expiry (at most one hour).
+- **PAKE secret (remaining 6 letters).** `efgjkm`: 23^6 ≈ 1.48×10^8
+  (~27.1 bits). Only the two devices know it; it is the CPaceOQUAKE
+  secret and never crosses the network. The server has no verifier for
+  it, so it cannot mount an offline attack or run the PAKE as a MITM.
+- **Candidate trials handle collisions.** A receiver asks for a room's
+  candidate list (bounded by `FSEND_SERVER_MAX_WAITERS_PER_ROOM`, default
+  16, in shuffled order), pairs one candidate at a time, and tries its
+  secret. A wrong candidate fails PAKE, is released back into the room,
+  and its sender keeps waiting; a successful pair removes that sender
+  from the room. At 1,000,000 concurrent senders the average is about
+  1.8 wrong-candidate attempts per join. The 4-letter room size supports
+  roughly a million concurrent senders; around ten million the collision
+  rate would call for a longer code format.
+- **One receiver.** Once a pair succeeds, both sides switch to a resume
+  key from their session secret (a derived 4-letter room plus a 256-bit
+  secret), so only the original receiver can reconnect. A late receiver
+  with the original code sees an empty room (`E002`), unless another
+  sender is waiting there.
 - **Resume from the same device only.** The receiver keeps the resume
   key in its config folder (mode `0600`, up to 24 hours). Someone else
   with the code can't take over a dropped transfer.
 - **Time-limited.** Each wait lasts up to an hour. The code dies when the
   sender exits.
-- **Rate-limited.** The public server allows 30 new sessions and joins
-  per minute per IPv4 address or IPv6 /64 (4× that per /48). It trusts
-  `X-Forwarded-For` only from proxies in `FSEND_SERVER_TRUSTED_PROXIES`.
-  On your own server these limits are off until you set them.
-- **Three failed guesses end the code.** The sender counts every failed
-  PAKE it sees for the code — on the local listener or on a live relay
-  slot — and the third one stops
-  the pairing round (`E046`): the listener closes, the code is dead, and
-  you start a new transfer. A reconnect, a listener restart, or a
-  re-announcement does not reset the count; it lives on the send session,
-  keyed by the code, not on the connection or the client IP. Version and
-  group mismatches are not guesses and are not counted. This is a hard
-  availability trade: someone on the LAN can burn the three tries and
-  force a new code, but cannot buy more guesses.
+- **Limits are on by default, including on self-hosted servers.** The
+  server allows 30 new sessions/joins per minute per IPv4 address or IPv6
+  /64 (4× per /48), 16 waiting senders per room, 60 joins/pair attempts
+  per room per minute, 100,000 joins globally per minute, and 100,000
+  active sessions globally. Every limit can be raised or disabled (`0`) by
+  the operator. It trusts `X-Forwarded-For` only from proxies in
+  `FSEND_SERVER_TRUSTED_PROXIES`.
+- **The failure budget is per code and never resets.** The sender counts
+  every failed PAKE it sees for the code — from the local listener or a
+  candidate paired through the server. After 3 failures it warns and
+  keeps waiting; at 100 failures it stops the pairing round (`E046`) and
+  the code is dead. A reconnect, listener restart, re-announcement, or
+  releasing a wrong candidate does not reset the count; it lives on the
+  send session, keyed by the six-letter secret, not the connection or the
+  client IP. Version and group mismatches are not guesses and are not
+  counted. Worst-case per-code guess probability is
+  100 / 23^6 ≈ 6.7×10^-7.
 - **Not the encryption key.** The code drives the PAKE; the optional
   password drives the PSK. Neither crosses the network, and neither feeds
   the TLS encryption keys.
 - **Chosen by fsend.** You can't pick your own code.
 
-**What this does not fix.** A wrong code against the relay produces an
-unknown slot, so the probe gets a 404 and never reaches the sender: those
-joins are bounded by the server's per-network rate limit, not by the
-three-try cap. And anyone who holds an argon2id-derived verifier can
-attack the code offline — the relay holds `Slot(code, epoch)`, and the
-mDNS name is an independent argon2id stretch of the same code. The bound
-there is 45 bits of entropy, the ~6.7 ms cost of one argon2id guess, and
-the one-hour window. It is out of reach for one machine, but it is a
-residual, not zero, and CPaceOQUAKE does not remove it. The LAN name is
-the price of serverless discovery.
+**What this does not fix.** The room is public to the server and the
+LAN, so a passive LAN observer learns the room (~18 bits), and someone
+who knows a room can ask the server for its candidate session IDs/ICE
+credentials (rate-limited) or try to pair candidates. They still lack
+the 6-letter PAKE secret, and each guess is an online PAKE failure
+bounded by the sender's 100-guess cap and the server's per-IP/per-room
+limits. A wrong candidate also burns one of the sender's 100 attempts,
+so an attacker in the same room can burn availability (forcing a new
+code) but cannot buy more guesses or kill the sender before the cap. The
+server stores only rooms and sessions in memory; there is no offline
+verifier for the full code. A passive mDNS observer learns only the room,
+which is already shared with the server; on-link answer filtering drops
+answers pointing off-link.
 
 ## Local-only transfers
 

@@ -102,7 +102,8 @@ scripts in `completions/` and the pages in `manpages/`.
   or across the internet. An encrypted relay is only the fallback.
 - **Private.** End-to-end encrypted and post-quantum authenticated: the
   share code runs CPaceOQUAKE, a hybrid PAKE. Add `--password` for a second
-  factor. The server never learns the code, password, file names or contents.
+  factor. The server learns only the code's 4-letter room, never the
+  6-letter PAKE secret, password, file names or contents.
 - **Fast.** Parallel connections and compression fill your link: 10,939 small
   files cross a lossy 100 Mbit/s path in 5.3 s ([benchmarks](#how-it-compares)).
 - **Resumable.** A dropped transfer continues where it stopped. Re-sending a
@@ -147,7 +148,7 @@ Install fsend on the other computer first, then run the code. See
 | Direct transfer, whatever the size | ✓ | ✗ | ✗ | ✓ | LAN only |
 | Works with only port 443 open | ✓ | ✗ | ✗ | ✓ | — |
 | Post-quantum encryption | ✓ | ~¹ | ✗ | ✗ | ✗ |
-| No part of the code reaches a server | ✓ | ✗ | ✗ | — | — |
+| Server sees only room material, not the PAKE secret | ✓ | ~¹ | ✗ | — | — |
 | Strength of the default code | ~45 bits | ~38 bits¹ | 16 bits | — | — |
 | Stdin and stdout streaming | ✓ | ✓ | ✗ | ✗ | ✗ |
 | Headless / embeddable API | ✓ | ✓² | ~² | ✗² | ~² |
@@ -155,8 +156,11 @@ Install fsend on the other computer first, then run the code. See
 ¹ croc's default `--pake auto` is post-quantum only when both ends
 support it; otherwise it falls back to classical SPAKE2 (`--pake pq`
 forces it). Its default code is three words from a 7,223-word list, about
-38 bits. fsend's CPaceOQUAKE authentication is post-quantum by default,
-with no fallback.
+38 bits; the relay sees a hash of the first word (~13 bits), leaving the
+other two (~26 bits) in the PAKE. fsend's server sees the 4-letter room
+(~18 bits) and the remaining 6 letters (~27 bits) are in the PAKE.
+fsend's CPaceOQUAKE authentication is post-quantum by default, with no
+fallback.
 ² croc's Go packages mirror the CLI options and have no embedding
 guide; magic-wormhole's Python library is a record pipe without file
 transfer; sendme is a binary-only crate; LocalSend documents its
@@ -201,9 +205,11 @@ Peak memory sending one 1 GiB file (sender / receiver):
 |---|:---:|:---:|:---:|:---:|
 | Peak memory | 35 / 31 MiB | 41 / 37 MiB | 72 / 71 MiB | **20 / 19 MiB** |
 
-fsend's figure includes the Argon2id stretch that protects the share code.
-All rows were re-measured on 14 December 2026 on an Apple M5 Pro (the
-shaped rows in a Linux arm64 container with tc netem).
+fsend's measured figure predates the 4-letter room split, which removed
+the share code's 8 MiB Argon2id stretch from the rendezvous path; default
+transfers no longer pay it. All rows were re-measured on 14 December 2026
+on an Apple M5 Pro (the shaped rows in a Linux arm64 container with tc
+netem).
 
 </details>
 
@@ -246,16 +252,19 @@ Prefer reading? See <a href="docs/architecture.md">Architecture</a>.</em></p>
 - **Key exchange:** SecP384r1MLKEM1024 (P-384 + ML-KEM-1024), a
   post-quantum hybrid, with no classical fallback and the negotiated group
   enforced on control and data connections.
-- **Authentication:** CPaceOQUAKE binds the share code to the TLS session.
-  The 10-character code alone is post-quantum authenticated by the hybrid
-  PAKE. Three failed attempts end the code. The optional `--password` is a
-  256-bit PSK (Argon2id + HMAC) and an independent second factor.
+- **Authentication:** CPaceOQUAKE binds the 6-letter PAKE secret (the
+  last six characters of the code) to the TLS session; the first four
+  letters are the room sent to the server and mDNS. The sender warns after
+  3 failed PAKE attempts and stops the code at 100 (worst-case guess
+  chance ~6.7×10⁻⁷). The optional `--password` is a 256-bit PSK
+  (Argon2id + HMAC) and an independent second factor.
 - **Local-only:** `--local` skips the pairing server, relay, and update
   check; only local discovery and the direct LAN connection remain.
 - **Integrity:** a BLAKE3 hash per file, checked before the file is kept, and
   the count reported in the summary on both sides.
-- **What the server sees:** IP addresses, the fsend version and a value derived
-  from the code. It stores nothing on disk.
+- **What the server sees:** IP addresses, the fsend version and only the
+  code's 4-letter room (never the 6-letter PAKE secret). It stores nothing
+  on disk.
 - **Releases:** reproducible builds, a Sigstore signature, build attestations
   and an SBOM.
 
