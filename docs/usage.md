@@ -129,9 +129,11 @@ enough).
 
 **Passwords.** Typed at the prompt, you get 3 tries per pairing. Given
 with `-p=`/`--password=` or `FSEND_PASSWORD`, a wrong one fails at once.
-The sender keeps waiting and warns after wrong attempts; password
-failures count against the code's shared 100-attempt failure budget, so
-the code stops with `E046` after enough wrong tries. The code's
+The sender keeps waiting and reports each wrong password; password
+failures count against the code's shared 100-attempt online-guess
+budget, so the code stops with `E046` after enough wrong tries. The early
+8-failure warning is for PAKE failures (collisions or someone testing
+the code), since every password miss already prints its own notice. The code's
 CPaceOQUAKE authentication is post-quantum; a password is an independent
 second factor. The generated default is 256 bits; a custom password is
 only as strong as its entropy. If you were told to use a password, pass it
@@ -450,7 +452,7 @@ declining a transfer. A prompt that gets no input at all (cron, CI,
 |---|---|
 | `1` | `E001` Server unreachable. |
 | `2` | `E002` Code not found. |
-| `3` | `E003` Code already used by another receiver. |
+| `3` | `E003` That sender was already paired (or another fsend on this device is receiving it). |
 | `4` | `E004` Invalid code. |
 | `6` | `E006` The receiver declined (sender side). |
 | `7` | `E007` No receiver within an hour. |

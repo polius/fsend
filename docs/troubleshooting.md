@@ -90,9 +90,10 @@ The route shows `direct over internet` or `relay over internet` instead of `loca
 
 The pairing server is at capacity: this 4-letter room already has the
 maximum number of waiting senders (16 by default), or the server hit its
-global waiting-session cap. Retry in a moment, or use a different server
-with `fsend --connect <host:port>`. A self-hosted operator can raise or
-disable the caps (`FSEND_SERVER_MAX_WAITERS_PER_ROOM`,
+global waiting-session cap. Retry in a moment; if the room stays full, run
+fsend again for a fresh code, or use a different server with
+`fsend --connect <host:port>`. A self-hosted operator can raise or disable
+the caps (`FSEND_SERVER_MAX_WAITERS_PER_ROOM`,
 `FSEND_SERVER_MAX_WAITING_SESSIONS`).
 
 ### The server is too old (`E064`)
@@ -105,7 +106,7 @@ switch to another server with `fsend --connect <host:port>`.
 
 Someone tried to connect without the PAKE secret (the last six letters of
 the code), or several senders shared the same 4-letter room. The sender
-warns after 3 failed PAKEs and stops at 100, over the local network or a
+warns after 8 failed PAKEs and stops at 100, over the local network or a
 server-paired candidate. Run `fsend` again for a fresh code and share it
 only with the receiver. Reconnecting does not reset the count.
 

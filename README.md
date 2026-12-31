@@ -206,10 +206,11 @@ Peak memory sending one 1 GiB file (sender / receiver):
 | Peak memory | 35 / 31 MiB | 41 / 37 MiB | 72 / 71 MiB | **20 / 19 MiB** |
 
 fsend's measured figure predates the 4-letter room split, which removed
-the share code's 8 MiB Argon2id stretch from the rendezvous path; default
-transfers no longer pay it. All rows were re-measured on 14 December 2026
-on an Apple M5 Pro (the shaped rows in a Linux arm64 container with tc
-netem).
+the share code's Argon2id stretch from the server rendezvous and slot path.
+LAN discovery still derives a memory-hard 8 MiB mDNS name/port from the
+full code (cached once per process) so the room is not broadcast in
+plaintext. All rows were re-measured on 14 December 2026 on an Apple M5 Pro
+(the shaped rows in a Linux arm64 container with tc netem).
 
 </details>
 
@@ -254,8 +255,9 @@ Prefer reading? See <a href="docs/architecture.md">Architecture</a>.</em></p>
   enforced on control and data connections.
 - **Authentication:** CPaceOQUAKE binds the 6-letter PAKE secret (the
   last six characters of the code) to the TLS session; the first four
-  letters are the room sent to the server and mDNS. The sender warns after
-  3 failed PAKE attempts and stops the code at 100 (worst-case guess
+  letters are the room sent to the server. LAN discovery derives an opaque
+  memory-hard mDNS name from the full code, not the room. The sender warns
+  after 8 failed PAKE attempts and stops the code at 100 (worst-case guess
   chance ~6.7×10⁻⁷). The optional `--password` is a 256-bit PSK
   (Argon2id + HMAC) and an independent second factor.
 - **Local-only:** `--local` skips the pairing server, relay, and update

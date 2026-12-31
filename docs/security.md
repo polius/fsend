@@ -122,7 +122,7 @@ outbound call at all.
 | File contents, names, sizes, hashes | Never |
 | Device names | Never |
 | The share code's 6-letter PAKE secret | Never |
-| The share code's 4-letter room | Yes, in memory while a sender waits; also in the mDNS name |
+| The share code's 4-letter room | Yes, in memory while a sender waits and in signaling; never in the mDNS name |
 | `--password` | Never |
 | Session ID, ICE credentials, role tokens | Yes, in memory, while the session lasts |
 | Your public IP | Yes, in memory. Not logged by default. |
@@ -151,24 +151,33 @@ A code like `abc-defg-jkm` has about **45 bits**: ten letters from a
 23-letter alphabet (no `i`, `l`, `o`), split into two parts.
 
 - **Room (first 4 letters).** `abcd`: 23^4 = 279,841 rooms (~18.1 bits).
-  The room is the rendezvous key: the sender registers it with the
-  pairing server and publishes it in the mDNS name (`fsend-abcd.local`).
-  The server keeps a bounded list of waiting senders per room, only while
-  at least one is waiting; an empty lookup creates nothing. A room entry
-  is removed on pairing, cancellation, or expiry (at most one hour).
+  The room is the rendezvous key sent to the pairing server. The server
+  keeps a bounded list of waiting senders per room, only while at least one
+  is waiting; an empty lookup creates nothing. A room entry is removed on
+  a confirmed pairing, cancellation, or expiry (at most one hour).
 - **PAKE secret (remaining 6 letters).** `efgjkm`: 23^6 ≈ 1.48×10^8
   (~27.1 bits). Only the two devices know it; it is the CPaceOQUAKE
-  secret and never crosses the network. The server has no verifier for
+  secret and never reaches the server. The server has no verifier for
   it, so it cannot mount an offline attack or run the PAKE as a MITM.
+- **LAN discovery does not reveal the room.** The mDNS name and LAN port
+  are derived from `room + secret` with Argon2id (8 MiB, 5 passes, cached
+  once per code). A passive LAN observer sees an opaque `fsend-<hex>.local`
+  name and a port, not the room or secret; brute-forcing the full 45-bit
+  code from that name is memory-hard and out of reach. Different secrets
+  in the same room get different names and ports, so LAN discovery is
+  collision-free across different codes.
 - **Candidate trials handle collisions.** A receiver asks for a room's
   candidate list (bounded by `FSEND_SERVER_MAX_WAITERS_PER_ROOM`, default
   16, in shuffled order), pairs one candidate at a time, and tries its
   secret. A wrong candidate fails PAKE, is released back into the room,
   and its sender keeps waiting; a successful pair removes that sender
-  from the room. At 1,000,000 concurrent senders the average is about
-  1.8 wrong-candidate attempts per join. The 4-letter room size supports
-  roughly a million concurrent senders; around ten million the collision
-  rate would call for a longer code format.
+  from the room only after the sender confirms PAKE (a tentative pairing
+  that never confirms expires back into the room after 20 seconds, so a
+  stalled receiver can't hide a sender). At 1,000,000 concurrent senders
+  the average is about 1.8 wrong-candidate attempts per join. The
+  4-letter room size supports roughly a million concurrent senders;
+  around ten million the collision rate would call for a longer code
+  format.
 - **One receiver.** Once a pair succeeds, both sides switch to a resume
   key from their session secret (a derived 4-letter room plus a 256-bit
   secret), so only the original receiver can reconnect. A late receiver
@@ -181,14 +190,14 @@ A code like `abc-defg-jkm` has about **45 bits**: ten letters from a
   sender exits.
 - **Limits are on by default, including on self-hosted servers.** The
   server allows 30 new sessions/joins per minute per IPv4 address or IPv6
-  /64 (4× per /48), 16 waiting senders per room, 60 joins/pair attempts
+  /64 (4× per /48), 16 waiting senders per room, 240 joins/pair attempts
   per room per minute, 100,000 joins globally per minute, and 100,000
   active sessions globally. Every limit can be raised or disabled (`0`) by
   the operator. It trusts `X-Forwarded-For` only from proxies in
   `FSEND_SERVER_TRUSTED_PROXIES`.
 - **The failure budget is per code and never resets.** The sender counts
   every failed PAKE it sees for the code — from the local listener or a
-  candidate paired through the server. After 3 failures it warns and
+  candidate paired through the server. After 8 failures it warns and
   keeps waiting; at 100 failures it stops the pairing round (`E046`) and
   the code is dead. A reconnect, listener restart, re-announcement, or
   releasing a wrong candidate does not reset the count; it lives on the
@@ -201,19 +210,20 @@ A code like `abc-defg-jkm` has about **45 bits**: ten letters from a
   the TLS encryption keys.
 - **Chosen by fsend.** You can't pick your own code.
 
-**What this does not fix.** The room is public to the server and the
-LAN, so a passive LAN observer learns the room (~18 bits), and someone
-who knows a room can ask the server for its candidate session IDs/ICE
-credentials (rate-limited) or try to pair candidates. They still lack
+**What this does not fix.** The room is public to the server (18 bits),
+and someone who knows a room can ask the server for its candidate session
+IDs/ICE credentials (rate-limited) or try to pair candidates. They still lack
 the 6-letter PAKE secret, and each guess is an online PAKE failure
 bounded by the sender's 100-guess cap and the server's per-IP/per-room
 limits. A wrong candidate also burns one of the sender's 100 attempts,
 so an attacker in the same room can burn availability (forcing a new
-code) but cannot buy more guesses or kill the sender before the cap. The
-server stores only rooms and sessions in memory; there is no offline
-verifier for the full code. A passive mDNS observer learns only the room,
-which is already shared with the server; on-link answer filtering drops
-answers pointing off-link.
+code) but cannot buy more guesses or kill the sender before the cap;
+confirmed pairings and the 20-second tentative lease limit how long a
+stalled receiver can hide a sender. The server stores only rooms and
+sessions in memory; there is no offline verifier for the full code. A
+passive mDNS observer sees an opaque memory-hard name and the sender's
+IP/activity, but neither the room nor the secret; on-link answer
+filtering drops answers pointing off-link.
 
 ## Local-only transfers
 

@@ -47,8 +47,9 @@ server offline.
      │ ═══════════════ direct local transfer ═══════════► │
 ```
 
-- The sender announces the 4-letter room over mDNS; the receiver gets
-  every responder for that room and tries the PAKE secret against each.
+- The sender announces an opaque, memory-hard mDNS name derived from the
+  full room+secret; the receiver queries that name and gets every responder
+  for it. The name reveals neither the room nor the secret.
 - The receiver connects over **TCP** first, the fastest route on a
   local link. If TCP doesn't connect within 300 ms, it uses **QUIC**.
 - Both run the same TLS 1.3 and PAKE check; with `--password`, a
@@ -78,7 +79,7 @@ connect.
 ```
 
 The pairing server only carries a room's candidate list, never the PAKE
-secret. The receiver establishes each candidate's data path and runs CPaceOQUAKE with its six-letter secret; a wrong candidate fails PAKE, is released back into the room, and the sender keeps waiting. When a pair succeeds, that sender's room entry is removed. Resumed transfers use a binding-derived room and a full-strength resume secret.
+secret. The receiver establishes each candidate's data path and runs CPaceOQUAKE with its six-letter secret; a wrong candidate fails PAKE, is released back into the room, and the sender keeps waiting. Pairing is tentative until the sender confirms PAKE succeeded; an unconfirmed pairing expires back into the room after 20 seconds, so a stalled receiver cannot hide a sender. When a pair is confirmed, that sender's room entry is removed. Resumed transfers use a binding-derived room and a full-strength resume secret.
 
 - **Direct:** the NATs are hole-punched, and the data goes straight
   between the two devices. The slower connection sets the speed.
@@ -103,8 +104,12 @@ the wrong senders see a failed PAKE (counted against their per-code
 budget), get released back into the room, and keep waiting for their own
 receiver. At 1,000,000 concurrent senders the average is about 1.8
 wrong-candidate attempts per join, far below the sender's 100-attempt
-cap. A longer code would be needed around 10,000,000 concurrent senders;
-the 10-letter format remains the compatibility boundary.
+cap. A sender warns after 8 failures (chosen so benign collisions at that
+scale produce a warning well under 0.1% of the time) and stops at 100.
+Wrong candidates already tried are not re-paired on join retries, so a
+receiver with a typo cannot repeatedly burn the same sender's budget. A
+longer code would be needed around 10,000,000 concurrent senders; the
+10-letter format remains the compatibility boundary.
 
 For speeds on each route, see the [FAQ](faq.md#how-fast-is-it).
 

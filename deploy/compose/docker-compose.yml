@@ -41,7 +41,7 @@ services:
     #   FSEND_SERVER_PASSWORD: "change-me"     # restrict access (unset = open)
     # Signaling caps are on by default (see `fsend server --help`):
     # 30 sessions/IP, 30 new/IP/min, 16 waiters/room, 100k active sessions,
-    # 60 joins/room/min, 100k joins/min globally. Set any to "0" to disable,
+    # 240 joins/room/min, 100k joins/min globally. Set any to "0" to disable,
     # or override them here. The per-IP caps need
     # FSEND_SERVER_TRUSTED_PROXIES, or every client counts as Caddy.
     #   FSEND_SERVER_MAX_SESSIONS_PER_IP: "10"              # alive at once

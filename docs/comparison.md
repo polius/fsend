@@ -279,9 +279,11 @@ machine, median of 3–5 runs (`/usr/bin/time -l`), re-measured on
 ¹ Including the Python 3.14 interpreter.
 
 fsend's measured figure predates the 4-letter room split, which removed
-the share code's 8 MiB argon2id stretch from the rendezvous path
-([Security](security.md#share-codes)); default transfers no longer pay
-it. LocalSend is a desktop app and wasn't measured.
+the share code's 8 MiB argon2id stretch from the server rendezvous path;
+LAN discovery still derives a memory-hard 8 MiB mDNS name/port from the
+full code (cached once per process) so the room is not leaked on the LAN
+([Security](security.md#share-codes)). LocalSend is a desktop app and
+wasn't measured.
 
 ## Trade-offs
 

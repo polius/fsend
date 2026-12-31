@@ -156,16 +156,18 @@ server logs one line for each setting you changed from its default.
 | `FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE` | `30` | New sessions and joins one IP address can make per minute (IPv4 or IPv6 /64; 4× per /48). |
 | `FSEND_SERVER_MAX_WAITERS_PER_ROOM` | `16` | Waiting senders in one 4-letter room (candidate-list bound). A 17th gets `E063`. |
 | `FSEND_SERVER_MAX_WAITING_SESSIONS` | `100000` | Active sessions across the whole server. |
-| `FSEND_SERVER_MAX_ROOM_JOINS_PER_MINUTE` | `60` | Join lookups and pair attempts in one room per minute. |
+| `FSEND_SERVER_MAX_ROOM_JOINS_PER_MINUTE` | `240` | Join lookups and pair attempts in one room per minute. |
 | `FSEND_SERVER_MAX_JOINS_PER_MINUTE` | `100000` | Join lookups and pair attempts globally per minute. |
 | `FSEND_RELAY_MAX_BYTES_PER_SESSION` | unlimited | Most data one relayed transfer may use, e.g. `50GB`. |
 | `FSEND_RELAY_MAX_BYTES_PER_DAY` | unlimited | Most data the relay forwards per UTC day, e.g. `1TB`. Caps your bandwidth bill. |
 | `FSEND_MIN_CLIENT_VERSION` | none | Refuses older fsend versions, e.g. `1.15.0`. They get `E060`. |
 
 The pairing server keeps rooms and sessions in memory only. A room entry
-exists only while at least one sender is waiting in it; it is removed on
-pairing, cancellation, or expiry (at most one hour). Sessions are capped
-globally, so memory is O(active sessions), not O(all possible rooms).
+exists only while at least one sender is waiting in it; it is removed on a
+confirmed pairing, cancellation, or expiry (at most one hour). Past an
+unconfirmed pairing a sender returns to the room after 20 seconds. Sessions
+are capped globally, so memory is O(active sessions), not O(all possible
+rooms).
 
 **Access and logging:**
 
@@ -210,7 +212,7 @@ The most useful ones:
 | `sessions_active` | Sessions open right now. |
 | `rooms_active` | Ephemeral rooms with at least one waiting sender. |
 | `sessions_created_total` | Sessions opened since the server started. |
-| `sessions_paired_total` | Sessions a receiver paired through the server. |
+| `sessions_paired_total` | Pairings the sender confirmed after PAKE succeeded. |
 | `sessions_rejected_total` | Sessions refused, by reason (`rate_limit`, `concurrency_limit`, `room_limit`, `capacity_limit`, `unauthorized`). |
 | `relay.transfers_total` | Transfers that needed the relay. |
 | `relay.bytes_forwarded_total` | Data the relay has forwarded. |
