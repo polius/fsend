@@ -49,7 +49,7 @@ type ReceiveNotice struct {
 }
 
 const (
-	defaultLANQueryWindow      = 1500 * time.Millisecond
+	defaultLANQueryWindow      = 2500 * time.Millisecond
 	defaultLANHeadStart        = 300 * time.Millisecond
 	defaultLANFirstDialTimeout = 2 * time.Second
 	defaultTCPConnectTimeout   = 300 * time.Millisecond
