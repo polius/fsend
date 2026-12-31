@@ -75,9 +75,9 @@ attacker-chosen-seed term leaves roughly 104-bit quantum security for
 composed with OQUAKE over ML-BUA-sKEM-1024. OQUAKE keeps the PAKE
 post-quantum even if X25519 falls, so an active quantum attacker cannot
 test guesses offline against the OQUAKE component. The sender's and
-receiver's 20-guess caps bound online guessing to 20 / 23^6 ≈ 1.35×10^-7
-per code; the four-letter room provides collision-resistant rendezvous
-space, not secret entropy.
+receiver's 20-guess caps bound one side's online guessing budget to
+20 / 23^6 ≈ 1.35×10^-7 per pairing attempt; the four-letter room provides
+collision-resistant rendezvous space, not secret entropy.
 
 **Authentication with a password.** The generated password is 32 random
 bytes (256 bits). It is used as a symmetric PSK — Argon2id over the

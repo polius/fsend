@@ -437,12 +437,16 @@ func (s *Server) Handler() http.Handler {
 	return withSecurityHeaders(h)
 }
 
-// withProtocolHeader stamps the server's wire protocol on every response so
-// a new client can tell a new server's ordinary 404 from an old server that
-// does not speak the room protocol.
+// withProtocolHeader stamps the server's wire protocol on /v1 API responses
+// so a new client can tell a new server's ordinary 404 from an old server
+// that does not speak the room protocol. Non-API endpoints like /health stay
+// version-free to preserve their minimal fingerprint.
 func withProtocolHeader(next http.Handler) http.Handler {
+	ver := strconv.Itoa(int(wire.ProtocolVersion))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set(ProtocolHeader, strconv.Itoa(int(wire.ProtocolVersion)))
+		if strings.HasPrefix(r.URL.Path, "/v1/") {
+			w.Header().Set(ProtocolHeader, ver)
+		}
 		next.ServeHTTP(w, r)
 	})
 }

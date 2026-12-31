@@ -380,6 +380,9 @@ func TestHealth(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Errorf("health status = %d", resp.StatusCode)
 	}
+	if got := resp.Header.Get(ProtocolHeader); got != "" {
+		t.Errorf("/health leaked protocol header %q", got)
+	}
 	// Decode into a raw map: /health must expose status only — no version
 	// or uptime, so an unauthenticated caller can't fingerprint the build.
 	var raw map[string]any
