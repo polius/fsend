@@ -25,7 +25,6 @@ import (
 	"io"
 	"net"
 	"net/netip"
-	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -65,25 +64,22 @@ var (
 
 func derive(room, secret string) []byte {
 	id := deriveID{room, secret}
+	// Hold the lock across the KDF: loopback and LAN query goroutines ask for
+	// the same key concurrently, and serializing makes them share one
+	// computation instead of paying for several memory-hard runs at once.
 	deriveMu.Lock()
+	defer deriveMu.Unlock()
 	if k, ok := deriveCache[id]; ok {
-		deriveMu.Unlock()
 		return k
 	}
-	deriveMu.Unlock()
 	// Use NUL separation so ("abcd","efgjkm") and ("abcde","fgjkm") cannot
 	// collide by concatenation.
 	input := []byte(room + "\x00" + secret)
 	k := argon2.IDKey(input, []byte(deriveSalt), derivePasses, deriveMemKiB, 4, deriveOutput)
-	// Return Argon2's 8 MiB working blocks to the OS promptly; the result is
-	// cached so the next call is free.
-	debug.FreeOSMemory()
-	deriveMu.Lock()
 	if len(deriveCache) >= deriveCacheMax {
 		clear(deriveCache)
 	}
 	deriveCache[id] = k
-	deriveMu.Unlock()
 	return k
 }
 
