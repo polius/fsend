@@ -319,6 +319,11 @@ func TestOnLinkSubnet(t *testing.T) {
 // both be discoverable: the query returns every responder, not just the
 // fastest one.
 func TestQuery_MultipleResponders(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// Loopback multicast does not answer on Windows (see the same skip
+		// in TestAnnounceQuery_AnswersWithQueriedInterface).
+		t.Skip("loopback mDNS does not work on Windows")
+	}
 	room, secret := "mrsp", "abcdef"
 	a1, err := Announce(room, secret, net.IPv4(127, 0, 0, 1))
 	if err != nil {

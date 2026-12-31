@@ -30,15 +30,10 @@ func DialQUICReceiver(ctx context.Context, tr *quic.Transport, secret string) (*
 	return quicconn.ReceiverHandshakeOver(ctx, tr, qc, secret)
 }
 
-// AcceptSenderQUIC brings up a QUIC transport on an established PacketConn,
-// accepts and authenticates the first inbound connection, and returns the
-// listener (for retries), the first AcceptResult, and a teardown closure.
-// Failed PAKEs are charged to the code's budget.
-func AcceptSenderQUIC(ctx context.Context, pc net.PacketConn, secret string, budget *Budget) (*quicconn.Listener, *quicconn.AcceptResult, func(), error) {
-	return AcceptSenderQUICWith(ctx, pc, secret, budget, AcceptOptions{})
-}
-
-// AcceptSenderQUICWith is AcceptSenderQUIC with per-path accept options.
+// AcceptSenderQUICWith brings up a QUIC transport on an established
+// PacketConn, accepts and authenticates the first inbound connection, and
+// returns the listener (for retries), the first AcceptResult, and a
+// teardown closure. Failed PAKEs are charged to the code's budget.
 func AcceptSenderQUICWith(ctx context.Context, pc net.PacketConn, secret string, budget *Budget, opts AcceptOptions) (*quicconn.Listener, *quicconn.AcceptResult, func(), error) {
 	tlsCfg, err := quicconn.SenderTLSConfig()
 	if err != nil {

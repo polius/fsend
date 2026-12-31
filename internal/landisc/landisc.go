@@ -345,11 +345,8 @@ func Query(ctx context.Context, room, secret string, timeout time.Duration) ([]Q
 			} else if o.err != nil && !errors.Is(o.err, context.Canceled) && firstErr == nil {
 				firstErr = o.err
 			}
-			if done == 2 {
-				if len(results) > 0 {
-					return results, nil
-				}
-				break
+			if done == 2 && len(results) > 0 {
+				return results, nil
 			}
 		case <-mergeC:
 			if len(results) > 0 {

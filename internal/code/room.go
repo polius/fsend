@@ -76,7 +76,7 @@ func RoomKey(room string) (uint32, error) {
 	}
 	var key uint32
 	for i := 0; i < len(room); i++ {
-		key = key*uint32(len(Alphabet)) + uint32(letterIndex(room[i]))
+		key = key*uint32(len(Alphabet)) + uint32(letterIndex(room[i])) //nolint:gosec // G115: letterIndex is 0..22, validated by ValidateRoom
 	}
 	return key, nil
 }

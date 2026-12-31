@@ -25,6 +25,13 @@ func releaseSessionReq(t *testing.T, baseURL, sessionID, token string) int {
 	return resp.StatusCode
 }
 
+func postStatus(t *testing.T, url string, body any, token string) int {
+	t.Helper()
+	resp := postJSONAuth(t, url, body, token)
+	_ = resp.Body.Close()
+	return resp.StatusCode
+}
+
 func TestRoomEntry_LifecycleAndMetrics(t *testing.T) {
 	s := New(Config{
 		ServerVersion:        "0.0.0-test",
@@ -261,7 +268,7 @@ func TestPair_TentativeExpiresBackToRoomAndConfirmStopsIt(t *testing.T) {
 		ServerVersion:        "0.0.0-test",
 		UnpairedTTL:          time.Hour,
 		PairedTTL:            time.Hour,
-		TentativeTTL:         25 * time.Millisecond,
+		TentativeTTL:         time.Hour,
 		LongPollTimeout:      100 * time.Millisecond,
 		MaxSessionsPerIP:     10,
 		MaxNewSessionsPerMin: 100,
@@ -280,9 +287,14 @@ func TestPair_TentativeExpiresBackToRoomAndConfirmStopsIt(t *testing.T) {
 	if wr.PairID == "" {
 		t.Fatal("WaitResponse missing pair_id")
 	}
-	// Before confirmation, wait past the tentative lease and ask state:
-	// the sender should be back in the room, not hidden.
-	time.Sleep(40 * time.Millisecond)
+	// Before confirmation, push the tentative start past its lease and ask
+	// state: the sender should be back in the room, not hidden.
+	sh, sess, ok := s.lockSession(created.SessionID)
+	if !ok {
+		t.Fatal("session not found")
+	}
+	sess.PairedAt = time.Now().Add(-2 * time.Hour)
+	sh.mu.Unlock()
 	st := getJSONReq(t, srv.URL+"/v1/session/"+created.SessionID+"/state", created.RoleToken)
 	if st.State != "waiting" || st.PairID != "" {
 		t.Fatalf("expired tentative state = %+v, want waiting", st)
@@ -304,19 +316,25 @@ func TestPair_TentativeExpiresBackToRoomAndConfirmStopsIt(t *testing.T) {
 	if wr.PairID == "" {
 		t.Fatal("second WaitResponse missing pair_id")
 	}
-	if got := postJSONAuth(t, srv.URL+"/v1/session/"+created.SessionID+"/confirm", ConfirmRequest{PairID: "wrong"}, created.RoleToken).StatusCode; got != http.StatusConflict {
+	confirmURL := srv.URL + "/v1/session/" + created.SessionID + "/confirm"
+	if got := postStatus(t, confirmURL, ConfirmRequest{PairID: "wrong"}, created.RoleToken); got != http.StatusConflict {
 		t.Fatalf("confirm wrong pair_id = %d, want 409", got)
 	}
-	if got := postJSONAuth(t, srv.URL+"/v1/session/"+created.SessionID+"/confirm", ConfirmRequest{PairID: wr.PairID}, "receiver-token").StatusCode; got != http.StatusUnauthorized {
+	if got := postStatus(t, confirmURL, ConfirmRequest{PairID: wr.PairID}, "receiver-token"); got != http.StatusUnauthorized {
 		t.Fatalf("confirm with bad token = %d, want 401", got)
 	}
-	if got := postJSONAuth(t, srv.URL+"/v1/session/"+created.SessionID+"/confirm", ConfirmRequest{PairID: wr.PairID}, created.RoleToken).StatusCode; got != http.StatusNoContent {
+	if got := postStatus(t, confirmURL, ConfirmRequest{PairID: wr.PairID}, created.RoleToken); got != http.StatusNoContent {
 		t.Fatalf("confirm status = %d, want 204", got)
 	}
 	if got := s.snapshot().SessionsPairedTotal; got != 1 {
 		t.Errorf("sessions_paired_total = %d, want 1 (confirm only)", got)
 	}
-	time.Sleep(40 * time.Millisecond)
+	sh, sess, ok = s.lockSession(created.SessionID)
+	if !ok {
+		t.Fatal("session not found after confirm")
+	}
+	sess.PairedAt = time.Now().Add(-2 * time.Hour)
+	sh.mu.Unlock()
 	st = getJSONReq(t, srv.URL+"/v1/session/"+created.SessionID+"/state", created.RoleToken)
 	if st.State != "paired" || st.PairID != wr.PairID {
 		t.Fatalf("confirmed state = %+v, want paired with pair id", st)
@@ -383,8 +401,11 @@ func getJSONReq(t *testing.T, url, token string) SessionStateResponse {
 func TestRateBucket_O1LimitsAndRefill(t *testing.T) {
 	var b rateBucket
 	t0 := time.Unix(1000, 0)
-	if !b.allow(t0, 2, time.Minute) || !b.allow(t0, 2, time.Minute) {
-		t.Fatal("initial two tokens should pass")
+	if !b.allow(t0, 2, time.Minute) {
+		t.Fatal("first token should pass")
+	}
+	if !b.allow(t0, 2, time.Minute) {
+		t.Fatal("second token should pass")
 	}
 	if b.allow(t0, 2, time.Minute) {
 		t.Fatal("third immediate token should fail")

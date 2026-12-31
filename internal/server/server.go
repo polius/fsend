@@ -1236,7 +1236,7 @@ func (s *Server) sessionState(w http.ResponseWriter, r *http.Request) {
 
 // confirmSession marks a sender's tentative pairing as having completed
 // PAKE. Only confirmed sessions stop being eligible for tentative expiry;
-// the sender calls this immediately after AcceptSenderQUIC succeeds.
+// the sender calls this immediately after AcceptSenderQUICWith succeeds.
 func (s *Server) confirmSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var req ConfirmRequest
