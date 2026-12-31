@@ -22,7 +22,7 @@ what the user reads (headlines, hints, exit codes), not just on escapes.
 Scenarios: single file, folder, conflict + overwrite prompt, password
 flow (wrong → correct), decline, text send, error rendering, NO_COLOR,
 --help, piped degradation, light and dark palettes, a 40-column
-terminal, Ctrl-C while waiting and mid-transfer, a late second receiver,
+terminal, Ctrl-C while waiting and mid-transfer, a late second receiver (empty room, E002),
 shell completion, notifications, usage-error paths, plain mode, the
 detected background, the visual system at three widths, the clipboard,
 the prompts outside the main flow, wide (CJK) names at 40 columns,
@@ -869,10 +869,10 @@ def s4_password():
     has_text(s, 'code block says a password is needed', sp, 'they need the password too')
     ansi_only(s, sp + rv)
     grid_ok(s, sp + rv)
-    # R4: wrong-password sessions. Each receiver run is its own session, so
-    # the shared three-strike budget keeps the code alive long enough for the
-    # sender's notice to render at 80 and 40 columns, then kills it on the
-    # third. widths_ok checks the rest of the lines.
+    # R4: wrong-password sessions. The old three-strike kill is gone: a few
+    # wrong passwords leave the code alive (the hard cap is 100), so the
+    # sender keeps waiting and shows the notice at 80 and 40 columns.
+    # widths_ok checks the rest of the lines.
     for cols in (80, 40):
         snd = PtyRun([H.bin, 'small.txt', '--password'], d, feed=[(2.0, b'\n')], runtime=30, cols=cols)
         snd.start()
@@ -888,11 +888,11 @@ def s4_password():
             rcv.start(); rcv.join()
             if i == 1:
                 snd.wait_for(r'They can rerun', timeout=15)  # a loaded runner is slow here
-        snd.wait_for(r'too many failed attempts', timeout=15)
+        time.sleep(0.5)
         snd.stop()
         has_text(s, f'{cols} cols: wrong-password headline', snd.text, 'still waiting')
         has_text(s, f'{cols} cols: the rerun on a faint line', snd.text, 'They can rerun')
-        has_text(s, f'{cols} cols: the third strike ends the code', snd.text, 'too many failed attempts')
+        lacks_text(s, f'{cols} cols: wrong password does not kill the code', snd.text, 'too many failed attempts')
         if cols == 40:
             has_text(s, '40 cols: rerun command intact on its own row', snd.text,
                      '      fsend ' + code_m.group(1))
@@ -1132,12 +1132,16 @@ def s14_late_arriver():
     first = PtyRun([H.bin, code, '--out', 'recv_out'], d, feed=[(12.0, b'y\n')], runtime=30)
     first.start()
     time.sleep(4)
-    late = PtyRun([H.bin, code, '--out', 'recv_out'], d, runtime=25)
+    # A different config dir avoids the same-device receive lock, so this
+    # behaves like a receiver on another computer hitting the server.
+    late = PtyRun([H.bin, code, '--out', 'recv_out'], d, runtime=25,
+                  env={'XDG_CONFIG_HOME': os.path.join(d, 'late_cfg'),
+                       'FSEND_SERVER': f'http://127.0.0.1:{H.port}'})
     late.start(); late.join(); first.join(); snd.join(timeout=8); snd.stop()
     lacks_text(s, 'late receiver never sees E099', late.text, 'E099')
     lines = [line_colors(l)[0].strip() for l in split_stream(late.text)]
     errs = [l for l in lines if '[E0' in l]
-    glob_ok(s, 'late receiver gets E003', any('[E003]' in l for l in errs),
+    glob_ok(s, 'late receiver gets E002', any('[E002]' in l for l in errs),
             errs[-1] if errs else repr([l for l in lines if l][-1:]))
 
 
