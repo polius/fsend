@@ -270,9 +270,9 @@ const watchdogGrace = 2 * time.Second
 var queryRetries = []time.Duration{100 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond}
 
 // querySettle is how long a query keeps collecting answers after the first
-// responder is heard. Multiple senders can announce the same room; a short
-// settle window gathers the rest without making every LAN transfer wait out
-// the full discovery window.
+// responder is heard. Multiple responders for the same full code (or loopback
+// plus LAN) are gathered in this short window without making every LAN
+// transfer wait out the full discovery window.
 const querySettle = 200 * time.Millisecond
 
 // maxQueryResults bounds answers collected in one window against a LAN flood.
@@ -437,7 +437,13 @@ func queryOn(ctx context.Context, room, secret string, timeout time.Duration, ex
 	if err != nil {
 		return nil, fmt.Errorf("landisc: opening multicast: %w", err)
 	}
-	defer closeQuerySockets(v4, l4, v6, l6)
+	closed := false
+	closeSockets := func() {
+		if !closed {
+			closed = true
+			closeQuerySockets(v4, l4, v6, l6)
+		}
+	}
 
 	// Two packets (A and AAAA) per send: Chromium responders reject
 	// queries with multiple questions.
@@ -506,7 +512,7 @@ func queryOn(ctx context.Context, room, secret string, timeout time.Duration, ex
 		go readV6()
 	}
 	defer func() {
-		closeQuerySockets(v4, l4, v6, l6)
+		closeSockets()
 		wg.Wait()
 	}()
 
