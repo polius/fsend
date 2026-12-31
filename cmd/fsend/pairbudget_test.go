@@ -145,7 +145,7 @@ func TestPairBudget_CorrectCodeAfterFailures(t *testing.T) {
 		ch <- outcome{res, err}
 	}()
 
-	const failures = session.PairWarningThreshold
+	const failures = 3 // well below PairWarningThreshold, no listener penalty storm
 	for i := 0; i < failures; i++ {
 		dctx, dcancel := context.WithTimeout(ctx, 10*time.Second)
 		_, _ = quicconn.Dial(dctx, addr, "wrong-secret-"+string(rune('a'+i)))

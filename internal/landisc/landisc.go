@@ -1,15 +1,16 @@
 // Package landisc handles same-LAN peer discovery via mDNS.
 //
-// The sender announces a service name derived from the 4-letter room
-// (`fsend-<room>.local`); receivers query for the same name and get back
-// every responder's LAN address. The room is already public to the pairing
-// server and is only ~18.1 bits; the PAKE secret (the remaining 6 letters)
-// never appears in mDNS, so a passive LAN observer learns only the room.
+// The sender announces an opaque service name derived from the full
+// room + secret pair with a memory-hard KDF (`fsend-<hex>.local`); receivers
+// query for the same name and get back every responder's LAN address. The
+// name reveals neither the 4-letter room nor the 6-letter PAKE secret, and
+// an observer cannot cheaply brute-force the full code offline. Two codes
+// that share a room but differ in secret also get different names and
+// ports, so LAN discovery is collision-free across different codes.
 //
 // This package only does discovery — the actual connection is established
-// via internal/quicconn after we have an address. Multiple senders in the
-// same room can answer the same query; the receiver tries each candidate
-// and runs the PAKE against it.
+// via internal/quicconn after we have an address. Multiple responders for
+// the same full code are still collected and tried.
 //
 // LAN discovery short-circuits the pairing-server + ICE path entirely: when
 // both peers are on the same broadcast domain, we never hit the internet.
@@ -17,29 +18,88 @@ package landisc
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/netip"
+	"runtime/debug"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/pion/mdns/v2"
-
-	"github.com/polius/fsend/internal/code"
+	"golang.org/x/crypto/argon2"
 	"golang.org/x/net/dns/dnsmessage"
 	"golang.org/x/net/ipv4"
 	"golang.org/x/net/ipv6"
+
+	"github.com/polius/fsend/internal/code"
 )
 
-// serviceName builds the mDNS name we publish/query for a given room.
-func serviceName(room string) string {
-	return "fsend-" + room + ".local"
+// The mDNS name and port are derived from the full room + secret pair with
+// Argon2id so a passive LAN observer cannot cheaply brute-force the code
+// from the multicast name. 8 MiB and 5 passes match the previous code
+// stretch, a little above one OWASP setting; it costs ~6.7 ms once per
+// process/code and is cached below. The salt is fixed because a precomputed
+// 45-bit table is already infeasible at this memory cost, and keeping it
+// independent of the device clock means clock skew cannot hide a sender.
+const (
+	deriveSalt     = "fsend-landisc-v5"
+	deriveMemKiB   = 8 * 1024
+	derivePasses   = 5
+	deriveOutput   = 18 // 16 name bytes + 2 port bytes
+	deriveCacheMax = 8
+)
+
+type deriveID struct{ room, secret string }
+
+var (
+	deriveMu    sync.Mutex
+	deriveCache = map[deriveID][]byte{}
+)
+
+func derive(room, secret string) []byte {
+	id := deriveID{room, secret}
+	deriveMu.Lock()
+	if k, ok := deriveCache[id]; ok {
+		deriveMu.Unlock()
+		return k
+	}
+	deriveMu.Unlock()
+	// Use NUL separation so ("abcd","efgjkm") and ("abcde","fgjkm") cannot
+	// collide by concatenation.
+	input := []byte(room + "\x00" + secret)
+	k := argon2.IDKey(input, []byte(deriveSalt), derivePasses, deriveMemKiB, 4, deriveOutput)
+	// Return Argon2's 8 MiB working blocks to the OS promptly; the result is
+	// cached so the next call is free.
+	debug.FreeOSMemory()
+	deriveMu.Lock()
+	if len(deriveCache) >= deriveCacheMax {
+		clear(deriveCache)
+	}
+	deriveCache[id] = k
+	deriveMu.Unlock()
+	return k
+}
+
+// serviceName builds the opaque mDNS name we publish/query for room+secret.
+func serviceName(room, secret string) string {
+	return "fsend-" + hex.EncodeToString(derive(room, secret)[:16]) + ".local"
+}
+
+func validateKey(room, secret string) error {
+	if err := code.ValidateRoom(room); err != nil {
+		return fmt.Errorf("landisc: invalid room: %w", err)
+	}
+	if secret == "" {
+		return errors.New("landisc: empty secret")
+	}
+	return nil
 }
 
 // unusableIfacePrefixes extends virtualIface with Apple-only interfaces
@@ -144,17 +204,17 @@ func closePacketConns(v4 *ipv4.PacketConn, v6 *ipv6.PacketConn) {
 // (a bridge, a VM network) may be unreachable from the asker.
 //
 // The port is not part of the announcement: pion/mdns only carries the
-// IP, and both sides derive the UDP port from the room via PortForRoom.
-func Announce(room string, ip net.IP) (*mdns.Conn, error) {
-	if err := code.ValidateRoom(room); err != nil {
-		return nil, fmt.Errorf("landisc: invalid room: %w", err)
+// IP, and both sides derive the UDP port from room+secret via PortFor.
+func Announce(room, secret string, ip net.IP) (*mdns.Conn, error) {
+	if err := validateKey(room, secret); err != nil {
+		return nil, err
 	}
 	v4Conn, v6Conn, err := openMulticast()
 	if err != nil {
 		return nil, fmt.Errorf("landisc: opening multicast: %w", err)
 	}
 
-	name := serviceName(room)
+	name := serviceName(room, secret)
 
 	opts := []mdns.ServerOption{
 		mdns.WithName("fsend-sender"),
@@ -215,15 +275,18 @@ var queryRetries = []time.Duration{100 * time.Millisecond, 200 * time.Millisecon
 // the full discovery window.
 const querySettle = 200 * time.Millisecond
 
-// Query searches for senders announcing the given room, up to timeout,
-// returning every distinct responder heard. It races a loopback attempt and
-// a LAN attempt, returning the first attempt that heard anything (the LAN
-// attempt is given the full window when loopback is unavailable).
-func Query(ctx context.Context, room string, timeout time.Duration) ([]QueryResult, error) {
+// maxQueryResults bounds answers collected in one window against a LAN flood.
+const maxQueryResults = 16
+
+// Query searches for senders announcing the given room+secret, up to
+// timeout, returning every distinct responder heard. It runs loopback and LAN
+// attempts concurrently and merges results (with a short grace after the
+// first result) so a loopback responder cannot mask a LAN responder.
+func Query(ctx context.Context, room, secret string, timeout time.Duration) ([]QueryResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("landisc: query: %w", err)
 	}
-	if err := code.ValidateRoom(room); err != nil {
+	if err := validateKey(room, secret); err != nil {
 		return nil, fmt.Errorf("landisc: query: %w", err)
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -238,26 +301,69 @@ func Query(ctx context.Context, room string, timeout time.Duration) ([]QueryResu
 		res []QueryResult
 		err error
 	}
-	// Run both attempts concurrently and prefer the first non-empty result;
-	// wait for both only when neither answered.
 	out := make(chan outcome, 2)
 	go func() {
-		res, err := queryOn(ctx, room, timeout, loop)
+		res, err := queryOn(ctx, room, secret, timeout, loop)
 		out <- outcome{res, err}
 	}()
 	go func() {
-		res, err := queryOn(ctx, room, timeout, lan)
+		res, err := queryOn(ctx, room, secret, timeout, lan)
 		out <- outcome{res, err}
 	}()
+	var results []QueryResult
+	seen := map[string]bool{}
 	var firstErr error
-	for range 2 {
-		o := <-out
-		if o.err == nil && len(o.res) > 0 {
-			return o.res, nil
+	var mergeC <-chan time.Time
+	var mergeTimer *time.Timer
+	defer func() {
+		if mergeTimer != nil {
+			mergeTimer.Stop()
 		}
-		if o.err != nil && !errors.Is(o.err, context.Canceled) && firstErr == nil {
-			firstErr = o.err
+	}()
+	collect := func(rs []QueryResult) {
+		for _, r := range rs {
+			if len(results) >= maxQueryResults {
+				return
+			}
+			key := r.IP.String() + ":" + strconv.Itoa(r.Port)
+			if !seen[key] {
+				seen[key] = true
+				results = append(results, r)
+			}
 		}
+	}
+	for done := 0; done < 2; {
+		select {
+		case o := <-out:
+			done++
+			if o.err == nil && len(o.res) > 0 {
+				collect(o.res)
+				if mergeC == nil {
+					mergeTimer = time.NewTimer(querySettle)
+					mergeC = mergeTimer.C
+				}
+			} else if o.err != nil && !errors.Is(o.err, context.Canceled) && firstErr == nil {
+				firstErr = o.err
+			}
+			if done == 2 {
+				if len(results) > 0 {
+					return results, nil
+				}
+				break
+			}
+		case <-mergeC:
+			if len(results) > 0 {
+				return results, nil
+			}
+		case <-ctx.Done():
+			if len(results) > 0 {
+				return results, nil
+			}
+			return nil, fmt.Errorf("landisc: query: %w", ctx.Err())
+		}
+	}
+	if len(results) > 0 {
+		return results, nil
 	}
 	if firstErr == nil {
 		firstErr = context.DeadlineExceeded
@@ -270,11 +376,11 @@ func Query(ctx context.Context, room string, timeout time.Duration) ([]QueryResu
 // can filter loopback multicast. Used by `fsend doctor` to separate "is
 // fsend's mDNS machinery working" from "does multicast cross the
 // physical network".
-func QueryLoopback(ctx context.Context, room string, timeout time.Duration) ([]QueryResult, error) {
-	if err := code.ValidateRoom(room); err != nil {
+func QueryLoopback(ctx context.Context, room, secret string, timeout time.Duration) ([]QueryResult, error) {
+	if err := validateKey(room, secret); err != nil {
 		return nil, fmt.Errorf("landisc: query: %w", err)
 	}
-	return queryOn(ctx, room, timeout, func(ifc net.Interface, _ []net.Addr) bool {
+	return queryOn(ctx, room, secret, timeout, func(ifc net.Interface, _ []net.Addr) bool {
 		return ifc.Flags&net.FlagLoopback != 0
 	})
 }
@@ -285,11 +391,11 @@ func QueryLoopback(ctx context.Context, room string, timeout time.Duration) ([]Q
 // works, so only a scoped query tells the truth about the Wi-Fi/ethernet
 // interface — macOS 15's Local Network Privacy and some APs silently
 // block or stall multicast there.
-func QueryInterface(ctx context.Context, room string, timeout time.Duration, ip net.IP) ([]QueryResult, error) {
-	if err := code.ValidateRoom(room); err != nil {
+func QueryInterface(ctx context.Context, room, secret string, timeout time.Duration, ip net.IP) ([]QueryResult, error) {
+	if err := validateKey(room, secret); err != nil {
 		return nil, fmt.Errorf("landisc: query: %w", err)
 	}
-	return queryOn(ctx, room, timeout, func(ifc net.Interface, addrs []net.Addr) bool {
+	return queryOn(ctx, room, secret, timeout, func(ifc net.Interface, addrs []net.Addr) bool {
 		for _, a := range addrs {
 			if ipnet, ok := a.(*net.IPNet); ok && ipnet.Contains(ip) {
 				return true
@@ -304,7 +410,7 @@ func QueryInterface(ctx context.Context, room string, timeout time.Duration, ip 
 // the first answer. It deliberately uses its own sockets and parser rather
 // than pion/mdns's QueryAddr, which returns only the first responder and
 // removes the query after one answer.
-func queryOn(ctx context.Context, room string, timeout time.Duration, extra func(net.Interface, []net.Addr) bool) ([]QueryResult, error) {
+func queryOn(ctx context.Context, room, secret string, timeout time.Duration, extra func(net.Interface, []net.Addr) bool) ([]QueryResult, error) {
 	ifaces := discoveryInterfaces()
 	if extra != nil {
 		kept := ifaces[:0]
@@ -319,7 +425,8 @@ func queryOn(ctx context.Context, room string, timeout time.Duration, extra func
 		}
 		ifaces = kept
 	}
-	name := serviceName(room)
+	name := serviceName(room, secret)
+	port := PortFor(room, secret)
 	if len(ifaces) == 0 {
 		return nil, fmt.Errorf("landisc: query: no usable interface for %s", name)
 	}
@@ -437,12 +544,15 @@ func queryOn(ctx context.Context, room string, timeout time.Duration, extra func
 				continue
 			}
 			ip := net.IP(a.AsSlice())
+			if len(results) >= maxQueryResults {
+				continue
+			}
 			key := ip.String()
 			if seen[key] {
 				continue
 			}
 			seen[key] = true
-			results = append(results, QueryResult{IP: ip, Port: PortForRoom(room)})
+			results = append(results, QueryResult{IP: ip, Port: port})
 			if settle == nil {
 				settle = time.NewTimer(querySettle)
 				settleC = settle.C
@@ -554,16 +664,17 @@ func closeQuerySockets(v4 *ipv4.PacketConn, l4 *net.UDPConn, v6 *ipv6.PacketConn
 	}
 }
 
-// PortForRoom deterministically derives a UDP port from the room so the
-// receiver knows which port to dial without a second mDNS round-trip.
+// PortFor deterministically derives the LAN UDP/TCP port from the same
+// memory-hard room+secret key as the mDNS name, so the receiver knows where
+// to dial without a second mDNS round-trip and an observer cannot narrow the
+// room from the port.
 //
-// The room is hashed into the 50000-50999 range (1000 ports, far enough
-// above 49152 to avoid OS ephemeral port conflicts on most systems). The
-// hash is not a security boundary: the room is public to the server and the
-// LAN, and PAKE protects the transfer.
-func PortForRoom(room string) int {
-	sum := sha256.Sum256([]byte("fsend-lan-port-v1/" + room))
-	return 50000 + int(binary.BigEndian.Uint16(sum[:2]))%1000
+// The port is in 50000-50999 (1000 ports, above the OS ephemeral range on
+// most systems). Different codes can still collide 1-in-1000; the sender's
+// LAN listen then fails and the server path continues.
+func PortFor(room, secret string) int {
+	k := derive(room, secret)
+	return 50000 + int(binary.BigEndian.Uint16(k[16:18]))%1000
 }
 
 // openMulticast creates the IPv4 and IPv6 multicast packet conns mDNS needs.

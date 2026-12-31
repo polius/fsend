@@ -593,12 +593,12 @@ func ListenLANWithRetry(ctx context.Context, port int, secret string) (*quicconn
 }
 
 func pairLAN(ctx context.Context, key resume.Key, budget *session.Budget, req SendRequest) (*lanPairing, error) {
-	port := landisc.PortForRoom(key.Rendezvous)
+	port := landisc.PortFor(key.Rendezvous, key.Secret)
 	ln, err := ListenLANWithRetry(ctx, port, key.Secret)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", fserrors.ErrLANListenerFailed, err)
 	}
-	mdnsConn, err := landisc.Announce(key.Rendezvous, nil)
+	mdnsConn, err := landisc.Announce(key.Rendezvous, key.Secret, nil)
 	if err != nil {
 		_ = ln.Close()
 		return nil, fmt.Errorf("%w: mDNS announce: %v", fserrors.ErrLANListenerFailed, err)
@@ -647,10 +647,10 @@ func pairInternet(ctx context.Context, req SendRequest, round *senderRound, budg
 				_ = client.Delete(cctx, created.SessionID, created.RoleToken)
 			}
 		}
-		releasePairing := func(peerUfrag string) {
+		releasePairing := func(pairID string) {
 			rctx, cancel := context.WithTimeout(context.Background(), defaultSessionDeleteTimeout)
 			defer cancel()
-			_ = client.ReleasePairing(rctx, created.SessionID, created.RoleToken, peerUfrag)
+			_ = client.ReleasePairing(rctx, created.SessionID, created.RoleToken, pairID)
 		}
 		// One session can see several tentative receivers: collisions in
 		// the 4-letter room pair with the wrong sender, fail PAKE, release,
@@ -675,7 +675,7 @@ func pairInternet(ctx context.Context, req SendRequest, round *senderRound, budg
 			watched := make(chan struct{})
 			go func() {
 				defer close(watched)
-				watchSessionGone(attemptCtx, client, created, waitResp.PeerIceCredentials.Ufrag, cancelAttempt, req)
+				watchSessionGone(attemptCtx, client, created, waitResp.PairID, cancelAttempt, req)
 			}()
 			pc, pathInfo, err := establishInternetDataPath(attemptCtx, req, client, created, waitResp)
 			if err == nil {
@@ -688,7 +688,7 @@ func pairInternet(ctx context.Context, req SendRequest, round *senderRound, budg
 					endSession()
 					return nil, err
 				}
-				releasePairing(waitResp.PeerIceCredentials.Ufrag)
+				releasePairing(waitResp.PairID)
 				if onVanished != nil {
 					onVanished()
 				}
@@ -718,7 +718,7 @@ func pairInternet(ctx context.Context, req SendRequest, round *senderRound, budg
 					// secret, or mistyped the code. Keep the sender alive
 					// for its true receiver; the failure was charged to the
 					// shared budget by AcceptCounting.
-					releasePairing(waitResp.PeerIceCredentials.Ufrag)
+					releasePairing(waitResp.PairID)
 					if ctx.Err() != nil {
 						endSession()
 						return nil, ctx.Err()
@@ -727,7 +727,7 @@ func pairInternet(ctx context.Context, req SendRequest, round *senderRound, budg
 				}
 				// Timeout, receiver leaving, or session gone: release any
 				// tentative pairing and wait for the next receiver.
-				releasePairing(waitResp.PeerIceCredentials.Ufrag)
+				releasePairing(waitResp.PairID)
 				if onVanished != nil {
 					onVanished()
 				}
@@ -737,6 +737,17 @@ func pairInternet(ctx context.Context, req SendRequest, round *senderRound, budg
 				}
 				continue
 			}
+			cctx, cancelConfirm := context.WithTimeout(context.Background(), defaultSessionDeleteTimeout)
+			if cerr := client.Confirm(cctx, created.SessionID, created.RoleToken, waitResp.PairID); cerr != nil {
+				if req.Debugf != nil {
+					req.Debugf("session confirm: %v", cerr)
+				}
+				// The tentative lease may have expired just before confirm;
+				// drop the stale waiting session so it does not linger in
+				// the room. The data path is already authenticated.
+				_ = client.Delete(cctx, created.SessionID, created.RoleToken)
+			}
+			cancelConfirm()
 			return &internetPairing{
 				listener:  ln,
 				firstRes:  res,
@@ -753,7 +764,7 @@ func pairInternet(ctx context.Context, req SendRequest, round *senderRound, budg
 	}
 }
 
-func watchSessionGone(ctx context.Context, client *signaling.Client, created *signaling.CreateResult, expectedUfrag string, cancel context.CancelFunc, req SendRequest) {
+func watchSessionGone(ctx context.Context, client *signaling.Client, created *signaling.CreateResult, expectedPairID string, cancel context.CancelFunc, req SendRequest) {
 	every := durationOr(req.Timing.SessionWatchEvery, defaultSessionWatchEvery)
 	grace := durationOr(req.Timing.SessionGoneGrace, defaultSessionGoneGrace)
 	t := time.NewTicker(every)
@@ -780,7 +791,7 @@ func watchSessionGone(ctx context.Context, client *signaling.Client, created *si
 			}
 			return
 		}
-		if st.State == "paired" && (expectedUfrag == "" || st.PeerUfrag == expectedUfrag) {
+		if st.State == "paired" && (expectedPairID == "" || st.PairID == expectedPairID) {
 			continue
 		}
 		// Released back to the room or paired to a different receiver: this

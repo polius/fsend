@@ -447,7 +447,14 @@ func New(totalBytes int64, showNames bool) *Progress {
 	var appendDecs []decor.Decorator
 	if hasTotal {
 		appendDecs = append(appendDecs, decor.Any(func(s decor.Statistics) string {
-			return fmt.Sprintf("  %3d%%", Percent(s.Current, s.Total))
+			pct := Percent(s.Current, s.Total)
+			if lay().bar == 0 {
+				// No track to anchor the row: keep the text at the grid's
+				// text column instead of stacking right-alignment padding
+				// onto the gutter (which produced a 5-space lead).
+				return fmt.Sprintf("  %d%%", pct)
+			}
+			return fmt.Sprintf("  %3d%%", pct)
 		}))
 	}
 	// Counters: always render via HumanBytes so units stay uppercase

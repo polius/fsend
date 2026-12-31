@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/polius/fsend/internal/code"
@@ -54,6 +55,16 @@ const (
 	defaultTCPConnectTimeout   = 300 * time.Millisecond
 	defaultJoinRetryBudget     = 6 * time.Second
 	defaultResumeJoinBudget    = 90 * time.Second
+	// defaultCandidateTrialTimeout bounds one candidate's path setup + PAKE.
+	// A live candidate normally finishes in a few seconds (direct ICE or the
+	// sender's relay choice); a dead/stalled candidate would otherwise hold
+	// the receiver for ICE+decision+dial timeouts (~25s) per candidate.
+	defaultCandidateTrialTimeout = 10 * time.Second
+	// defaultCandidateHedgeDelay starts the next untried candidate when the
+	// current one is slow. Fast PAKE failures advance immediately, so normal
+	// collisions stay sequential; a dead candidate cannot block the true
+	// sender later in the list for its full timeout.
+	defaultCandidateHedgeDelay = 1500 * time.Millisecond
 	defaultMaxRepairRounds     = 2
 )
 
@@ -188,7 +199,7 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 		lanCh := make(chan session.LANResult, 1)
 		window := defaultLANQueryWindow
 		go func() {
-			q, err := landisc.Query(lanCtx, rs.key.Rendezvous, window)
+			q, err := landisc.Query(lanCtx, rs.key.Rendezvous, rs.key.Secret, window)
 			lanCh <- session.LANResult{Results: q, Err: err}
 		}()
 		if req.PathMode == PathLocal {
@@ -238,14 +249,30 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 	if rs.resumed {
 		budget = defaultResumeJoinBudget
 	}
+	var trialMu sync.Mutex
 	var matched *Link
 	var lastPathErr error
+	notePathErr := func(err error) {
+		trialMu.Lock()
+		lastPathErr = err
+		trialMu.Unlock()
+	}
 	opts := session.JoinOptions{
-		Budget: budget,
-		LAN:    race,
+		Budget:     budget,
+		LAN:        race,
+		HedgeDelay: defaultCandidateHedgeDelay,
 		Try: func(ctx context.Context, cand server.Candidate) (bool, error) {
-			joined, err := client.Pair(ctx, cand.SessionID)
+			candCtx, cancel := context.WithTimeout(ctx, defaultCandidateTrialTimeout)
+			defer cancel()
+			joined, err := client.Pair(candCtx, cand.SessionID)
 			if err != nil {
+				if ctx.Err() != nil {
+					return false, ctx.Err()
+				}
+				if candCtx.Err() != nil {
+					notePathErr(fmt.Errorf("%w: candidate pairing timed out", fserrors.ErrConnectFailed))
+					return false, nil
+				}
 				if errors.Is(err, fserrors.ErrCodeAlreadyClaimed) || errors.Is(err, fserrors.ErrCodeNotFound) {
 					// Stale candidate (paired/removed since the lookup): try
 					// the next one, or refresh the room on the retry pass.
@@ -253,21 +280,29 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 				}
 				return false, err
 			}
-			link, err := linkViaInternet(ctx, req, client, joined)
+			link, err := linkViaInternet(candCtx, req, client, joined)
 			if err != nil {
 				releaseCandidate(client, joined)
 				if ctx.Err() != nil {
 					return false, ctx.Err()
 				}
-				lastPathErr = err
+				if candCtx.Err() != nil {
+					notePathErr(fmt.Errorf("%w: candidate path timed out", fserrors.ErrConnectFailed))
+					return false, nil
+				}
+				notePathErr(err)
 				return false, nil
 			}
-			res, err := link.Dial(ctx, rs.key.Secret)
+			res, err := link.Dial(candCtx, rs.key.Secret)
 			if err != nil {
 				link.Close()
 				releaseCandidate(client, joined)
 				if ctx.Err() != nil {
 					return false, ctx.Err()
+				}
+				if candCtx.Err() != nil {
+					notePathErr(fmt.Errorf("%w: candidate handshake timed out", fserrors.ErrConnectFailed))
+					return false, nil
 				}
 				if errors.Is(err, fserrors.ErrIncompatibleVersion) {
 					return false, err
@@ -278,13 +313,23 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 				if errors.Is(err, fserrors.ErrPeerAuthFailed) || errors.Is(err, quicconn.ErrUnconfirmed) {
 					return false, nil
 				}
-				lastPathErr = err
+				notePathErr(err)
 				return false, nil
 			}
 			link.First = res
 			link.Leave = func() { leaveSession(client, joined, req) }
-			matched = link
-			return true, nil
+			trialMu.Lock()
+			if matched == nil {
+				matched = link
+				trialMu.Unlock()
+				return true, nil
+			}
+			trialMu.Unlock()
+			// Duplicate matching responder: this one lost the race.
+			res.Close()
+			link.Close()
+			releaseCandidate(client, joined)
+			return false, nil
 		},
 		OnWait: func() {
 			if req.Hooks.OnJoinWait != nil {
@@ -308,14 +353,20 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 			continue
 		}
 		if err != nil {
-			if lastPathErr != nil && errors.Is(err, fserrors.ErrCodeNotFound) && matched == nil {
-				return nil, lastPathErr
+			trialMu.Lock()
+			m, pe := matched, lastPathErr
+			trialMu.Unlock()
+			if pe != nil && errors.Is(err, fserrors.ErrCodeNotFound) && m == nil {
+				return nil, pe
 			}
 			return nil, err
 		}
 		cancelLAN()
-		if matched != nil {
-			return matched, nil
+		trialMu.Lock()
+		m := matched
+		trialMu.Unlock()
+		if m != nil {
+			return m, nil
 		}
 		return nil, fserrors.ErrCodeNotFound
 	}

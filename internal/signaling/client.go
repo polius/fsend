@@ -210,12 +210,20 @@ func (c *Client) Release(ctx context.Context, sessionID, roleToken string) error
 	return c.ReleasePairing(ctx, sessionID, roleToken, "")
 }
 
-// ReleasePairing is Release conditional on the receiver ICE ufrag the
-// sender paired with. A late sender reacting to a stale candidate passes
-// its wait response's ufrag, so it cannot tear down a newer pairing.
-func (c *Client) ReleasePairing(ctx context.Context, sessionID, roleToken, peerUfrag string) error {
+// ReleasePairing is Release conditional on the pairing-generation token
+// returned by Wait. A late sender reacting to a stale candidate passes its
+// pair ID, so it cannot tear down a newer receiver's pairing.
+func (c *Client) ReleasePairing(ctx context.Context, sessionID, roleToken, pairID string) error {
 	return c.do(ctx, http.MethodPost, "/v1/session/"+sessionID+"/release",
-		server.ReleaseRequest{PeerUfrag: peerUfrag}, nil, withAuth(roleToken))
+		server.ReleaseRequest{PairID: pairID}, nil, withAuth(roleToken))
+}
+
+// Confirm tells the server that the sender completed PAKE for the tentative
+// pairing identified by pairID. Until confirmed, a stale tentative pairing
+// can be expired back into the room.
+func (c *Client) Confirm(ctx context.Context, sessionID, roleToken, pairID string) error {
+	return c.do(ctx, http.MethodPost, "/v1/session/"+sessionID+"/confirm",
+		server.ConfirmRequest{PairID: pairID}, nil, withAuth(roleToken))
 }
 
 // mayHaveArrived reports whether a failed request could still have reached

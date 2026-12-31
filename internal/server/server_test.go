@@ -1160,12 +1160,8 @@ func TestEvict_PrunesIPBucket(t *testing.T) {
 	// the eviction contract is on the data structure).
 	now := time.Now()
 	s.limitMu.Lock()
-	s.ipBucket["fresh"] = &rateBucket{stamps: []time.Time{now.Add(-10 * time.Second)}}
-	s.ipBucket["stale"] = &rateBucket{stamps: []time.Time{now.Add(-2 * time.Minute)}}
-	s.ipBucket["mixed"] = &rateBucket{stamps: []time.Time{
-		now.Add(-2 * time.Minute),
-		now.Add(-5 * time.Second),
-	}}
+	s.ipBucket["fresh"] = &rateBucket{tokens: 1, last: now.Add(-10 * time.Second)}
+	s.ipBucket["stale"] = &rateBucket{tokens: 1, last: now.Add(-2 * time.Minute)}
 	s.limitMu.Unlock()
 
 	s.evict(now)
@@ -1177,11 +1173,6 @@ func TestEvict_PrunesIPBucket(t *testing.T) {
 	}
 	if _, ok := s.ipBucket["stale"]; ok {
 		t.Error("stale bucket should have been evicted")
-	}
-	if b, ok := s.ipBucket["mixed"]; !ok {
-		t.Error("mixed bucket should still be present")
-	} else if len(b.stamps) != 1 {
-		t.Errorf("mixed bucket stamps = %d, want 1 (the stale one pruned)", len(b.stamps))
 	}
 }
 

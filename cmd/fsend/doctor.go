@@ -64,6 +64,7 @@ func doctorCmd() *cobra.Command {
 // rooms); "zzzz" is unlikely and the test still passes when another
 // responder shares it.
 const doctorCode = "zzzz"
+const doctorSecret = "zzzzzz"
 
 // doctorCheck is one report row: a pass (✓), a problem (!, which fails the
 // run), or a note. A note is for what doctor could not find out — a
@@ -289,7 +290,7 @@ func runDoctor(serverFlag string) (failed int) {
 	//      devices needs. macOS 15+ (Local Network Privacy) and some Wi-Fi
 	//      APs silently drop multicast there; discovery then falls back to
 	//      the pairing server (transfers still complete).
-	ann, err := landisc.Announce(doctorCode, ip)
+	ann, err := landisc.Announce(doctorCode, doctorSecret, ip)
 	if err != nil {
 		sayf(false, "mDNS", "cannot open multicast sockets (%v) — LAN discovery unavailable", err)
 		return failed
@@ -303,7 +304,7 @@ func runDoctor(serverFlag string) (failed int) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	loopStart := time.Now()
-	_, loopErr := landisc.QueryLoopback(ctx, doctorCode, 500*time.Millisecond)
+	_, loopErr := landisc.QueryLoopback(ctx, doctorCode, doctorSecret, 500*time.Millisecond)
 	loopTook := time.Since(loopStart)
 
 	// The LAN tier runs whatever loopback did: only a query that leaves
@@ -311,7 +312,7 @@ func runDoctor(serverFlag string) (failed int) {
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel2()
 	lanStart := time.Now()
-	_, lanErr := landisc.QueryInterface(ctx2, doctorCode, 500*time.Millisecond, ip)
+	_, lanErr := landisc.QueryInterface(ctx2, doctorCode, doctorSecret, 500*time.Millisecond, ip)
 	lanTook := time.Since(lanStart)
 
 	for _, c := range mdnsChecks(loopErr, lanErr, loopTook, lanTook, ip) {

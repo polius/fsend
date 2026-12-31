@@ -545,7 +545,8 @@ var catalog = map[error]Entry{
 	ErrServerBusy: {
 		Code: "E063", Exit: 63,
 		Message: "The pairing server is busy right now.",
-		Action: "Wait a moment and try again, or use a different server:\n" +
+		Action: "Wait a moment and try again; if the room stays full, run fsend\n" +
+			"  again for a fresh code. Or use a different server:\n" +
 			"    fsend --connect <host:port>" + selfHostHint,
 	},
 	ErrServerTooOld: {

@@ -32,8 +32,9 @@ import (
 type Config struct {
 	ServerVersion        string
 	UnpairedTTL          time.Duration // default 1h
-	AbandonedTTL         time.Duration // default 5m
+	AbandonedTTL         time.Duration // default 90s
 	PairedTTL            time.Duration // default 600s
+	TentativeTTL         time.Duration // default 20s; unconfirmed pairs return to the room
 	LongPollTimeout      time.Duration // default 25s
 	MaxSessionsPerIP     int           // 0 = unlimited
 	MaxNewSessionsPerMin int           // 0 = unlimited
@@ -78,14 +79,22 @@ func (c *Config) Default() {
 	}
 	if c.AbandonedTTL == 0 {
 		// Live senders touch their session every /wait long-poll
-		// (≤LongPollTimeout apart). A session not seen for 5 minutes
-		// has a dead client — reclaim it so a crashed or killed fsend
-		// doesn't hold one of the MaxSessionsPerIP session slots for the full
+		// (≤LongPollTimeout apart). Three missed 25s polls (90s) means a
+		// dead client; reclaim it quickly so a crashed sender does not
+		// hold a per-IP slot or a dead candidate in a room for the full
 		// UnpairedTTL hour.
-		c.AbandonedTTL = 5 * time.Minute
+		c.AbandonedTTL = 90 * time.Second
 	}
 	if c.PairedTTL == 0 {
 		c.PairedTTL = 600 * time.Second
+	}
+	if c.TentativeTTL == 0 {
+		// A receiver that pairs a candidate gets a short exclusive window to
+		// establish the path and complete PAKE. If it stalls or vanishes, the
+		// sender returns to the room instead of being hidden for the full
+		// accept timeout. Legitimate ICE + QUIC handshakes usually finish in
+		// a few seconds; 20s leaves headroom for lossy paths.
+		c.TentativeTTL = 20 * time.Second
 	}
 	if c.LongPollTimeout == 0 {
 		c.LongPollTimeout = 25 * time.Second
@@ -185,7 +194,7 @@ type Server struct {
 // since boot).
 type serverMetrics struct {
 	sessionsCreated atomic.Uint64
-	sessionsPaired  atomic.Uint64 // sessions a receiver successfully paired
+	sessionsPaired  atomic.Uint64 // pairings the sender confirmed after PAKE
 	rejRate         atomic.Uint64 // per-IP/global rate-limit rejections
 	rejConcurrency  atomic.Uint64 // per-IP concurrency-cap rejections
 	rejRoomLimit    atomic.Uint64 // per-room candidate-list full
@@ -321,28 +330,40 @@ func (s *Server) removeWaiterLocked(sh *roomShard, sess *session) {
 	}
 }
 
-// rateBucket is a tiny token bucket: at most N events per window.
+// rateBucket is an O(1) token bucket: limit tokens per window, refilled
+// continuously. Its memory is constant, unlike a timestamp slice whose
+// per-request pruning cost grows with the global join rate.
 type rateBucket struct {
-	stamps []time.Time
+	tokens float64
+	last   time.Time
 }
 
-func (b *rateBucket) prune(cutoff time.Time) {
-	keep := b.stamps[:0]
-	for _, t := range b.stamps {
-		if t.After(cutoff) {
-			keep = append(keep, t)
-		}
-	}
-	b.stamps = keep
-}
-
+// allow consumes one token if available. now may be the same instant across
+// calls (tests) or real time.
 func (b *rateBucket) allow(now time.Time, limit int, window time.Duration) bool {
-	b.prune(now.Add(-window))
-	if len(b.stamps) >= limit {
+	if limit <= 0 {
+		return true
+	}
+	if b.last.IsZero() {
+		b.tokens = float64(limit)
+		b.last = now
+	} else if now.After(b.last) && window > 0 {
+		refill := now.Sub(b.last).Seconds() * float64(limit) / window.Seconds()
+		b.tokens = min(float64(limit), b.tokens+refill)
+		b.last = now
+	}
+	if b.tokens < 1-1e-9 {
 		return false
 	}
-	b.stamps = append(b.stamps, now)
+	b.tokens--
 	return true
+}
+
+// prune resets a bucket idle since before cutoff, bounding map memory.
+func (b *rateBucket) prune(cutoff time.Time) {
+	if b.last.IsZero() || b.last.Before(cutoff) {
+		*b = rateBucket{}
+	}
 }
 
 // AuthHeader is the HTTP header clients use to present a self-hosted
@@ -387,6 +408,7 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /v1/session/{id}/pair", s.pairSession)
 	m.HandleFunc("POST /v1/session/{id}/wait", s.waitSession)
 	m.HandleFunc("GET /v1/session/{id}/state", s.sessionState)
+	m.HandleFunc("POST /v1/session/{id}/confirm", s.confirmSession)
 	m.HandleFunc("POST /v1/session/{id}/release", s.releaseSession)
 	m.HandleFunc("POST /v1/session/{id}/candidates", s.pushCandidates)
 	m.HandleFunc("GET /v1/session/{id}/candidates", s.pullCandidates)
@@ -693,6 +715,7 @@ func (s *Server) finishRelease(rels []releasedSession) {
 
 func (s *Server) evict(now time.Time) {
 	var released []releasedSession
+	var receiverKeys []string
 	for i := range s.shards {
 		sh := &s.shards[i]
 		sh.mu.Lock()
@@ -715,7 +738,12 @@ func (s *Server) evict(now time.Time) {
 					s.cfg.Logger.Debug("session evicted", "room", sess.RoomKey, "reason", reason)
 				}
 			case "paired":
-				if now.Sub(sess.PairedAt) > s.cfg.PairedTTL {
+				if !sess.Confirmed && now.Sub(sess.PairedAt) > s.cfg.TentativeTTL {
+					eff := s.requeuePairedLocked(sh, sess, now)
+					receiverKeys = append(receiverKeys, eff.receiverKey)
+					released = append(released, eff.victims...)
+					s.cfg.Logger.Debug("session tentative expired", "room", sess.RoomKey)
+				} else if now.Sub(sess.PairedAt) > s.cfg.PairedTTL {
 					delete(sh.sessions, id)
 					released = append(released, releasedSession{
 						id: id, senderKey: sess.SenderRateKey, receiverKey: sess.ReceiverRateKey,
@@ -728,21 +756,28 @@ func (s *Server) evict(now time.Time) {
 		cutoff := now.Add(-time.Minute)
 		for key, b := range sh.roomJoins {
 			b.prune(cutoff)
-			if len(b.stamps) == 0 {
+			if b.last.IsZero() {
 				delete(sh.roomJoins, key)
 			}
 		}
 		sh.mu.Unlock()
 	}
 	s.finishRelease(released)
-	// Drop rate-limit buckets whose stamps have all aged out. Without
+	if len(receiverKeys) > 0 {
+		s.limitMu.Lock()
+		for _, key := range receiverKeys {
+			s.releaseIPLocked(key)
+		}
+		s.limitMu.Unlock()
+	}
+	// Drop rate-limit buckets whose ids have all aged out. Without
 	// this, every IP that ever connected lives in ipBucket forever — the
 	// allowNewSession write path only creates entries.
 	s.limitMu.Lock()
 	cutoff := now.Add(-time.Minute)
 	for key, b := range s.ipBucket {
 		b.prune(cutoff)
-		if len(b.stamps) == 0 {
+		if b.last.IsZero() {
 			delete(s.ipBucket, key)
 		}
 	}
@@ -975,7 +1010,7 @@ func (s *Server) pairSession(w http.ResponseWriter, r *http.Request) {
 
 	now := time.Now()
 	var recvICE IceCreds
-	var recvTok string
+	var recvTok, pairID string
 	var err error
 
 	s.limitMu.Lock()
@@ -1049,16 +1084,25 @@ func (s *Server) pairSession(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	pairID, err = newRoleToken()
+	if err != nil {
+		sh.mu.Unlock()
+		s.limitMu.Unlock()
+		s.cfg.Logger.Error("session pair: pair id", "err", err)
+		writeJSONError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
 	sess.ReceiverRateKey = rateKey
 	sess.ReceiverICE = recvICE
 	sess.ReceiverToken = recvTok
 	sess.ReceiverNonce = req.Nonce
+	sess.PairID = pairID
+	sess.Confirmed = false
 	sess.State = "paired"
 	sess.PairedAt = now
 	s.ipCounts[rateKey]++
 	s.removeWaiterLocked(sh, sess)
 	close(sess.waiters)
-	s.met.sessionsPaired.Add(1)
 	resp := s.joinResponse(r, sess)
 	sh.mu.Unlock()
 	s.limitMu.Unlock()
@@ -1119,10 +1163,11 @@ func (s *Server) waitSession(w http.ResponseWriter, r *http.Request) {
 	state := sess.State
 	sessID := sess.ID
 	receiverICE := sess.ReceiverICE
+	pairID := sess.PairID
 	waiters := sess.waiters
 	sh.mu.Unlock()
 	if state == "paired" {
-		writeJSON(w, http.StatusOK, WaitResponse{PeerIceCredentials: receiverICE})
+		writeJSON(w, http.StatusOK, WaitResponse{PeerIceCredentials: receiverICE, PairID: pairID})
 		return
 	}
 
@@ -1143,12 +1188,13 @@ func (s *Server) waitSession(w http.ResponseWriter, r *http.Request) {
 		}
 		state := final.State
 		ice := final.ReceiverICE
+		pid := final.PairID
 		sh2.mu.Unlock()
 		if state != "paired" {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		writeJSON(w, http.StatusOK, WaitResponse{PeerIceCredentials: ice})
+		writeJSON(w, http.StatusOK, WaitResponse{PeerIceCredentials: ice, PairID: pid})
 	}
 }
 
@@ -1162,9 +1208,17 @@ func (s *Server) sessionState(w http.ResponseWriter, r *http.Request) {
 	if ok {
 		side, authed := sess.sideForToken(bearerToken(r))
 		if authed && side == "sender" {
+			now := time.Now()
+			if sess.State == "paired" && !sess.Confirmed && now.Sub(sess.PairedAt) > s.cfg.TentativeTTL {
+				eff := s.requeuePairedLocked(sh, sess, now)
+				sh.mu.Unlock()
+				s.applyRequeue(eff)
+				writeJSON(w, http.StatusOK, SessionStateResponse{State: "waiting"})
+				return
+			}
 			resp := SessionStateResponse{State: sess.State}
 			if sess.State == "paired" {
-				resp.PeerUfrag = sess.ReceiverICE.Ufrag
+				resp.PairID = sess.PairID
 			}
 			sh.mu.Unlock()
 			writeJSON(w, http.StatusOK, resp)
@@ -1180,6 +1234,100 @@ func (s *Server) sessionState(w http.ResponseWriter, r *http.Request) {
 	writeJSONError(w, http.StatusNotFound, "session not found")
 }
 
+// confirmSession marks a sender's tentative pairing as having completed
+// PAKE. Only confirmed sessions stop being eligible for tentative expiry;
+// the sender calls this immediately after AcceptSenderQUIC succeeds.
+func (s *Server) confirmSession(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req ConfirmRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "bad json")
+		return
+	}
+	if req.PairID == "" {
+		writeJSONError(w, http.StatusBadRequest, "missing pair_id")
+		return
+	}
+	sh, sess, ok := s.lockSession(id)
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "session not found")
+		return
+	}
+	side, authed := sess.sideForToken(bearerToken(r))
+	if !authed || side != "sender" {
+		sh.mu.Unlock()
+		writeJSONError(w, http.StatusUnauthorized, "missing or invalid role token")
+		return
+	}
+	if sess.State != "paired" || sess.PairID == "" || sess.PairID != req.PairID {
+		sh.mu.Unlock()
+		writeJSONError(w, http.StatusConflict, "pairing is not current")
+		return
+	}
+	now := time.Now()
+	if !sess.Confirmed && now.Sub(sess.PairedAt) > s.cfg.TentativeTTL {
+		eff := s.requeuePairedLocked(sh, sess, now)
+		sh.mu.Unlock()
+		s.applyRequeue(eff)
+		writeJSONError(w, http.StatusConflict, "pairing expired")
+		return
+	}
+	if !sess.Confirmed {
+		sess.Confirmed = true
+		sess.PairedAt = now
+		s.met.sessionsPaired.Add(1)
+	}
+	sh.mu.Unlock()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type requeueEffects struct {
+	receiverKey string
+	victims     []releasedSession
+}
+
+// requeuePairedLocked returns a paired session to its room's waiting list,
+// clearing the tentative receiver and evicting the oldest waiter if the room
+// filled while it was paired. roomShard.mu must be held.
+func (s *Server) requeuePairedLocked(sh *roomShard, sess *session, now time.Time) requeueEffects {
+	var eff requeueEffects
+	if s.cfg.MaxWaitersPerRoom > 0 {
+		if entry := sh.rooms[sess.RoomKey]; entry != nil && len(entry.waiters) >= s.cfg.MaxWaitersPerRoom {
+			v := entry.waiters[0]
+			s.removeWaiterLocked(sh, v)
+			delete(sh.sessions, v.ID)
+			close(v.waiters)
+			eff.victims = append(eff.victims, releasedSession{
+				id: v.ID, senderKey: v.SenderRateKey, receiverKey: v.ReceiverRateKey,
+			})
+		}
+	}
+	eff.receiverKey = sess.ReceiverRateKey
+	sess.ReceiverRateKey = ""
+	sess.ReceiverICE = IceCreds{}
+	sess.ReceiverToken = ""
+	sess.ReceiverNonce = ""
+	sess.PairID = ""
+	sess.Confirmed = false
+	sess.State = "waiting"
+	sess.PairedAt = time.Time{}
+	sess.LastSeen = now
+	sess.waiters = make(chan struct{})
+	s.addWaiterLocked(sh, sess)
+	return eff
+}
+
+// applyRequeue applies the limit/locator effects of requeuePairedLocked
+// after the shard lock is dropped.
+func (s *Server) applyRequeue(eff requeueEffects) {
+	if eff.receiverKey != "" {
+		s.limitMu.Lock()
+		s.releaseIPLocked(eff.receiverKey)
+		s.limitMu.Unlock()
+	}
+	s.finishRelease(eff.victims)
+}
+
 // releaseSession returns a tentatively paired session to the waiting room.
 // It is called by either peer when a candidate PAKE trial fails (the sender
 // releasing its own session, or the receiver abandoning a candidate).
@@ -1187,7 +1335,10 @@ func (s *Server) releaseSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	tok := bearerToken(r)
 	var req ReleaseRequest
-	_ = decodeJSON(w, r, &req)
+	if err := decodeJSON(w, r, &req); err != nil && !errors.Is(err, io.EOF) {
+		writeJSONError(w, http.StatusBadRequest, "bad json")
+		return
+	}
 
 	s.locMu.RLock()
 	roomKey, located := s.loc[id]
@@ -1228,7 +1379,7 @@ func (s *Server) releaseSession(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusConflict, "session not paired")
 		return
 	}
-	if req.PeerUfrag != "" && sess.ReceiverICE.Ufrag != req.PeerUfrag {
+	if req.PairID != "" && sess.PairID != req.PairID {
 		// The pairing already moved on to another receiver; this stale
 		// release must not disturb it.
 		sh.mu.Unlock()
@@ -1237,36 +1388,13 @@ func (s *Server) releaseSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = side
-	var victims []releasedSession
-	// If the room filled while this session was paired, evict its oldest
-	// waiter so the candidate list stays bounded. The evicted sender's
-	// /wait gets 404 and its client re-registers the same code.
-	if s.cfg.MaxWaitersPerRoom > 0 {
-		if entry := sh.rooms[roomKey]; entry != nil && len(entry.waiters) >= s.cfg.MaxWaitersPerRoom {
-			v := entry.waiters[0]
-			s.removeWaiterLocked(sh, v)
-			delete(sh.sessions, v.ID)
-			close(v.waiters)
-			victims = append(victims, releasedSession{
-				id: v.ID, senderKey: v.SenderRateKey, receiverKey: v.ReceiverRateKey,
-			})
-		}
+	eff := s.requeuePairedLocked(sh, sess, time.Now())
+	if eff.receiverKey != "" {
+		s.releaseIPLocked(eff.receiverKey)
 	}
-	if sess.ReceiverRateKey != "" {
-		s.releaseIPLocked(sess.ReceiverRateKey)
-		sess.ReceiverRateKey = ""
-	}
-	sess.ReceiverICE = IceCreds{}
-	sess.ReceiverToken = ""
-	sess.ReceiverNonce = ""
-	sess.State = "waiting"
-	sess.PairedAt = time.Time{}
-	sess.LastSeen = time.Now()
-	sess.waiters = make(chan struct{})
-	s.addWaiterLocked(sh, sess)
 	sh.mu.Unlock()
 	s.limitMu.Unlock()
-	s.finishRelease(victims)
+	s.finishRelease(eff.victims)
 	w.WriteHeader(http.StatusNoContent)
 }
 

@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -134,9 +135,9 @@ func TestJoinWithRetry_ImmediateRateLimitPropagates(t *testing.T) {
 }
 
 // A room with a colliding sender whose PAKE does not match returns false
-// from Try; JoinRace retries within its budget and eventually gives up as
-// code-not-found rather than killing the sender.
-func TestJoinWithRetry_WrongCandidatesRetryThenNotFound(t *testing.T) {
+// from Try; JoinRace polls for a new candidate within its budget but never
+// re-pairs the same failed session (which would burn its budget).
+func TestJoinWithRetry_WrongCandidateTriedOnceThenNotFound(t *testing.T) {
 	_, baseURL := newSignalingTestServer(t)
 	sender := signaling.New(baseURL, "test")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -155,8 +156,85 @@ func TestJoinWithRetry_WrongCandidatesRetryThenNotFound(t *testing.T) {
 	if !errors.Is(err, fserrors.ErrCodeNotFound) {
 		t.Fatalf("err = %v, want ErrCodeNotFound", err)
 	}
-	if got := atomic.LoadInt32(&tries); got < 2 {
-		t.Errorf("candidate tried %d times, want retries within budget", got)
+	if got := atomic.LoadInt32(&tries); got != 1 {
+		t.Errorf("candidate tried %d times, want exactly 1 (no re-pairing on retry)", got)
+	}
+}
+
+// A sender that registers after a wrong candidate in the same room gets
+// tried normally (its session ID is new), while the failed one is skipped.
+func TestJoinWithRetry_TriesNewCandidateAfterFailedOne(t *testing.T) {
+	_, baseURL := newSignalingTestServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	senderA := signaling.New(baseURL, "test")
+	createdA, err := senderA.Create(ctx, "abc-defg-jkm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	var firstID string
+	go func() {
+		done <- JoinWithRetry(ctx, signaling.New(baseURL, "test"), "abc-defg-jkm", JoinOptions{
+			Budget: 4 * time.Second,
+			Try: func(_ context.Context, c server.Candidate) (bool, error) {
+				if firstID == "" {
+					firstID = c.SessionID
+				}
+				return c.SessionID != createdA.SessionID, nil
+			},
+		})
+	}()
+	time.Sleep(300 * time.Millisecond)
+	if _, err := signaling.New(baseURL, "test").Create(ctx, "abc-defg-jkm"); err != nil {
+		t.Fatalf("second sender Create: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("JoinWithRetry did not try the new candidate: %v", err)
+	}
+}
+
+// A stalled/dead candidate must not hold the receiver until its full path
+// timeout when the true sender is later in the shuffled list: hedging starts
+// the next candidate after HedgeDelay, cancels it on success, and fast PAKE
+// failures still advance immediately.
+func TestJoinRace_HedgesSlowCandidate(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(server.JoinRoomResponse{
+			Candidates: []server.Candidate{
+				{SessionID: "slow"},
+				{SessionID: "true"},
+			},
+		})
+	}))
+	defer ts.Close()
+	firstCanceled := make(chan struct{})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	err := JoinWithRetry(ctx, signaling.New(ts.URL, "test"), "abc-defg-jkm", JoinOptions{
+		Budget:     2 * time.Second,
+		HedgeDelay: 20 * time.Millisecond,
+		Try: func(ctx context.Context, cand server.Candidate) (bool, error) {
+			if cand.SessionID == "slow" {
+				<-ctx.Done()
+				close(firstCanceled)
+				return false, ctx.Err()
+			}
+			return true, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("JoinWithRetry: %v", err)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatalf("hedged join took %v, want fast match", time.Since(start))
+	}
+	select {
+	case <-firstCanceled:
+	case <-time.After(time.Second):
+		t.Fatal("slow candidate was not canceled after the true candidate matched")
 	}
 }
 

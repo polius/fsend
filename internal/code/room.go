@@ -9,8 +9,8 @@ import (
 // The share code is split into two independent parts:
 //
 //   - Room: the first 4 letters. It is the rendezvous key sent to the
-//     pairing server and published in the mDNS name. 23^4 = 279,841 rooms
-//     (~18.1 bits).
+//     pairing server (mDNS uses a separate memory-hard full-code name, so
+//     the room is not broadcast). 23^4 = 279,841 rooms (~18.1 bits).
 //   - Secret: the remaining 6 letters. It is the PAKE secret and never
 //     leaves the two devices. 23^6 = 148,035,889 secrets (~27.1 bits).
 //

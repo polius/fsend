@@ -97,27 +97,38 @@ type WaitRequest struct{}
 // WaitResponse is the body the sender sees once a receiver pairs.
 type WaitResponse struct {
 	PeerIceCredentials IceCreds `json:"peer_ice_credentials"`
+	// PairID fences the tentative pairing: the sender confirms with it after
+	// PAKE succeeds and passes it on a conditional release, so a stale
+	// release cannot tear down a newer receiver's pairing.
+	PairID string `json:"pair_id,omitempty"`
 }
 
 // SessionStateResponse is the body of GET /v1/session/<id>/state, used by
 // the sender's disconnect watcher while it is accepting a receiver's QUIC
-// connection. State is "waiting" or "paired"; PeerUfrag is the paired
-// receiver's ICE ufrag so the sender can tell its current pairing from a
-// newer candidate that paired after a release.
+// connection. State is "waiting" or "paired"; PairID identifies the current
+// pairing so the sender can tell its expected pairing from a newer
+// candidate that paired after a release.
 type SessionStateResponse struct {
-	State     string `json:"state"`
-	PeerUfrag string `json:"peer_ufrag,omitempty"`
+	State  string `json:"state"`
+	PairID string `json:"pair_id,omitempty"`
 }
 
 // ReleaseRequest is the body of POST /v1/session/<id>/release.
 // A sender uses it after a failed PAKE to return its session to the room;
 // a receiver uses it when a candidate trial fails before the sender does.
 type ReleaseRequest struct {
-	// PeerUfrag, when set by the sender, makes the release conditional:
-	// only the pairing whose receiver ICE ufrag matches is released. A late
-	// sender reacting to a stale candidate must not tear down a newer
-	// receiver that paired the same session in the meantime.
-	PeerUfrag string `json:"peer_ufrag,omitempty"`
+	// PairID, when set by the sender, makes the release conditional: only
+	// the pairing with this ID is released. A late sender reacting to a
+	// stale candidate must not tear down a newer receiver that paired the
+	// same session in the meantime.
+	PairID string `json:"pair_id,omitempty"`
+}
+
+// ConfirmRequest is the body of POST /v1/session/<id>/confirm. The sender
+// confirms the pairing only after PAKE succeeds; until then the server can
+// expire it back into the room.
+type ConfirmRequest struct {
+	PairID string `json:"pair_id"`
 }
 
 // CandidatesPushRequest is the body of POST /v1/session/<id>/candidates.
@@ -220,6 +231,8 @@ type session struct {
 	ReceiverICE     IceCreds
 	ReceiverToken   string
 	ReceiverNonce   string // JoinSessionRequest.Nonce of the receiver that paired
+	PairID          string // explicit pairing generation token (empty while waiting)
+	Confirmed       bool   // sender confirmed PAKE success
 	State           string // "waiting" | "paired"
 	CreatedAt       time.Time
 	PairedAt        time.Time

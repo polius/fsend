@@ -1,6 +1,8 @@
 package server
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -251,5 +253,150 @@ func TestShardFor_ConsistentAndDistributed(t *testing.T) {
 	}
 	if len(seen) != roomShardCount {
 		t.Errorf("keys 0..%d hit %d shards, want all %d", roomShardCount-1, len(seen), roomShardCount)
+	}
+}
+
+func TestPair_TentativeExpiresBackToRoomAndConfirmStopsIt(t *testing.T) {
+	s := New(Config{
+		ServerVersion:        "0.0.0-test",
+		UnpairedTTL:          time.Hour,
+		PairedTTL:            time.Hour,
+		TentativeTTL:         25 * time.Millisecond,
+		LongPollTimeout:      100 * time.Millisecond,
+		MaxSessionsPerIP:     10,
+		MaxNewSessionsPerMin: 100,
+	})
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+
+	created := createSession(t, srv.URL, testRoom)
+	if code, _ := pairSession(t, srv.URL, created.SessionID, "n1"); code != 200 {
+		t.Fatalf("pair status = %d", code)
+	}
+	waitResp := postJSONAuth(t, srv.URL+"/v1/session/"+created.SessionID+"/wait", WaitRequest{}, created.RoleToken)
+	var wr WaitResponse
+	_ = json.NewDecoder(waitResp.Body).Decode(&wr)
+	waitResp.Body.Close()
+	if wr.PairID == "" {
+		t.Fatal("WaitResponse missing pair_id")
+	}
+	// Before confirmation, wait past the tentative lease and ask state:
+	// the sender should be back in the room, not hidden.
+	time.Sleep(40 * time.Millisecond)
+	st := getJSONReq(t, srv.URL+"/v1/session/"+created.SessionID+"/state", created.RoleToken)
+	if st.State != "waiting" || st.PairID != "" {
+		t.Fatalf("expired tentative state = %+v, want waiting", st)
+	}
+	cands := joinRoom(t, srv.URL, testRoom).Candidates
+	if len(cands) != 1 || cands[0].SessionID != created.SessionID {
+		t.Fatalf("expired tentative sender not back in room: %+v", cands)
+	}
+
+	// Pair again, confirm with the new pair ID: the room is released and the
+	// session stays paired past the tentative TTL.
+	if code, _ := pairSession(t, srv.URL, created.SessionID, "n2"); code != 200 {
+		t.Fatalf("second pair status = %d", code)
+	}
+	waitResp = postJSONAuth(t, srv.URL+"/v1/session/"+created.SessionID+"/wait", WaitRequest{}, created.RoleToken)
+	wr = WaitResponse{}
+	_ = json.NewDecoder(waitResp.Body).Decode(&wr)
+	waitResp.Body.Close()
+	if wr.PairID == "" {
+		t.Fatal("second WaitResponse missing pair_id")
+	}
+	if got := postJSONAuth(t, srv.URL+"/v1/session/"+created.SessionID+"/confirm", ConfirmRequest{PairID: "wrong"}, created.RoleToken).StatusCode; got != http.StatusConflict {
+		t.Fatalf("confirm wrong pair_id = %d, want 409", got)
+	}
+	if got := postJSONAuth(t, srv.URL+"/v1/session/"+created.SessionID+"/confirm", ConfirmRequest{PairID: wr.PairID}, "receiver-token").StatusCode; got != http.StatusUnauthorized {
+		t.Fatalf("confirm with bad token = %d, want 401", got)
+	}
+	if got := postJSONAuth(t, srv.URL+"/v1/session/"+created.SessionID+"/confirm", ConfirmRequest{PairID: wr.PairID}, created.RoleToken).StatusCode; got != http.StatusNoContent {
+		t.Fatalf("confirm status = %d, want 204", got)
+	}
+	if got := s.snapshot().SessionsPairedTotal; got != 1 {
+		t.Errorf("sessions_paired_total = %d, want 1 (confirm only)", got)
+	}
+	time.Sleep(40 * time.Millisecond)
+	st = getJSONReq(t, srv.URL+"/v1/session/"+created.SessionID+"/state", created.RoleToken)
+	if st.State != "paired" || st.PairID != wr.PairID {
+		t.Fatalf("confirmed state = %+v, want paired with pair id", st)
+	}
+	if got := releaseSessionReq(t, srv.URL, created.SessionID, created.RoleToken); got != 204 {
+		t.Fatalf("release = %d", got)
+	}
+	st = getJSONReq(t, srv.URL+"/v1/session/"+created.SessionID+"/state", created.RoleToken)
+	if st.State != "waiting" {
+		t.Fatalf("state after release = %+v, want waiting", st)
+	}
+}
+
+func TestRelease_StalePairIDDoesNotClearNewPairing(t *testing.T) {
+	s := New(Config{ServerVersion: "0.0.0-test", TentativeTTL: time.Hour, MaxNewSessionsPerMin: 100})
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	created := createSession(t, srv.URL, testRoom)
+	if code, _ := pairSession(t, srv.URL, created.SessionID, "n1"); code != 200 {
+		t.Fatalf("pair status = %d", code)
+	}
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/session/"+created.SessionID+"/release",
+		bytes.NewBufferString(`{"pair_id":"stale-id"}`))
+	req.Header.Set("Authorization", "Bearer "+created.RoleToken)
+	req.Header.Set("Content-Type", "application/json")
+	setClientHeaders(req)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != 204 {
+		t.Fatalf("stale release = %d, want 204 no-op", resp.StatusCode)
+	}
+	st := getJSONReq(t, srv.URL+"/v1/session/"+created.SessionID+"/state", created.RoleToken)
+	if st.State != "paired" || st.PairID == "" {
+		t.Fatalf("stale release disturbed current pairing: %+v", st)
+	}
+}
+
+func getJSONReq(t *testing.T, url, token string) SessionStateResponse {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	setClientHeaders(req)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s: status %d", url, resp.StatusCode)
+	}
+	var out SessionStateResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestRateBucket_O1LimitsAndRefill(t *testing.T) {
+	var b rateBucket
+	t0 := time.Unix(1000, 0)
+	if !b.allow(t0, 2, time.Minute) || !b.allow(t0, 2, time.Minute) {
+		t.Fatal("initial two tokens should pass")
+	}
+	if b.allow(t0, 2, time.Minute) {
+		t.Fatal("third immediate token should fail")
+	}
+	if b.allow(t0.Add(10*time.Second), 2, time.Minute) {
+		t.Fatal("10s should not refill a 2/min bucket enough for a token")
+	}
+	if !b.allow(t0.Add(30*time.Second), 2, time.Minute) {
+		t.Fatal("30s should refill one token")
+	}
+	b.prune(t0.Add(2 * time.Minute))
+	if !b.last.IsZero() {
+		t.Fatal("stale bucket was not reset")
 	}
 }

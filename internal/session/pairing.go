@@ -28,7 +28,11 @@ const MaxPairAuthFailures = 100
 // PairWarningThreshold is the failed-attempt count at which the sender
 // starts warning the user that someone (or a room collision) is trying
 // wrong codes, while still keeping the code alive until the hard cap.
-const PairWarningThreshold = 3
+// Eight is chosen from the collision rate: at 1,000,000 concurrent senders
+// a sender sees ~1.8 wrong-candidate attempts on average, and a threshold
+// of 8 keeps benign warnings under ~0.1%, while still warning long before
+// the 100-attempt cap.
+const PairWarningThreshold = 8
 
 // Budget counts failed PAKEs against the secret that opened the pairing
 // round. It lives on the sender session, so it survives listener

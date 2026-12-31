@@ -505,7 +505,7 @@ const (
 	defaultMaxNewSessionsPerMin = 30
 	defaultMaxWaitersPerRoom    = 16
 	defaultMaxWaitingSessions   = 100000
-	defaultMaxRoomJoinsPerMin   = 60
+	defaultMaxRoomJoinsPerMin   = 240
 	defaultMaxJoinsPerMin       = 100000
 	defaultMaxBytesPerSession   = 0
 	defaultMaxBytesPerDay       = 0
@@ -984,7 +984,7 @@ CONFIGURATION (environment variables — all optional)
                                       100000 = cap; 0 = unlimited.
     FSEND_SERVER_MAX_ROOM_JOINS_PER_MINUTE
                                       Joins + pair attempts per room per
-                                      minute. Default 60 = cap; 0 = unlimited.
+                                      minute. Default 240 = cap; 0 = unlimited.
     FSEND_SERVER_MAX_JOINS_PER_MINUTE Global join lookups + pair attempts
                                       per minute. Default 100000 = cap; 0 =
                                       unlimited.
