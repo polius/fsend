@@ -153,7 +153,7 @@ A code like `abc-defg-jkm` has about **45 bits**: ten letters from a
 23-letter alphabet (no `i`, `l`, `o`), split into two parts.
 
 - **Room (first 4 letters).** `abcd`: 23^4 = 279,841 rooms (~18.1 bits).
-  The client sends `SHA-256("fsend-room-v5\0" + room)` truncated to 128
+  The client sends `SHA-256("fsend-room-id" + room)` truncated to 128
   bits as an opaque room ID — never the literal room. Join requests carry it
   in the JSON body, so it is not in URL paths or ordinary proxy logs.
   This is prefix/log hygiene, not secrecy: the 18-bit room space is

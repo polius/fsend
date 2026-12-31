@@ -33,7 +33,7 @@ const (
 	RoomIDBytes = 16
 	// RoomIDLength is the lowercase-hex room ID length.
 	RoomIDLength = RoomIDBytes * 2
-	roomIDDomain = "fsend-room-v5\x00"
+	roomIDDomain = "fsend-room-id"
 )
 
 // roomPattern matches a canonical room key: 4 lowercase letters from Alphabet.
@@ -82,10 +82,12 @@ func SecretOf(c string) (string, error) {
 }
 
 // RoomID maps a 4-letter room to the opaque identifier sent to the pairing
-// server: the first 16 bytes of SHA-256("fsend-room-v5\0" + room), lowercase
+// server: the first 16 bytes of SHA-256("fsend-room-id" + room), lowercase
 // hex. It keeps the literal code prefix out of signaling payloads and proxy
 // logs. It is NOT secrecy: the room has only 18 bits, so the server (or an
-// enumerator) can precompute every room ID cheaply.
+// enumerator) can precompute every room ID cheaply. The domain label names
+// this hash algorithm, not the wire protocol version; only change it if the
+// room-ID derivation itself changes.
 func RoomID(room string) (string, error) {
 	if err := ValidateRoom(room); err != nil {
 		return "", err

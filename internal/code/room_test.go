@@ -89,8 +89,8 @@ func TestRoomID_KnownValue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "b140b39a6d6168f7111d1e3b0fbf0e44"
-	// Verified against sha256("fsend-room-v5\x00abcd")[:16].
+	const want = "6e07309763b68ea691bc154ff60963a5"
+	// Verified against sha256("fsend-room-idabcd")[:16].
 	if got != want {
 		t.Fatalf("RoomID(abcd) = %q, want %q", got, want)
 	}
@@ -101,7 +101,7 @@ func TestValidateRoomID(t *testing.T) {
 		id string
 		ok bool
 	}{
-		{"b140b39a6d6168f7111d1e3b0fbf0e44", true},
+		{"6e07309763b68ea691bc154ff60963a5", true},
 		{"", false},
 		{"abcd", false},
 		{"abc-defg-jkm", false},

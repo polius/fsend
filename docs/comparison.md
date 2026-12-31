@@ -42,7 +42,7 @@ be copied whole, and anyone who sees it can download.
 ² Three words from a 7,223-word list (~38.5 bits). croc's relay sees
 `sha256(first word + "croc")`, so it learns the first word (~12.8 bits)
 and the remaining two words (~25.6 bits) are only in the PAKE.
-fsend's server sees `SHA-256("fsend-room-v5\0" + room)[:16]` over its
+fsend's server sees `SHA-256("fsend-room-id" + room)[:16]` over its
 4-letter room (~18.1 bits); the remaining six letters (~27.1 bits) are
 only in the PAKE. Both room hashes are fast and only hygiene: the small
 room spaces are enumerable, so neither hides the room from a determined
