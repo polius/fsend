@@ -4,9 +4,13 @@
 // of fsend so the CLI's send and receive flows don't need to know about
 // URL paths, JSON shapes, or long-poll mechanics.
 //
-// Only the first four letters of the share code — the room — reach the
-// pairing server. The remaining six letters are the PAKE secret and stay
-// on the two devices; the server cannot run the PAKE or MITM the transfer.
+// The pairing server receives only an opaque room ID derived (SHA-256,
+// domain-separated, 128-bit truncation) from the first four letters of the
+// share code — never the literal room and never the remaining six letters,
+// which are the PAKE secret and stay on the two devices. The room ID is
+// prefix/log hygiene, not secrecy: the room space is only ~18 bits and is
+// trivially enumerable by the server. The server cannot run the PAKE or
+// MITM the transfer.
 package signaling
 
 import (
@@ -107,8 +111,8 @@ func (c *Client) ServerHost() string {
 
 // CreateResult is Create's return value: the server's session metadata
 // plus the client-owned code. The server never returns (or sees) the full
-// code — only the 4-letter room — so it lives here, not in
-// server.CreateSessionResponse.
+// code or literal room — only the opaque room ID — so the code lives here,
+// not in server.CreateSessionResponse.
 type CreateResult struct {
 	server.CreateSessionResponse
 	Code string
@@ -120,17 +124,28 @@ type CreateResult struct {
 const createAttempts = 3
 
 // roomOf accepts either a canonical share code or a bare 4-letter room and
-// returns the room key to send to the server. Keeping the split here means
-// every signaling call that takes a rendezvous (fresh or resume) can pass
-// resume.Key.Rendezvous directly.
+// returns the opaque room ID to send to the server. Keeping the split here
+// means every signaling call that takes a rendezvous (fresh or resume) can
+// pass resume.Key.Rendezvous directly.
 func roomOf(rendezvous string) (string, error) {
-	if code.IsRoom(rendezvous) {
-		return rendezvous, nil
+	var room string
+	switch {
+	case code.IsRoom(rendezvous):
+		room = rendezvous
+	case code.IsCode(rendezvous):
+		var err error
+		room, err = code.RoomOf(rendezvous)
+		if err != nil {
+			return "", fserrors.ErrInvalidCodeFormat
+		}
+	default:
+		return "", fserrors.ErrInvalidCodeFormat
 	}
-	if room, err := code.RoomOf(rendezvous); err == nil {
-		return room, nil
+	id, err := code.RoomID(room)
+	if err != nil {
+		return "", fserrors.ErrInvalidCodeFormat
 	}
-	return "", fserrors.ErrInvalidCodeFormat
+	return id, nil
 }
 
 // Create registers a new sender session under the code's 4-letter room.
@@ -157,7 +172,7 @@ func (c *Client) Create(ctx context.Context, codeStr string) (*CreateResult, err
 		}
 		var out server.CreateSessionResponse
 		err = c.do(ctx, http.MethodPost, "/v1/session",
-			server.CreateSessionRequest{ClientVersion: c.version, Room: room}, &out, nil)
+			server.CreateSessionRequest{ClientVersion: c.version, RoomID: room}, &out, nil)
 		if err == nil {
 			return &CreateResult{CreateSessionResponse: out, Code: codeStr}, nil
 		}
@@ -177,8 +192,8 @@ func (c *Client) JoinRoom(ctx context.Context, rendezvous string) (*server.JoinR
 		return nil, err
 	}
 	var out server.JoinRoomResponse
-	if err := c.do(ctx, http.MethodPost, "/v1/session/"+room+"/join",
-		server.JoinRoomRequest{ClientVersion: c.version}, &out, nil); err != nil {
+	if err := c.do(ctx, http.MethodPost, "/v1/session/join",
+		server.JoinRoomRequest{ClientVersion: c.version, RoomID: room}, &out, nil); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -501,8 +516,8 @@ func statusToFsendErr(resp *http.Response) error {
 	case http.StatusUnauthorized:
 		return fserrors.ErrServerAuthRequired
 	case http.StatusBadRequest:
-		// An older server rejects the room field as a malformed slot with
-		// 400 "missing or malformed slot". Surface that as a version
+		// An older server rejects the room_id field as a malformed slot
+		// with 400 "missing or malformed slot". Surface that as a version
 		// mismatch instead of an opaque status.
 		if strings.Contains(msg, "slot") {
 			return fserrors.ErrServerTooOld

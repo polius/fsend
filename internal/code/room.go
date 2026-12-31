@@ -1,6 +1,8 @@
 package code
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"regexp"
 	"strings"
@@ -8,16 +10,18 @@ import (
 
 // The share code is split into two independent parts:
 //
-//   - Room: the first 4 letters. It is the rendezvous key sent to the
-//     pairing server (mDNS uses a separate memory-hard full-code name, so
-//     the room is not broadcast). 23^4 = 279,841 rooms (~18.1 bits).
+//   - Room: the first 4 letters. The client sends the server an opaque
+//     room ID derived from these letters (see RoomID), never the literal
+//     room; mDNS uses a separate memory-hard full-code name, so the room
+//     is not broadcast there either. 23^4 = 279,841 rooms (~18.1 bits).
 //   - Secret: the remaining 6 letters. It is the PAKE secret and never
 //     leaves the two devices. 23^6 = 148,035,889 secrets (~27.1 bits).
 //
 // The split removes the server-side offline verifier for the full code:
-// the server learns only the room, which has no PAKE value on its own,
+// the server learns only the room ID, which has no PAKE value on its own,
 // and collisions in a room are resolved by trying candidates with the
-// secret.
+// secret. The room ID is log/prefix hygiene, not secrecy: its 18-bit
+// preimage space is trivially enumerable by the server.
 const (
 	// RoomLength is the number of letters in a room key.
 	RoomLength = 4
@@ -25,6 +29,11 @@ const (
 	SecretLength = Length - RoomLength
 	// RoomCount is the number of possible rooms (23^4).
 	RoomCount = 279841
+	// RoomIDBytes is the truncated SHA-256 room ID length in bytes.
+	RoomIDBytes = 16
+	// RoomIDLength is the lowercase-hex room ID length.
+	RoomIDLength = RoomIDBytes * 2
+	roomIDDomain = "fsend-room-v5\x00"
 )
 
 // roomPattern matches a canonical room key: 4 lowercase letters from Alphabet.
@@ -32,6 +41,11 @@ var roomPattern = regexp.MustCompile(`^[a-hjkmnp-z]{4}$`)
 
 // ErrInvalidRoom is returned when a string is not a valid room key.
 var ErrInvalidRoom = errors.New("invalid room format")
+
+// ErrInvalidRoomID is returned when a string is not a valid opaque room ID.
+var ErrInvalidRoomID = errors.New("invalid room id format")
+
+var roomIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 // ValidateRoom returns nil if s is a syntactically valid 4-letter room key,
 // ErrInvalidRoom otherwise.
@@ -67,36 +81,23 @@ func SecretOf(c string) (string, error) {
 	return secret, err
 }
 
-// RoomKey maps a 4-letter room to its dense index in [0, RoomCount).
-// Encoding the key as a uint32 keeps the server's room map small and
-// lets sharding hash an integer instead of a string.
-func RoomKey(room string) (uint32, error) {
+// RoomID maps a 4-letter room to the opaque identifier sent to the pairing
+// server: the first 16 bytes of SHA-256("fsend-room-v5\0" + room), lowercase
+// hex. It keeps the literal code prefix out of signaling payloads and proxy
+// logs. It is NOT secrecy: the room has only 18 bits, so the server (or an
+// enumerator) can precompute every room ID cheaply.
+func RoomID(room string) (string, error) {
 	if err := ValidateRoom(room); err != nil {
-		return 0, err
+		return "", err
 	}
-	var key uint32
-	for i := 0; i < len(room); i++ {
-		key = key*uint32(len(Alphabet)) + uint32(letterIndex(room[i])) //nolint:gosec // G115: letterIndex is 0..22, validated by ValidateRoom
-	}
-	return key, nil
+	sum := sha256.Sum256([]byte(roomIDDomain + room))
+	return hex.EncodeToString(sum[:RoomIDBytes]), nil
 }
 
-// RoomLetters is the inverse of RoomKey.
-func RoomLetters(key uint32) (string, error) {
-	if key >= RoomCount {
-		return "", ErrInvalidRoom
+// ValidateRoomID returns nil if id is a canonical opaque room ID.
+func ValidateRoomID(id string) error {
+	if !roomIDPattern.MatchString(id) {
+		return ErrInvalidRoomID
 	}
-	var b [RoomLength]byte
-	k := key
-	for i := RoomLength - 1; i >= 0; i-- {
-		b[i] = Alphabet[k%uint32(len(Alphabet))]
-		k /= uint32(len(Alphabet))
-	}
-	return string(b[:]), nil
-}
-
-// letterIndex returns the position of c in Alphabet. Callers validate the
-// room first, so every byte is in the alphabet.
-func letterIndex(c byte) int {
-	return strings.IndexByte(Alphabet, c)
+	return nil
 }

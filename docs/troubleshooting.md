@@ -98,9 +98,9 @@ the caps (`FSEND_SERVER_MAX_WAITERS_PER_ROOM`,
 
 ### The server is too old (`E064`)
 
-This client uses the room + PAKE-secret protocol, but the server still
-speaks the old slot protocol (it rejects the room field or lacks the new
-room-join route). Update the server, or switch to another server with
+This client uses the room-ID + PAKE-secret protocol, but the server still
+speaks the old slot protocol (it rejects the room ID field or lacks the new
+join route). Update the server, or switch to another server with
 `fsend --connect <host:port>`.
 
 ### "Stopped: too many failed attempts to connect with this code" (E046)

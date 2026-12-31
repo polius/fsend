@@ -84,7 +84,7 @@ func TestRoom_WaiterCap(t *testing.T) {
 	defer srv.Close()
 	createSession(t, srv.URL, testRoom)
 	createSession(t, srv.URL, testRoom)
-	resp := postJSON(t, srv.URL+"/v1/session", CreateSessionRequest{Room: testRoom})
+	resp := postJSON(t, srv.URL+"/v1/session", createSessionReq(testRoom))
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("third waiter status = %d, want 503", resp.StatusCode)
@@ -107,7 +107,7 @@ func TestGlobal_CapacityCap(t *testing.T) {
 	a := createSession(t, srv.URL, testRoom)
 	createSession(t, srv.URL, testRoom2)
 
-	resp := postJSON(t, srv.URL+"/v1/session", CreateSessionRequest{Room: roomFor(7)})
+	resp := postJSON(t, srv.URL+"/v1/session", createSessionReq(roomFor(7)))
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("over-capacity create status = %d, want 503", resp.StatusCode)
@@ -142,7 +142,7 @@ func TestRoom_PerRoomJoinLimit(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		joinRoom(t, srv.URL, testRoom)
 	}
-	resp := postJSON(t, srv.URL+"/v1/session/"+testRoom+"/join", JoinRoomRequest{})
+	resp := postJSON(t, srv.URL+"/v1/session/join", joinRoomReq(testRoom))
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("third room join status = %d, want 429", resp.StatusCode)
@@ -164,7 +164,7 @@ func TestGlobal_JoinLimit(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		joinRoom(t, srv.URL, testRoom)
 	}
-	resp := postJSON(t, srv.URL+"/v1/session/"+testRoom+"/join", JoinRoomRequest{})
+	resp := postJSON(t, srv.URL+"/v1/session/join", joinRoomReq(testRoom))
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("third global join status = %d, want 429", resp.StatusCode)
@@ -238,7 +238,7 @@ func TestJoinRoom_EmptyLookupDoesNotAllocate(t *testing.T) {
 	s := New(Config{ServerVersion: "0.0.0-test"})
 	srv := httptest.NewServer(s.Handler())
 	defer srv.Close()
-	resp := postJSON(t, srv.URL+"/v1/session/"+testRoom+"/join", JoinRoomRequest{})
+	resp := postJSON(t, srv.URL+"/v1/session/join", joinRoomReq(testRoom))
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("empty room join status = %d, want 404", resp.StatusCode)
@@ -251,15 +251,16 @@ func TestJoinRoom_EmptyLookupDoesNotAllocate(t *testing.T) {
 func TestShardFor_ConsistentAndDistributed(t *testing.T) {
 	s := New(Config{})
 	seen := map[*roomShard]bool{}
-	for k := uint32(0); k < roomShardCount; k++ {
-		same := s.shardFor(k)
-		if same != s.shardFor(k) {
-			t.Fatalf("shardFor(%d) is not deterministic", k)
+	for k := 0; k < 512; k++ {
+		id := roomIDFor(roomFor(k))
+		same := s.shardFor(id)
+		if same != s.shardFor(id) {
+			t.Fatalf("shardFor(%q) is not deterministic", id)
 		}
 		seen[same] = true
 	}
 	if len(seen) != roomShardCount {
-		t.Errorf("keys 0..%d hit %d shards, want all %d", roomShardCount-1, len(seen), roomShardCount)
+		t.Errorf("512 room IDs hit %d shards, want all %d", len(seen), roomShardCount)
 	}
 }
 

@@ -26,12 +26,12 @@ func TestAccessLog_PrivateByDefault(t *testing.T) {
 			Logger:          slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: tc.level})),
 		})
 		srv := httptest.NewServer(s.Handler())
-		resp := postJSON(t, srv.URL+"/v1/session/"+testRoom+"/join", nil)
+		resp := postJSON(t, srv.URL+"/v1/session/join", joinRoomReq(testRoom))
 		resp.Body.Close()
 		srv.Close()
 
 		out := buf.String()
-		if !strings.Contains(out, "/v1/session/{room}/join") {
+		if !strings.Contains(out, "/v1/session/join") {
 			t.Errorf("level %v: route pattern missing from log:\n%s", tc.level, out)
 		}
 		leaks := strings.Contains(out, testRoom) || strings.Contains(out, "127.0.0.1")
@@ -60,7 +60,7 @@ func TestClientGate(t *testing.T) {
 		{current, "fsend/2.0.0", 200},
 	} {
 		req := httptest.NewRequest(http.MethodPost, "/v1/session",
-			strings.NewReader(`{"room":"abcd"}`))
+			strings.NewReader(fmt.Sprintf(`{"room_id":"%s"}`, roomIDFor("abcd"))))
 		if tc.proto != "" {
 			req.Header.Set(ProtocolHeader, tc.proto)
 		}
@@ -70,6 +70,20 @@ func TestClientGate(t *testing.T) {
 		if rec.Code != tc.want {
 			t.Errorf("proto=%q ua=%q: status %d, want %d", tc.proto, tc.ua, rec.Code, tc.want)
 		}
+	}
+}
+
+// Old protocol-4 receivers post to /v1/session/{slot}/join; they must get
+// the same 426/E060 upgrade error as old senders, not a mux 404.
+func TestLegacyJoinPathRejectsOldClients(t *testing.T) {
+	s := New(Config{})
+	req := httptest.NewRequest(http.MethodPost, "/v1/session/0123456789abcdef0123456789abcdef/join", nil)
+	req.Header.Set(ProtocolHeader, "4")
+	req.Header.Set("User-Agent", "fsend/1.25.0")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusUpgradeRequired {
+		t.Fatalf("old join path status = %d, want 426", rec.Code)
 	}
 }
 

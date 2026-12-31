@@ -11,13 +11,15 @@ import (
 
 // CreateSessionRequest is the body of POST /v1/session.
 //
-// Room is required: the first four letters of the share code (see
-// internal/code.Split). The server never sees the remaining six letters:
-// those are the PAKE secret. Multiple senders may wait in one room; the
-// receiver gets the candidate list and tries its secret against each.
+// RoomID is required: an opaque 128-bit ID derived client-side from the
+// first four letters of the share code (see code.RoomID). The literal room
+// and the remaining six PAKE-secret letters never reach the server. The ID
+// is log/prefix hygiene, not secrecy: the 18-bit room space is enumerable.
+// Multiple senders may wait in one room ID; the receiver gets the candidate
+// list and tries its secret against each.
 type CreateSessionRequest struct {
 	ClientVersion string `json:"client_version"`
-	Room          string `json:"room"`
+	RoomID        string `json:"room_id"`
 }
 
 // CreateSessionResponse is the success body of POST /v1/session.
@@ -43,10 +45,12 @@ type CreateSessionResponse struct {
 	RelayForwardingDisabled bool `json:"relay_forwarding_disabled,omitempty"`
 }
 
-// JoinRoomRequest is the body of POST /v1/session/<room>/join. It asks
-// for the waiting candidates in a room without pairing with any of them.
+// JoinRoomRequest is the body of POST /v1/session/join. It asks for the
+// waiting candidates in a room ID without pairing with any of them. Carrying
+// the room ID in the body keeps it out of URL paths and proxy access logs.
 type JoinRoomRequest struct {
 	ClientVersion string `json:"client_version"`
+	RoomID        string `json:"room_id"`
 }
 
 // Candidate is one waiting sender in a room. The receiver gets the sender's
@@ -58,7 +62,7 @@ type Candidate struct {
 	IceCredentials IceCreds `json:"ice_credentials"`
 }
 
-// JoinRoomResponse is the success body of POST /v1/session/<room>/join.
+// JoinRoomResponse is the success body of POST /v1/session/join.
 type JoinRoomResponse struct {
 	Candidates []Candidate `json:"candidates"`
 	// RelayAddr / RelayForwardingDisabled: see CreateSessionResponse.
@@ -214,8 +218,9 @@ type IceCreds struct {
 
 // internal: a session lives in the server's in-memory table.
 //
-// RoomKey is the 4-letter room encoded as a dense uint32 (code.RoomKey).
-// The full share code never reaches the server; only the room does.
+// RoomID is the opaque client-derived room identifier (code.RoomID). Neither
+// the literal 4-letter room nor the 6-letter PAKE secret reaches the server;
+// the ID itself is low-entropy (18-bit room space), not secret.
 //
 // SenderRateKey / ReceiverRateKey are the rate-limit identities (raw v4, /64 for v6) — they're what
 // indexes ipCounts and ipBucket, and they're stored separately so the
@@ -223,7 +228,7 @@ type IceCreds struct {
 // increment used.
 type session struct {
 	ID              string
-	RoomKey         uint32
+	RoomID          string
 	SenderRateKey   string
 	SenderICE       IceCreds
 	SenderToken     string

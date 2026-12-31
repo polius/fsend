@@ -26,9 +26,9 @@ package wire
 // every later frame carries the negotiated version (see Stamp; the transfer
 // layer marks its control stream Versioned once the hellos are exchanged).
 // v4: CPaceOQUAKE replaces CPace and is the only authentication flow.
-// v5: the share code is split into a 4-letter rendezvous room (server +
-// mDNS) and a 6-letter PAKE secret; the pairing server speaks candidate
-// lists instead of the old full-code slot scheme.
+// v5: the share code is split into a 4-letter rendezvous room (sent to the
+// server only as an opaque room ID) and a 6-letter PAKE secret; the pairing
+// server speaks candidate lists instead of the old full-code slot scheme.
 //
 // When raising it, update transfer's
 // TestSend_NewerBuildSettlesOnCurrentVersion.

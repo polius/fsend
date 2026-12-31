@@ -18,10 +18,12 @@ On one network, devices find each other over mDNS. Across the internet
 they can't: NATs hide them. The server is a meeting point where both
 sides get introduced.
 
-They meet in a **room**: the first four letters of the code (`abcd` from
-`abc-defg-jkm`). The server keeps a
-short list of waiting senders per room, and the receiver gets that
-candidate list. The remaining six letters are the **PAKE secret**; they
+They meet using an opaque **room ID** derived client-side from the first
+four letters of the code (`abcd` from `abc-defg-jkm` via SHA-256, truncated
+to 128 bits). The literal room is not sent and never appears in a URL or
+proxy log; the server keeps a short list of waiting senders per room ID,
+and the receiver gets that candidate list in a POST body. The room ID is
+18-bit-space hygiene, not secrecy. The remaining six letters are the **PAKE secret**; they
 never leave the two devices. A receiver tries candidates in a shuffled order and
 keeps the first PAKE match, hedging a slow candidate after 1.5s (at most
 four at once), so a room collision does not kill either sender. The server never learns the PAKE
@@ -69,7 +71,7 @@ connect.
 
 ```
    Sender               Pairing server               Receiver
-     │ ── register room ─► │ ◄──────────── join room ─ │
+     │ ── register room ID ► │ ◄────────── join room ID ─ │
      │                     │ ── candidates ──────────► │
      │ ◄── pair + peer ICE ─│ ◄── pick candidate ─────── │
      │ ── addresses ──────► │ ◄───────── addresses ──── │
@@ -79,8 +81,8 @@ connect.
      │ ═══════► relay (encrypted) ═══════►              │   fallback
 ```
 
-The pairing server only carries a room's candidate list, never the PAKE
-secret. The receiver establishes each candidate's data path and runs CPaceOQUAKE with its six-letter secret; a wrong candidate fails PAKE, is released back into the room, and the sender keeps waiting. Pairing is tentative until the sender confirms PAKE succeeded; an unconfirmed pairing expires back into the room after 45 seconds, so a stalled receiver cannot hide a sender. A pair removes that sender from the room immediately, and the confirmation keeps it out. Resumed transfers use a binding-derived room and a full-strength resume secret.
+The pairing server only carries a room ID's candidate list, never the
+literal room or the PAKE secret. The receiver establishes each candidate's data path and runs CPaceOQUAKE with its six-letter secret; a wrong candidate fails PAKE, is released back into the room, and the sender keeps waiting. Pairing is tentative until the sender confirms PAKE succeeded; an unconfirmed pairing expires back into the room after 45 seconds, so a stalled receiver cannot hide a sender. A pair removes that sender from the room immediately, and the confirmation keeps it out. Resumed transfers use a binding-derived room and a full-strength resume secret.
 
 - **Direct:** the NATs are hole-punched, and the data goes straight
   between the two devices. The slower connection sets the speed.

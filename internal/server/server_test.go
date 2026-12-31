@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/polius/fsend/internal/code"
 	"github.com/polius/fsend/internal/relay"
 	"github.com/polius/fsend/internal/wire"
 )
@@ -68,7 +69,7 @@ func setClientHeaders(req *http.Request) {
 	req.Header.Set(ProtocolHeader, strconv.Itoa(int(wire.ProtocolVersion)))
 }
 
-// Rooms are public 4-letter values; tests use fixed literals.
+// Rooms are 4-letter values; the wire carries their opaque room ID.
 const (
 	testRoom  = "abcd"
 	testRoom2 = "efgh"
@@ -85,11 +86,27 @@ func roomFor(i int) string {
 	return string(b[:])
 }
 
+func roomIDFor(room string) string {
+	id, err := code.RoomID(room)
+	if err != nil {
+		panic(err)
+	}
+	return id
+}
+
+func createSessionReq(room string) CreateSessionRequest {
+	return CreateSessionRequest{ClientVersion: "test", RoomID: roomIDFor(room)}
+}
+
+func joinRoomReq(room string) JoinRoomRequest {
+	return JoinRoomRequest{ClientVersion: "test", RoomID: roomIDFor(room)}
+}
+
 // createSession POSTs /v1/session with the given room and decodes the
 // response. Fails the test on any non-200.
 func createSession(t *testing.T, baseURL, room string) CreateSessionResponse {
 	t.Helper()
-	resp := postJSON(t, baseURL+"/v1/session", CreateSessionRequest{ClientVersion: "test", Room: room})
+	resp := postJSON(t, baseURL+"/v1/session", createSessionReq(room))
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
 		t.Fatalf("create status = %d", resp.StatusCode)
@@ -104,7 +121,7 @@ func createSession(t *testing.T, baseURL, room string) CreateSessionResponse {
 // joinRoom POSTs the room lookup and decodes its candidate list.
 func joinRoom(t *testing.T, baseURL, room string) JoinRoomResponse {
 	t.Helper()
-	resp := postJSON(t, baseURL+"/v1/session/"+room+"/join", JoinRoomRequest{ClientVersion: "test"})
+	resp := postJSON(t, baseURL+"/v1/session/join", joinRoomReq(room))
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
 		t.Fatalf("join room status = %d", resp.StatusCode)
@@ -141,22 +158,23 @@ func TestCreateSession_HappyPath(t *testing.T) {
 	}
 }
 
-// Create requires a well-formed 4-letter room. The six-letter PAKE secret
-// never reaches the server.
-func TestCreateSession_RejectsMissingOrMalformedRoom(t *testing.T) {
+// Create requires a well-formed opaque room ID. Literal rooms, full codes
+// and malformed IDs are rejected.
+func TestCreateSession_RejectsMissingOrMalformedRoomID(t *testing.T) {
 	srv := newTestServer(t)
 	for _, tc := range []struct {
-		name string
-		room string
+		name   string
+		roomID string
 	}{
 		{"missing", ""},
-		{"full code instead of room", "abc-defg-jkm"},
-		{"too short", "abc"},
-		{"bad alphabet", "abco"},
-		{"uppercase", "ABCD"},
+		{"literal room", "abcd"},
+		{"full code", "abc-defg-jkm"},
+		{"too short", "b140b39a6d6168f7"},
+		{"non-hex", "b140b39a6d6168f7111d1e3b0fbf0e4z"},
+		{"uppercase", "B140B39A6D6168F7111D1E3B0FBF0E44"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			resp := postJSON(t, srv.URL+"/v1/session", CreateSessionRequest{Room: tc.room})
+			resp := postJSON(t, srv.URL+"/v1/session", CreateSessionRequest{RoomID: tc.roomID})
 			defer resp.Body.Close()
 			if resp.StatusCode != 400 {
 				t.Errorf("status = %d, want 400", resp.StatusCode)
@@ -218,7 +236,7 @@ func TestCreateAndJoin_AdvertiseRelayAddr(t *testing.T) {
 		if create.RelayForwardingDisabled {
 			t.Error("relay_forwarding_disabled should be false when forwarding is on")
 		}
-		roomResp := postJSON(t, ts.URL+"/v1/session/"+testRoom+"/join", JoinRoomRequest{})
+		roomResp := postJSON(t, ts.URL+"/v1/session/join", joinRoomReq(testRoom))
 		var roomBody JoinRoomResponse
 		_ = json.NewDecoder(roomResp.Body).Decode(&roomBody)
 		roomResp.Body.Close()
@@ -254,7 +272,7 @@ func TestCreateAndJoin_AdvertiseRelayAddr(t *testing.T) {
 
 func TestJoin_NotFound(t *testing.T) {
 	srv := newTestServer(t)
-	resp := postJSON(t, srv.URL+"/v1/session/"+testRoom+"/join", JoinRoomRequest{})
+	resp := postJSON(t, srv.URL+"/v1/session/join", joinRoomReq(testRoom))
 	defer resp.Body.Close()
 	if resp.StatusCode != 404 {
 		t.Errorf("expected 404, got %d", resp.StatusCode)
@@ -561,7 +579,7 @@ func TestDeleteSession(t *testing.T) {
 	}
 
 	// Looking up the deleted session's room should 404.
-	jr := postJSON(t, srv.URL+"/v1/session/"+testRoom+"/join", JoinRoomRequest{})
+	jr := postJSON(t, srv.URL+"/v1/session/join", joinRoomReq(testRoom))
 	defer jr.Body.Close()
 	if jr.StatusCode != 404 {
 		t.Errorf("expected 404 after delete, got %d", jr.StatusCode)
@@ -585,7 +603,7 @@ func TestServerPassword_Gate(t *testing.T) {
 
 	post := func(t *testing.T, path string, header string) int {
 		t.Helper()
-		body, _ := json.Marshal(CreateSessionRequest{Room: testRoom})
+		body, _ := json.Marshal(createSessionReq(testRoom))
 		req, _ := http.NewRequest(http.MethodPost, srv.URL+path, bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		setClientHeaders(req)
@@ -626,7 +644,7 @@ func TestServerPassword_Gate(t *testing.T) {
 // must not accidentally require auth after this feature lands.
 func TestServerPassword_OpenByDefault(t *testing.T) {
 	srv := newTestServer(t) // no ServerPassword set
-	resp := postJSON(t, srv.URL+"/v1/session", CreateSessionRequest{Room: testRoom})
+	resp := postJSON(t, srv.URL+"/v1/session", createSessionReq(testRoom))
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
 		t.Errorf("open server: status = %d, want 200", resp.StatusCode)
@@ -1056,7 +1074,7 @@ func TestRateLimit_V6BypassClosed(t *testing.T) {
 func postCreateDirect(t *testing.T, h http.Handler, remote, room string) int {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodPost, "/v1/session",
-		bytes.NewReader(mustJSON(t, CreateSessionRequest{Room: room})))
+		bytes.NewReader(mustJSON(t, createSessionReq(room))))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1085,7 +1103,7 @@ func TestRateLimit_ProxyHeadersIgnored(t *testing.T) {
 	ok, throttled := 0, 0
 	for i := 0; i < 8; i++ {
 		req, err := http.NewRequest(http.MethodPost, "/v1/session",
-			bytes.NewReader(mustJSON(t, CreateSessionRequest{Room: roomFor(i + 1)})))
+			bytes.NewReader(mustJSON(t, createSessionReq(roomFor(i+1)))))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1130,7 +1148,7 @@ func TestSessionCaps_ZeroMeansUnlimited(t *testing.T) {
 	// defaults; with both caps at 0 every create must succeed.
 	const n = 20
 	for i := 0; i < n; i++ {
-		body := mustJSON(t, CreateSessionRequest{Room: testRoom})
+		body := mustJSON(t, createSessionReq(testRoom))
 		req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/session", bytes.NewReader(body))
 		if err != nil {
 			t.Fatal(err)

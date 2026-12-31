@@ -66,9 +66,10 @@ func TestClient_CreateAndJoin_Roundtrip(t *testing.T) {
 	}
 }
 
-// Only the 4-letter room may cross the wire: the 6-letter PAKE secret must
-// never appear in a URL, header, or body. The server cannot run the PAKE
-// or mount an offline attack against the full code.
+// Only the opaque room ID may cross the wire: neither the literal 4-letter
+// room nor the 6-letter PAKE secret may appear in a URL, header, or body.
+// The ID is log/prefix hygiene, not secrecy (its 18-bit space is
+// enumerable), but the literal code prefix should never reach the server.
 func TestClient_RawCodeNeverSentToServer(t *testing.T) {
 	s := server.New(server.Config{
 		ServerVersion:        "0.0.0-test",
@@ -94,6 +95,10 @@ func TestClient_RawCodeNeverSentToServer(t *testing.T) {
 
 	const theCode = "abc-defg-jkm"
 	const room = "abcd"
+	roomID, err := code.RoomID(room)
+	if err != nil {
+		t.Fatal(err)
+	}
 	secret := strings.ReplaceAll(theCode, "-", "")[4:] // "efgjkm"
 	ctx := context.Background()
 	sender := New(ts.URL, "test")
@@ -127,7 +132,7 @@ func TestClient_RawCodeNeverSentToServer(t *testing.T) {
 	if len(wire) < 5 {
 		t.Fatalf("captured only %d requests", len(wire))
 	}
-	sawRoom := false
+	sawRoomID := false
 	for _, req := range wire {
 		if strings.Contains(req, secret) {
 			t.Fatalf("6-letter PAKE secret leaked to the server:\n%s", req)
@@ -135,12 +140,18 @@ func TestClient_RawCodeNeverSentToServer(t *testing.T) {
 		if strings.Contains(req, theCode) {
 			t.Fatalf("full code leaked to the server:\n%s", req)
 		}
-		if strings.Contains(req, room) {
-			sawRoom = true
+		if strings.Contains(req, "/"+room+"/") || strings.Contains(req, "/v1/session/"+room) {
+			t.Fatalf("literal room appeared in a URL path:\n%s", req)
+		}
+		if strings.Contains(req, `"room":"`+room+`"`) {
+			t.Fatalf("literal room appeared in a JSON body:\n%s", req)
+		}
+		if strings.Contains(req, roomID) {
+			sawRoomID = true
 		}
 	}
-	if !sawRoom {
-		t.Fatal("the room was never sent; the server could not rendezvous")
+	if !sawRoomID {
+		t.Fatal("the opaque room ID was never sent; the server could not rendezvous")
 	}
 }
 

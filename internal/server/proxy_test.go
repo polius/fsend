@@ -68,7 +68,7 @@ func TestRateLimit_BehindProxy(t *testing.T) {
 		defer srv.Close()
 		var out []int
 		for i := 1; i <= 5; i++ {
-			body := fmt.Sprintf(`{"client_version":"test","room":"%s"}`, roomFor(i))
+			body := fmt.Sprintf(`{"client_version":"test","room_id":"%s"}`, roomIDFor(roomFor(i)))
 			req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/session", bytes.NewBufferString(body))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set(ProtocolHeader, strconv.Itoa(int(wire.MinProtocolVersion)))

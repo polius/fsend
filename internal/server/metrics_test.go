@@ -94,7 +94,7 @@ func TestMetrics_Counters(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	createSession(t, srv.URL, testRoom)
-	resp := postJSON(t, srv.URL+"/v1/session", CreateSessionRequest{ClientVersion: "test", Room: testRoom})
+	resp := postJSON(t, srv.URL+"/v1/session", createSessionReq(testRoom))
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("second create status = %d, want 429", resp.StatusCode)
@@ -140,7 +140,7 @@ func TestMetrics_Prometheus(t *testing.T) {
 	s.WithRelay(&fakeRelay{}, 443)
 	pub := httptest.NewServer(s.Handler())
 	t.Cleanup(pub.Close)
-	resp := postJSON(t, pub.URL+"/v1/session", CreateSessionRequest{Room: testRoom})
+	resp := postJSON(t, pub.URL+"/v1/session", createSessionReq(testRoom))
 	_ = resp.Body.Close()
 
 	ms := httptest.NewServer(s.MetricsHandler())

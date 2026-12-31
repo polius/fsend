@@ -933,7 +933,7 @@ EXAMPLE
 
   Internet-exposed: put a TLS-terminating reverse proxy in front of :8080.
   File data over UDP/443 is already end-to-end encrypted, but the HTTP
-  pairing channel carries rooms, bearer tokens, and the
+  pairing channel carries opaque room IDs, bearer tokens, and the
   FSEND_SERVER_PASSWORD header in plaintext.
   Per-IP session caps key on the direct connection peer unless that peer
   is listed in FSEND_SERVER_TRUSTED_PROXIES; behind an unlisted proxy they
@@ -944,7 +944,7 @@ CONFIGURATION (environment variables — all optional)
 
   Server-wide:
     FSEND_LOG_LEVEL                   Default info (debug/info/warn/error).
-                                      Only debug logs client IPs and rooms.
+                                      Only debug logs client IPs and room IDs.
     FSEND_LOG_FORMAT                  Default text; json for log shippers.
     FSEND_METRICS_ADDR                Optional. Serve /metrics (Prometheus)
                                       and /metrics.json on this extra

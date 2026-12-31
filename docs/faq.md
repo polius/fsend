@@ -30,8 +30,10 @@ generated default is 256 bits). Details: [Security](security.md).
 
 ## What does the server see?
 
-It sees each device's IP address and fsend version, and the code's
-4-letter room (not the 6-letter PAKE secret). When it relays, it sees the
+It sees each device's IP address and fsend version, and an opaque room ID
+derived from the first four letters (not the literal room or the 6-letter
+PAKE secret). The ID is a fast hash over an 18-bit room space, so it is
+prefix/log hygiene, not secrecy. When it relays, it sees the
 size and timing of the encrypted data.
 
 It never sees the PAKE secret (the last six letters of the code), file
@@ -70,8 +72,9 @@ first.
 - For one receiver. Once paired, that sender leaves the room; a late
   receiver gets "no sender" (`E002`) unless another sender shares the
   room, in which case the PAKE fails and it keeps looking.
-- Guessing is impractical: the 4-letter room (~18 bits) is all the server
-  sees, the 6-letter PAKE secret (~27 bits) never leaves the two devices,
+- Guessing is impractical: the 4-letter room (~18 bits) is the server's
+  room space (sent as an opaque SHA-256 room ID, not the literal room), the
+  6-letter PAKE secret (~27 bits) never leaves the two devices,
   and the sender stops after 20 failed PAKE attempts (worst-case online
   chance ~1.35×10⁻⁷ for one code); the receiver caps candidate trials the
   same way. The code alone is post-quantum

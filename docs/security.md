@@ -9,8 +9,10 @@
   the server, can't get in.
 - The optional `--password` is a high-entropy PSK and an independent
   second factor.
-- The pairing server sees only the code's 4-letter room, never the
-  6-letter PAKE secret, password, file names or contents; the relay sees
+- The pairing server receives only an opaque room ID derived from the
+  code's first four letters — never the literal room, the 6-letter PAKE
+  secret, password, file names or contents. The room ID is prefix/log
+  hygiene, not secrecy: its 18-bit room space is enumerable. The relay sees
   only encrypted data and its size/timing.
 - The code is the first secret: whoever uses it first receives the
   transfer. Add `--password` for a second, independent factor.
@@ -122,7 +124,7 @@ outbound call at all.
 | File contents, names, sizes, hashes | Never |
 | Device names | Never |
 | The share code's 6-letter PAKE secret | Never |
-| The share code's 4-letter room | Yes, in memory while a sender waits and in signaling; never in the mDNS name |
+| Opaque room ID derived from the 4-letter room | Yes, in signaling/memory while a sender waits; never in URL paths or the mDNS name. Literal room is not sent. Not secret: 18-bit room space |
 | `--password` | Never |
 | Session ID, ICE credentials, role tokens | Yes, in memory, while the session lasts |
 | Your public IP | Yes, in memory. Not logged by default. |
@@ -140,7 +142,7 @@ secret is full-strength.
 - No database. Sessions live in memory and expire within an hour.
 - No line per transfer. At the default log level: startup, shutdown,
   errors, and one line per failed request (route and status, no IP or
-  room). `FSEND_LOG_LEVEL=debug` adds IPs and rooms.
+  room ID). `FSEND_LOG_LEVEL=debug` adds IPs and room IDs.
 - Metrics, if enabled, are totals only, on a separate port.
 
 Don't want to trust the public server? [Run your own](self-hosting.md).
@@ -151,9 +153,13 @@ A code like `abc-defg-jkm` has about **45 bits**: ten letters from a
 23-letter alphabet (no `i`, `l`, `o`), split into two parts.
 
 - **Room (first 4 letters).** `abcd`: 23^4 = 279,841 rooms (~18.1 bits).
-  The room is the rendezvous key sent to the pairing server. The server
-  keeps a bounded list of waiting senders per room, only while at least one
-  is waiting; an empty lookup creates nothing. A sender leaves the room
+  The client sends `SHA-256("fsend-room-v5\0" + room)` truncated to 128
+  bits as an opaque room ID — never the literal room. Join requests carry it
+  in the JSON body, so it is not in URL paths or ordinary proxy logs.
+  This is prefix/log hygiene, not secrecy: the 18-bit room space is
+  trivially enumerable and precomputable. The server keeps a bounded list
+  of waiting senders per room ID, only while at least one is waiting; an
+  empty lookup creates nothing. A sender leaves the room
   while tentatively paired and returns on release or expiry; a confirmed
   pair or cancellation stays out, and rooms/sessions expire within an hour.
 - **PAKE secret (remaining 6 letters).** `efgjkm`: 23^6 ≈ 1.48×10^8
@@ -220,17 +226,19 @@ A code like `abc-defg-jkm` has about **45 bits**: ten letters from a
   the TLS encryption keys.
 - **Chosen by fsend.** You can't pick your own code.
 
-**What this does not fix.** The room is public to the server (18 bits),
-and someone who knows a room can ask the server for its candidate session
-IDs/ICE credentials (rate-limited) or try to pair candidates. They still lack
+**What this does not fix.** The room ID is effectively public to the
+server: its 18-bit preimage space is trivially enumerable (hashing only
+keeps the literal prefix out of memory/logs/URLs), and someone who knows a
+room can ask the server for its candidate session IDs/ICE credentials
+(rate-limited) or try to pair candidates. They still lack
 the 6-letter PAKE secret, and each guess is an online PAKE failure
 bounded by the sender's and receiver's 20-guess caps and the server's
 per-IP/per-room limits. A wrong candidate also burns one of the sender's
 20 attempts, so an attacker in the same room can burn availability
 (forcing a new code) but cannot buy more guesses or kill the sender before
 the cap; confirmed pairings and the 45-second tentative lease limit how
-long a stalled receiver can hide a sender. The server stores only rooms and
-sessions in memory; there is no offline verifier for the full code. A
+long a stalled receiver can hide a sender. The server stores only room IDs
+and sessions in memory; there is no offline verifier for the full code. A
 passive mDNS observer sees an opaque memory-hard name and the sender's
 IP/activity, but neither the room nor the secret; on-link answer
 filtering drops answers pointing off-link.

@@ -189,8 +189,8 @@ func closePacketConns(v4 *ipv4.PacketConn, v6 *ipv6.PacketConn) {
 	}
 }
 
-// Announce publishes the given local address under the room-derived service
-// name. Call Close on the returned *mdns.Conn to stop announcing.
+// Announce publishes the given local address under the opaque, full-code
+// service name. Call Close on the returned *mdns.Conn to stop announcing.
 //
 // The sender calls this just before listening for QUIC connections, so the
 // receiver can discover it. ip pins the address receivers dial; nil (the

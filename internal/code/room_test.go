@@ -53,46 +53,65 @@ func TestValidateRoom(t *testing.T) {
 	}
 }
 
-func TestRoomKey_RoundTrip(t *testing.T) {
-	seen := make(map[uint32]bool)
-	for k := uint32(0); k < RoomCount; k++ {
-		room, err := RoomLetters(k)
+func TestRoomID_DeterministicAndValid(t *testing.T) {
+	seen := map[string]bool{}
+	for k := 0; k < RoomCount; k++ {
+		var b [RoomLength]byte
+		n := k
+		for i := RoomLength - 1; i >= 0; i-- {
+			b[i] = Alphabet[n%len(Alphabet)]
+			n /= len(Alphabet)
+		}
+		room := string(b[:])
+		id, err := RoomID(room)
 		if err != nil {
-			t.Fatalf("RoomLetters(%d): %v", k, err)
+			t.Fatalf("RoomID(%q): %v", room, err)
 		}
-		got, err := RoomKey(room)
-		if err != nil {
-			t.Fatalf("RoomKey(%q): %v", room, err)
+		if err := ValidateRoomID(id); err != nil {
+			t.Fatalf("ValidateRoomID(%q): %v", id, err)
 		}
-		if got != k {
-			t.Fatalf("RoomKey(RoomLetters(%d)) = %d", k, got)
+		if len(id) != RoomIDLength {
+			t.Fatalf("RoomID(%q) length = %d, want %d", room, len(id), RoomIDLength)
 		}
-		if seen[k] {
-			t.Fatalf("duplicate room key %d", k)
+		again, _ := RoomID(room)
+		if again != id {
+			t.Fatalf("RoomID(%q) not deterministic: %q vs %q", room, id, again)
 		}
-		seen[k] = true
-	}
-	if _, err := RoomLetters(RoomCount); err == nil {
-		t.Fatal("RoomLetters(RoomCount) succeeded, want error")
+		if seen[id] {
+			t.Fatalf("duplicate room ID %q", id)
+		}
+		seen[id] = true
 	}
 }
 
-func TestRoomKey_KnownValues(t *testing.T) {
-	for room, want := range map[string]uint32{
-		"aaaa": 0,
-		"aaab": 1,
-		"zzzz": RoomCount - 1,
+func TestRoomID_KnownValue(t *testing.T) {
+	got, err := RoomID("abcd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "b140b39a6d6168f7111d1e3b0fbf0e44"
+	// Verified against sha256("fsend-room-v5\x00abcd")[:16].
+	if got != want {
+		t.Fatalf("RoomID(abcd) = %q, want %q", got, want)
+	}
+}
+
+func TestValidateRoomID(t *testing.T) {
+	for _, tc := range []struct {
+		id string
+		ok bool
+	}{
+		{"b140b39a6d6168f7111d1e3b0fbf0e44", true},
+		{"", false},
+		{"abcd", false},
+		{"abc-defg-jkm", false},
+		{"F1C3C2CE4E3F7DB0BE1D50A612F04E32", false},
+		{"f1c3c2ce4e3f7db0be1d50a612f04e3", false},
+		{"f1c3c2ce4e3f7db0be1d50a612f04e3z", false},
 	} {
-		got, err := RoomKey(room)
-		if err != nil || got != want {
-			t.Errorf("RoomKey(%q) = %d, %v; want %d", room, got, err, want)
+		if got := ValidateRoomID(tc.id); (got == nil) != tc.ok {
+			t.Errorf("ValidateRoomID(%q) = %v, want ok=%v", tc.id, got, tc.ok)
 		}
-	}
-	if _, err := RoomKey("abc"); err == nil {
-		t.Error("RoomKey accepted a 3-letter room")
-	}
-	if _, err := RoomKey("abcd"); err != nil {
-		t.Errorf("RoomKey(abcd): %v", err)
 	}
 }
 

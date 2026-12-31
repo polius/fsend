@@ -182,7 +182,7 @@ var (
 	// doesn't tell the user to blame their own network.
 	ErrServerBusy = errors.New("server busy")
 	// E064 — the pairing server speaks an older signaling protocol than
-	// this client (it rejected the room field as a malformed slot or its
+	// this client (it rejected the room_id field as a malformed slot or its
 	// join route has no protocol response header).
 	ErrServerTooOld = errors.New("server too old for client")
 )

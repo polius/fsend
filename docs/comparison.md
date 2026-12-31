@@ -16,7 +16,7 @@ they work, what a server learns, and how fast they are
 |---|:---:|:---:|:---:|:---:|:---:|
 | **Security** | | | | | |
 | Peer authenticated by a shared secret | ✓ | ✓ | ✓ | Sender only¹ | ✗⁵ |
-| Server sees only room material, not the PAKE secret | ✓ | ~² | ✗ | n/a¹ | n/a |
+| Server sees only an opaque room ID, not the PAKE secret | ✓ | ~² | ✗ | n/a¹ | n/a |
 | Server-side room space / PAKE secret | **18.1 / 27.1 bits** | 12.8 / 25.6 bits² | 16-bit code | n/a¹ | n/a |
 | Default code strength | **~45 bits** | ~38 bits² | 16 bits | n/a¹ | n/a |
 | Post-quantum encryption | ✓ | ~⁸ | ✗ | ✗ | ✗ |
@@ -42,10 +42,12 @@ be copied whole, and anyone who sees it can download.
 ² Three words from a 7,223-word list (~38.5 bits). croc's relay sees
 `sha256(first word + "croc")`, so it learns the first word (~12.8 bits)
 and the remaining two words (~25.6 bits) are only in the PAKE.
-fsend's server sees the 4-letter room (~18.1 bits); the remaining six
-letters (~27.1 bits) are only in the PAKE. fsend's room space is ~39×
-larger and its PAKE secret ~2.9× larger. croc's `--letters` raises the
-code to about 113 bits.
+fsend's server sees `SHA-256("fsend-room-v5\0" + room)[:16]` over its
+4-letter room (~18.1 bits); the remaining six letters (~27.1 bits) are
+only in the PAKE. Both room hashes are fast and only hygiene: the small
+room spaces are enumerable, so neither hides the room from a determined
+server. fsend's room space is ~39× larger and its PAKE secret ~2.9×
+larger. croc's `--letters` raises the code to about 113 bits.
 ³ Under 128 MiB, croc sends data through its relay; above, through
 Tailscale's WireGuard with Tailscale's public DERP servers as fallback.
 ⁴ Distributed as a Python package on PyPI.
@@ -90,8 +92,9 @@ the PAKE is bound.
 back to classical SPAKE2 when the peer does not support it.
 
 ² croc's relay sees a hash of the first word, so the remaining two
-words (~25.6 bits) are the PAKE secret. fsend's server sees the 4-letter
-room (~18.1 bits), leaving six letters (~27.1 bits) in the PAKE. Neither
+words (~25.6 bits) are the PAKE secret. fsend's server sees a hash of the
+4-letter room (~18.1 bits), leaving six letters (~27.1 bits) in the PAKE.
+Both hashes are fast, enumerable mailbox encodings, not secrecy. Neither
 server holds a verifier for the full code; fsend also tolerates multiple
 waiting senders in one room and resolves collisions with candidate PAKE
 trials, while croc's room map holds at most two connections.
@@ -124,9 +127,10 @@ an unpublished path dependency inside the LocalSend repository.
 
 **Bottom line:** fsend is the stronger security design: PQ is mandatory
 for the end-to-end content and peer authentication, the PAKE is bound to
-the enforced TLS session, the server gets only a room prefix with no
-full-code verifier, and the code is 45 bits rather than 38 (with a larger
-room space and a larger PAKE secret than croc). croc's one genuine
+the enforced TLS session, the server gets only a hashed room ID with no
+full-code verifier (the literal room is not sent), and the code is 45 bits
+rather than 38 (with a larger room space and a larger PAKE secret than
+croc). croc's one genuine
 advantage here is mixed-version compatibility: `auto` can fall back to
 SPAKE2. That is the price of fsend's no-fallback design, not a free win.
 
@@ -135,11 +139,13 @@ implementation assurance.
 
 ## What sets fsend apart
 
-- **The server never learns the PAKE secret.** It sees only the 4-letter
-  room (~18 bits); the six-letter secret (~27 bits) stays in CPaceOQUAKE.
-  croc's relay learns a hash of the first of its three words (~13 bits),
-  leaving two words (~26 bits) in the PAKE. fsend's room space is ~39×
-  larger and its PAKE secret ~2.9× larger.
+- **The server never learns the PAKE secret.** It sees only a fast-hashed
+  room ID over the 4-letter room space (~18 bits); the literal room is not
+  sent, and the six-letter secret (~27 bits) stays in CPaceOQUAKE. croc's
+  relay learns a fast hash of the first of its three words (~13 bits),
+  leaving two words (~26 bits) in the PAKE. The room hashes are hygiene,
+  not secrecy; fsend's room space is ~39× larger and its PAKE secret ~2.9×
+  larger.
 - **The code authenticates the encrypted channel itself** (CPaceOQUAKE
   bound to TLS 1.3). A man in the middle, even the server, fails. Add the
   generated `--password` for an independent second factor. croc's

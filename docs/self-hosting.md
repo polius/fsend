@@ -7,8 +7,9 @@ guarantee). On the same network, fsend doesn't need a server at all.
 The server does two jobs:
 
 - **Pairing.** It helps two devices find each other across the internet.
-  It learns only the code's 4-letter room, never the 6-letter PAKE secret
-  or anything about your files.
+  It receives only an opaque room ID derived from the code's first four
+  letters, never the literal room, the 6-letter PAKE secret or anything
+  about your files. The room ID is prefix/log hygiene, not secrecy.
 - **Relay.** When no direct path exists, it forwards the encrypted data.
   It can't read it.
 

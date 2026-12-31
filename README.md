@@ -102,8 +102,9 @@ scripts in `completions/` and the pages in `manpages/`.
   or across the internet. An encrypted relay is only the fallback.
 - **Private.** End-to-end encrypted and post-quantum authenticated: the
   share code runs CPaceOQUAKE, a hybrid PAKE. Add `--password` for a second
-  factor. The server learns only the code's 4-letter room, never the
-  6-letter PAKE secret, password, file names or contents.
+  factor. The server receives only an opaque room ID derived from the
+  code's first four letters, never the literal room, the 6-letter PAKE
+  secret, password, file names or contents.
 - **Fast.** Parallel connections and compression fill your link: 10,939 small
   files cross a lossy 100 Mbit/s path in 5.3 s ([benchmarks](#how-it-compares)).
 - **Resumable.** A dropped transfer continues where it stopped. Re-sending a
@@ -148,7 +149,7 @@ Install fsend on the other computer first, then run the code. See
 | Direct transfer, whatever the size | ✓ | ✗ | ✗ | ✓ | LAN only |
 | Works with only port 443 open | ✓ | ✗ | ✗ | ✓ | — |
 | Post-quantum encryption | ✓ | ~¹ | ✗ | ✗ | ✗ |
-| Server sees only room material, not the PAKE secret | ✓ | ~¹ | ✗ | — | — |
+| Server sees only an opaque room ID, not the PAKE secret | ✓ | ~¹ | ✗ | — | — |
 | Strength of the default code | ~45 bits | ~38 bits¹ | 16 bits | — | — |
 | Stdin and stdout streaming | ✓ | ✓ | ✗ | ✗ | ✗ |
 | Headless / embeddable API | ✓ | ✓² | ~² | ✗² | ~² |
@@ -157,8 +158,9 @@ Install fsend on the other computer first, then run the code. See
 support it; otherwise it falls back to classical SPAKE2 (`--pake pq`
 forces it). Its default code is three words from a 7,223-word list, about
 38 bits; the relay sees a hash of the first word (~13 bits), leaving the
-other two (~26 bits) in the PAKE. fsend's server sees the 4-letter room
-(~18 bits) and the remaining 6 letters (~27 bits) are in the PAKE.
+other two (~26 bits) in the PAKE. fsend's server sees an opaque SHA-256
+room ID over a 4-letter room space (~18 bits; hashing is prefix/log
+hygiene, not secrecy) and the remaining 6 letters (~27 bits) are in the PAKE.
 fsend's CPaceOQUAKE authentication is post-quantum by default, with no
 fallback.
 ² croc's Go packages mirror the CLI options and have no embedding
@@ -255,7 +257,8 @@ Prefer reading? See <a href="docs/architecture.md">Architecture</a>.</em></p>
   enforced on control and data connections.
 - **Authentication:** CPaceOQUAKE binds the 6-letter PAKE secret (the
   last six characters of the code) to the TLS session; the first four
-  letters are the room sent to the server. LAN discovery derives an opaque
+  letters are the room, represented to the server by an opaque SHA-256
+  room ID (log/prefix hygiene, not secrecy). LAN discovery derives an opaque
   memory-hard mDNS name from the full code, not the room. The sender warns
   after 8 failed PAKE attempts and stops the code at 20 (worst-case guess
   chance ~1.35×10⁻⁷); the receiver applies the same trial cap. The optional `--password` is a 256-bit PSK
@@ -264,9 +267,9 @@ Prefer reading? See <a href="docs/architecture.md">Architecture</a>.</em></p>
   check; only local discovery and the direct LAN connection remain.
 - **Integrity:** a BLAKE3 hash per file, checked before the file is kept, and
   the count reported in the summary on both sides.
-- **What the server sees:** IP addresses, the fsend version and only the
-  code's 4-letter room (never the 6-letter PAKE secret). It stores nothing
-  on disk.
+- **What the server sees:** IP addresses, the fsend version and an opaque
+  room ID derived from the first four letters (never the literal room or
+  the 6-letter PAKE secret). It stores nothing on disk.
 - **Releases:** reproducible builds, a Sigstore signature, build attestations
   and an SBOM.
 
