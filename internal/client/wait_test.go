@@ -34,7 +34,7 @@ func TestSendWaitingWarnsBeforeExpiry(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		sess := &senderSession{key: resume.CodeKey("abc-defg-jkm"), budget: session.NewBudget("abc-defg-jkm")}
+		sess := &senderSession{key: resume.CodeKey("abc-defg-jkm"), budget: session.NewBudget("efgjkm")}
 		_, err := runSendRound(ctx, req, req.Hooks, sess)
 		done <- err
 	}()
@@ -86,7 +86,7 @@ func TestSendWaitingNoWarningWhenLifetimeWithinWarn(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		sess := &senderSession{key: resume.CodeKey("abc-defg-jkh"), budget: session.NewBudget("abc-defg-jkh")}
+		sess := &senderSession{key: resume.CodeKey("abc-defg-jkh"), budget: session.NewBudget("efgjkh")}
 		_, err := runSendRound(ctx, req, req.Hooks, sess)
 		done <- err
 	}()

@@ -161,8 +161,9 @@ var (
 	// E043 — `fsend doctor` found at least one degraded check. The checks
 	// themselves already printed the details; this gives scripts an exit code.
 	ErrDoctorFailed = errors.New("doctor checks failed")
-	// E046 — the sender stopped after too many failed PAKE handshakes on
-	// its code: someone may be guessing it.
+	// E046 — the sender stopped after 100 failed PAKE handshakes on its
+	// code: someone may be guessing it, or many senders collided in its
+	// 4-letter room.
 	ErrTooManyPairingFailures = errors.New("too many failed pairing attempts")
 	// E047 — the server's TLS certificate failed verification: a captive
 	// portal, a TLS-intercepting proxy, or a misconfigured server.
@@ -176,6 +177,13 @@ var (
 	// E051 — the listing has more entries than one transfer allows. Not a
 	// version problem, so it doesn't borrow E015's wording.
 	ErrTooManyEntries = errors.New("too many files in one transfer")
+	// E063 — the pairing server is at capacity (room full or global waiting
+	// cap). Retryable; distinct from per-IP rate limiting so the message
+	// doesn't tell the user to blame their own network.
+	ErrServerBusy = errors.New("server busy")
+	// E064 — the pairing server speaks an older signaling protocol than
+	// this client (it rejected the room field as a malformed slot).
+	ErrServerTooOld = errors.New("server too old for client")
 )
 
 // Entry is one row of the user-facing error catalog.
@@ -533,6 +541,18 @@ var catalog = map[error]Entry{
 		Code: "E051", Exit: 51,
 		Message: "This transfer has too many files and folders.",
 		Action:  "Send it in parts, for example one subfolder at a time.",
+	},
+	ErrServerBusy: {
+		Code: "E063", Exit: 63,
+		Message: "The pairing server is busy right now.",
+		Action: "Wait a moment and try again, or use a different server:\n" +
+			"    fsend --connect <host:port>" + selfHostHint,
+	},
+	ErrServerTooOld: {
+		Code: "E064", Exit: 64,
+		Message: "The pairing server is too old for this version of fsend.",
+		Action: "Switch to a different server, or ask the operator to update it:\n" +
+			"    fsend --connect <host:port>",
 	},
 	ErrUpdateDevBuild: {
 		Code: "E041", Exit: 41,

@@ -4,10 +4,9 @@
 // of fsend so the CLI's send and receive flows don't need to know about
 // URL paths, JSON shapes, or long-poll mechanics.
 //
-// The share code never leaves the client: it is the PAKE secret, and a
-// pairing server that learned it could MITM the transfer. Every server
-// round-trip identifies the session by the code's argon2id slot
-// (internal/code.Slot) — in URLs, bodies, everywhere.
+// Only the first four letters of the share code — the room — reach the
+// pairing server. The remaining six letters are the PAKE secret and stay
+// on the two devices; the server cannot run the PAKE or MITM the transfer.
 package signaling
 
 import (
@@ -26,7 +25,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/polius/fsend/internal/code"
@@ -54,44 +52,12 @@ type Client struct {
 	version  string
 	password string // optional: self-hosted server's shared secret
 
-	// pinned maps a created code to its slot, so a sender's /wait polls
-	// keep hitting the same slot across a UTC day boundary. senderTok holds
-	// the role token /wait must present.
-	pinMu     sync.Mutex
-	pinned    map[string]string
-	senderTok map[string]string
-
-	// skew is the server's clock minus ours, from the Date header of the
-	// latest response; skewKnown says whether any response carried one.
-	clockMu   sync.Mutex
-	skew      time.Duration
-	skewKnown bool
-	clock     func() time.Time // this device's clock; tests skew it
 }
 
 // ClockTolerance is how far this device's clock may drift from the
-// server's before slots are derived from the server's time instead. Below
-// it the two agree on the UTC day except within minutes of midnight, which
-// code.EpochsFor already covers.
+// server's before `fsend doctor` warns. Rendezvous no longer depends on
+// the clock (rooms are not day-salted), but TLS and updates still care.
 const ClockTolerance = 5 * time.Minute
-
-// ClockSkew returns how far this device's clock is behind the server's
-// (negative: ahead), as of the latest response; ok is false before any
-// response carried a Date header.
-func (c *Client) ClockSkew() (skew time.Duration, ok bool) {
-	c.clockMu.Lock()
-	defer c.clockMu.Unlock()
-	return c.skew, c.skewKnown
-}
-
-// recordDate notes the server's clock from a response's Date header.
-func (c *Client) recordDate(h http.Header) {
-	if d, ok := ServerSkew(h, c.clock()); ok {
-		c.clockMu.Lock()
-		c.skew, c.skewKnown = d, true
-		c.clockMu.Unlock()
-	}
-}
 
 // ServerSkew returns the server's clock (from h's Date header) minus now,
 // rounded to the second the header carries.
@@ -101,28 +67,6 @@ func ServerSkew(h http.Header, now time.Time) (time.Duration, bool) {
 		return 0, false
 	}
 	return t.Sub(now).Round(time.Second), true
-}
-
-// now is the clock slots are derived from: this device's, unless it is
-// more than ClockTolerance away from the server's. A device with a wrong
-// clock (a dual-boot machine, a board with no clock battery) would
-// otherwise salt its slot with a different UTC day than its peer and find
-// no sender.
-func (c *Client) now() time.Time {
-	if d, ok := c.ClockSkew(); ok && (d > ClockTolerance || d < -ClockTolerance) {
-		return c.clock().Add(d)
-	}
-	return c.clock()
-}
-
-// slotFor returns the slot pinned at Create, or the current one.
-func (c *Client) slotFor(codeStr string) string {
-	c.pinMu.Lock()
-	defer c.pinMu.Unlock()
-	if s, ok := c.pinned[codeStr]; ok {
-		return s
-	}
-	return code.SlotAt(codeStr, code.Epoch(c.now()))
 }
 
 // New builds a client for the given http(s) base URL.
@@ -137,7 +81,6 @@ func New(baseURL, clientVersion string) *Client {
 		baseURL: strings.TrimRight(baseURL, "/"),
 		hc:      &http.Client{Timeout: DefaultRequestTimeout, Transport: tr},
 		version: clientVersion,
-		clock:   time.Now,
 	}
 }
 
@@ -163,29 +106,41 @@ func (c *Client) ServerHost() string {
 }
 
 // CreateResult is Create's return value: the server's session metadata
-// plus the client-owned code. The server never returns (or sees) the
-// code — only its argon2id slot — so it lives here, not in
+// plus the client-owned code. The server never returns (or sees) the full
+// code — only the 4-letter room — so it lives here, not in
 // server.CreateSessionResponse.
 type CreateResult struct {
 	server.CreateSessionResponse
 	Code string
 }
 
-// createAttempts bounds how many fresh codes Create tries when the
-// server reports the slot taken (409). With ~2^45 codes an honest
-// collision is effectively impossible, so one retry round-trip is
-// already generous insurance.
+// createAttempts bounds how many fresh codes Create tries when a
+// generated room is full (503). With 279,841 rooms an honest collision is
+// rare; retrying a fresh code is bounded insurance.
 const createAttempts = 3
 
-// Create registers a new session, keyed server-side by the argon2id
-// slot of the code — the raw code is never sent.
+// roomOf accepts either a canonical share code or a bare 4-letter room and
+// returns the room key to send to the server. Keeping the split here means
+// every signaling call that takes a rendezvous (fresh or resume) can pass
+// resume.Key.Rendezvous directly.
+func roomOf(rendezvous string) (string, error) {
+	if code.IsRoom(rendezvous) {
+		return rendezvous, nil
+	}
+	if room, err := code.RoomOf(rendezvous); err == nil {
+		return room, nil
+	}
+	return "", fserrors.ErrInvalidCodeFormat
+}
+
+// Create registers a new sender session under the code's 4-letter room.
+// The six-letter PAKE secret is never sent.
 //
 // codeStr is the code the caller has already shown the user (e.g., the
-// LAN-phase code); a slot collision then surfaces as
-// fserrors.ErrCodeAlreadyClaimed, because silently switching to a code
-// the user never saw would strand the receiver. When codeStr is empty,
-// Create generates the code itself and owns it — a 409 just means
-// regenerate and retry. Callers read the final code from the result.
+// LAN-phase code, or a resume rendezvous room). When codeStr is empty,
+// Create generates the full code itself and owns it; a room-full response
+// regenerates and retries, bounded. Callers read the final code from the
+// result.
 func (c *Client) Create(ctx context.Context, codeStr string) (*CreateResult, error) {
 	generated := codeStr == ""
 	for attempt := 1; ; attempt++ {
@@ -196,83 +151,71 @@ func (c *Client) Create(ctx context.Context, codeStr string) (*CreateResult, err
 				return nil, fmt.Errorf("generating code: %w", err)
 			}
 		}
-		var out server.CreateSessionResponse
-		slot := c.slotFor(codeStr)
-		err := c.do(ctx, http.MethodPost, "/v1/session",
-			server.CreateSessionRequest{ClientVersion: c.version, Slot: slot}, &out, nil)
-		if err == nil && slot != c.slotFor(codeStr) {
-			// That response showed our clock is on a different UTC day
-			// than the server's: receivers will look for the server's day.
-			// Move the session there.
-			_ = c.Delete(ctx, out.SessionID, out.RoleToken)
-			slot = c.slotFor(codeStr)
-			out = server.CreateSessionResponse{}
-			err = c.do(ctx, http.MethodPost, "/v1/session",
-				server.CreateSessionRequest{ClientVersion: c.version, Slot: slot}, &out, nil)
+		room, err := roomOf(codeStr)
+		if err != nil {
+			return nil, err
 		}
+		var out server.CreateSessionResponse
+		err = c.do(ctx, http.MethodPost, "/v1/session",
+			server.CreateSessionRequest{ClientVersion: c.version, Room: room}, &out, nil)
 		if err == nil {
-			c.pinMu.Lock()
-			if c.pinned == nil {
-				c.pinned = map[string]string{}
-				c.senderTok = map[string]string{}
-			}
-			c.pinned[codeStr] = slot
-			c.senderTok[codeStr] = out.RoleToken
-			c.pinMu.Unlock()
 			return &CreateResult{CreateSessionResponse: out, Code: codeStr}, nil
 		}
-		if generated && errors.Is(err, fserrors.ErrCodeAlreadyClaimed) && attempt < createAttempts {
+		if generated && errors.Is(err, fserrors.ErrServerBusy) && attempt < createAttempts {
 			continue
 		}
 		return nil, err
 	}
 }
 
-// Join attempts to pair as a receiver, returning the sender's reflected
-// address and ICE credentials. The session is addressed by the code's
-// slot; the code itself stays on this machine. Near a UTC day boundary
-// the sender may have used the neighbouring epoch, so a not-found there
-// retries with it. A not-found that reveals this device's clock is off
-// retries with the server's day, and otherwise comes back as a
-// *ClockSkewError so the user hears about the clock.
-func (c *Client) Join(ctx context.Context, codeStr string) (*server.JoinSessionResponse, error) {
-	var out server.JoinSessionResponse
-	var err error
-	tried := map[int64]bool{}
-	for range 2 {
-		for _, epoch := range code.EpochsFor(c.now()) {
-			if tried[epoch] {
-				continue
-			}
-			tried[epoch] = true
-			out = server.JoinSessionResponse{}
-			err = c.joinSlot(ctx, code.SlotAt(codeStr, epoch), &out)
-			if !errors.Is(err, fserrors.ErrCodeNotFound) {
-				return &out, err
-			}
-		}
+// JoinRoom fetches the waiting candidates in a room. The receiver pairs
+// with candidates one at a time and tries its PAKE secret against each;
+// the room lookup itself never creates a room entry.
+func (c *Client) JoinRoom(ctx context.Context, rendezvous string) (*server.JoinRoomResponse, error) {
+	room, err := roomOf(rendezvous)
+	if err != nil {
+		return nil, err
 	}
-	if d, ok := c.ClockSkew(); ok && (d > ClockTolerance || d < -ClockTolerance) {
-		err = &ClockSkewError{Skew: d, Err: err}
+	var out server.JoinRoomResponse
+	if err := c.do(ctx, http.MethodPost, "/v1/session/"+room+"/join",
+		server.JoinRoomRequest{ClientVersion: c.version}, &out, nil); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Pair claims one candidate session for this receiver, returning the
+// receiver's ICE credentials and role token plus the sender's ICE
+// credentials. A fresh nonce makes a retry after a lost response
+// idempotent. A candidate already paired by someone else returns
+// ErrCodeAlreadyClaimed and can be skipped.
+func (c *Client) Pair(ctx context.Context, sessionID string) (*server.JoinSessionResponse, error) {
+	var n [16]byte
+	if _, err := rand.Read(n[:]); err != nil {
+		return nil, fmt.Errorf("pair nonce: %w", err)
+	}
+	req := server.JoinSessionRequest{ClientVersion: c.version, Nonce: hex.EncodeToString(n[:])}
+	var out server.JoinSessionResponse
+	err := c.do(ctx, http.MethodPost, "/v1/session/"+sessionID+"/pair", req, &out, nil)
+	if mayHaveArrived(err) && ctx.Err() == nil {
+		out = server.JoinSessionResponse{}
+		err = c.do(ctx, http.MethodPost, "/v1/session/"+sessionID+"/pair", req, &out, nil)
 	}
 	return &out, err
 }
 
-// joinSlot joins one slot. The request carries a fresh nonce, so when the
-// response is lost in transit (the server paired us, but we never heard)
-// the single retry gets the same answer instead of 409 "already claimed".
-func (c *Client) joinSlot(ctx context.Context, slot string, out *server.JoinSessionResponse) error {
-	var n [16]byte
-	if _, err := rand.Read(n[:]); err != nil {
-		return fmt.Errorf("join nonce: %w", err)
-	}
-	req := server.JoinSessionRequest{ClientVersion: c.version, Nonce: hex.EncodeToString(n[:])}
-	err := c.do(ctx, http.MethodPost, "/v1/session/"+slot+"/join", req, out, nil)
-	if mayHaveArrived(err) && ctx.Err() == nil {
-		*out = server.JoinSessionResponse{}
-		err = c.do(ctx, http.MethodPost, "/v1/session/"+slot+"/join", req, out, nil)
-	}
-	return err
+// Release returns a tentatively paired session to the waiting room after
+// a failed candidate PAKE trial. roleToken authenticates either peer.
+func (c *Client) Release(ctx context.Context, sessionID, roleToken string) error {
+	return c.ReleasePairing(ctx, sessionID, roleToken, "")
+}
+
+// ReleasePairing is Release conditional on the receiver ICE ufrag the
+// sender paired with. A late sender reacting to a stale candidate passes
+// its wait response's ufrag, so it cannot tear down a newer pairing.
+func (c *Client) ReleasePairing(ctx context.Context, sessionID, roleToken, peerUfrag string) error {
+	return c.do(ctx, http.MethodPost, "/v1/session/"+sessionID+"/release",
+		server.ReleaseRequest{PeerUfrag: peerUfrag}, nil, withAuth(roleToken))
 }
 
 // mayHaveArrived reports whether a failed request could still have reached
@@ -289,21 +232,6 @@ func mayHaveArrived(err error) bool {
 	}
 	return !errors.As(err, &opErr) || opErr.Op != "dial"
 }
-
-// ClockSkewError is a not-found from a device whose clock is more than
-// ClockTolerance off the server's. errors.Is still matches the wrapped
-// error (fserrors.ErrCodeNotFound).
-type ClockSkewError struct {
-	Skew time.Duration // the server's clock minus this device's
-	Err  error
-}
-
-func (e *ClockSkewError) Error() string { return e.Err.Error() + ": " + e.Detail() }
-func (e *ClockSkewError) Unwrap() error { return e.Err }
-
-// Detail says how far off this device's clock is, for the error's second
-// line.
-func (e *ClockSkewError) Detail() string { return ClockSkewDetail(e.Skew) }
 
 // ClockSkewDetail describes a clock skew (the server's clock minus this
 // device's) in words.
@@ -339,19 +267,27 @@ func roughDuration(d time.Duration) string {
 	return strconv.Itoa(int(d/time.Minute)) + " min"
 }
 
-// Wait long-polls until a receiver pairs with this session. Addressed
-// by slot, like Join (code.Slot memoizes, so the repeated polls don't
-// re-pay the argon2id stretch).
+// State reports whether the sender's session is currently waiting or
+// paired, and the paired receiver's ICE ufrag. Used by the sender's
+// accept-phase watcher to notice a receiver release promptly.
+func (c *Client) State(ctx context.Context, sessionID, roleToken string) (*server.SessionStateResponse, error) {
+	var out server.SessionStateResponse
+	err := c.do(ctx, http.MethodGet, "/v1/session/"+sessionID+"/state", nil, &out, withAuth(roleToken))
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Wait long-polls until a receiver pairs this session. Addressed by
+// session ID and authenticated by the sender's role token.
 //
 // Returns (nil, nil) on timeout (HTTP 204) — caller should retry until
 // the session TTL expires.
-func (c *Client) Wait(ctx context.Context, codeStr string) (*server.WaitResponse, error) {
+func (c *Client) Wait(ctx context.Context, sessionID, roleToken string) (*server.WaitResponse, error) {
 	var out server.WaitResponse
-	c.pinMu.Lock()
-	tok := c.senderTok[codeStr]
-	c.pinMu.Unlock()
-	err := c.do(ctx, http.MethodPost, "/v1/session/"+c.slotFor(codeStr)+"/wait",
-		server.WaitRequest{}, &out, withAuth(tok).withNoContent())
+	err := c.do(ctx, http.MethodPost, "/v1/session/"+sessionID+"/wait",
+		server.WaitRequest{}, &out, withAuth(roleToken).withNoContent())
 	if errors.Is(err, errNoContent) {
 		return nil, nil
 	}
@@ -392,12 +328,12 @@ func (c *Client) Delete(ctx context.Context, sessionID, roleToken string) error 
 	return c.do(ctx, http.MethodDelete, "/v1/session/"+sessionID, nil, nil, withAuth(roleToken))
 }
 
-// Consume ends a session whose code was used: the server keeps a short
-// tombstone on the slot, so a late second receiver gets 409 (E003, "already
-// claimed") instead of 404 (E002, "no sender"). Servers without tombstones
-// treat it as a plain Delete.
+// Consume ends a paired session. With room collisions there is no
+// room-level tombstone (a late receiver may still find another waiting
+// sender in the same room), so this is a plain Delete kept as a named
+// operation for callers that mark a used code.
 func (c *Client) Consume(ctx context.Context, sessionID, roleToken string) error {
-	return c.do(ctx, http.MethodDelete, "/v1/session/"+sessionID+"?consumed=1", nil, nil, withAuth(roleToken))
+	return c.Delete(ctx, sessionID, roleToken)
 }
 
 // AllocateRelay asks the server for a relay token for this session.
@@ -508,7 +444,6 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any, opt *
 		return mapNetworkErr(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	c.recordDate(resp.Header)
 
 	if resp.StatusCode == http.StatusNoContent {
 		if opt != nil && opt.noContentOK {
@@ -535,6 +470,8 @@ func statusToFsendErr(resp *http.Response) error {
 	if resp.StatusCode < 400 {
 		return nil
 	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	msg := string(bytes.TrimSpace(body))
 	switch resp.StatusCode {
 	case http.StatusNotFound:
 		return fserrors.ErrCodeNotFound
@@ -548,9 +485,20 @@ func statusToFsendErr(resp *http.Response) error {
 		return fserrors.ErrRateLimited
 	case http.StatusUnauthorized:
 		return fserrors.ErrServerAuthRequired
+	case http.StatusBadRequest:
+		// An older server rejects the room field as a malformed slot with
+		// 400 "missing or malformed slot". Surface that as a version
+		// mismatch instead of an opaque status.
+		if strings.Contains(msg, "slot") {
+			return fserrors.ErrServerTooOld
+		}
+		return fmt.Errorf("%w: %s", fserrors.ErrProtocolError, msg)
+	case http.StatusServiceUnavailable:
+		if strings.Contains(msg, "room full") || strings.Contains(msg, "server busy") {
+			return fserrors.ErrServerBusy
+		}
 	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-	return fmt.Errorf("signaling: status %d: %s", resp.StatusCode, bytes.TrimSpace(body))
+	return fmt.Errorf("signaling: status %d: %s", resp.StatusCode, msg)
 }
 
 // NetError carries why the server was unreachable, in words a user can act

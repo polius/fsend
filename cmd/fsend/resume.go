@@ -13,8 +13,8 @@ import (
 )
 
 // pairKey names one pairing. rendezvous drives discovery (mDNS name, LAN
-// port, server slot); secret is the PAKE secret. A fresh transfer uses the
-// code for both. After the first successful PAKE both peers switch to a
+// port, server room); secret is the PAKE secret. A fresh transfer uses the
+// code's 4-letter room and 6-letter secret. After the first successful PAKE both peers switch to a
 // key derived from the session binding, so a code read over a shoulder
 // can't take over a dropped transfer: re-pairing needs the binding, which
 // only the two original peers hold.

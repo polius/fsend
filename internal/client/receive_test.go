@@ -87,7 +87,7 @@ func TestReceiveOver_UnconfirmedNotRetried(t *testing.T) {
 
 func TestSessions_SwitchToResumeKeyOnce(t *testing.T) {
 	const c = "abc-defg-jkm"
-	s := &senderSession{key: resume.CodeKey(c), budget: session.NewBudget(c)}
+	s := &senderSession{key: resume.CodeKey(c), budget: session.NewBudget(resume.CodeKey(c).Secret)}
 	r := &recvSessionState{code: c, key: resume.CodeKey(c), req: ReceiveRequest{}}
 	first := []byte("first-binding")
 	if s.paired(first) != resume.FromBinding(first) {

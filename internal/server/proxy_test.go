@@ -68,7 +68,7 @@ func TestRateLimit_BehindProxy(t *testing.T) {
 		defer srv.Close()
 		var out []int
 		for i := 1; i <= 5; i++ {
-			body := fmt.Sprintf(`{"client_version":"test","slot":"%032x"}`, i)
+			body := fmt.Sprintf(`{"client_version":"test","room":"%s"}`, roomFor(i))
 			req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/session", bytes.NewBufferString(body))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set(ProtocolHeader, strconv.Itoa(int(wire.MinProtocolVersion)))
@@ -97,19 +97,17 @@ func TestWait_SenderPollsAreFree(t *testing.T) {
 	srv := httptest.NewServer(s.Handler())
 	defer srv.Close()
 
-	slot := fmt.Sprintf("%032x", 7)
-	created := createSession(t, srv.URL, slot) // spends 1 of 2
+	created := createSession(t, srv.URL, testRoom) // spends 1 of 2
 	for i := range 5 {
-		resp := postJSONAuth(t, srv.URL+"/v1/session/"+slot+"/wait", WaitRequest{}, created.RoleToken)
+		resp := postJSONAuth(t, srv.URL+"/v1/session/"+created.SessionID+"/wait", WaitRequest{}, created.RoleToken)
 		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusNoContent {
 			t.Fatalf("sender poll %d: status %d, want 204", i+1, resp.StatusCode)
 		}
 	}
-	other := fmt.Sprintf("%032x", 8)
-	createSession(t, srv.URL, other) // the second of 2: still allowed
+	createSession(t, srv.URL, testRoom2) // the second of 2: still allowed
 
-	resp := postJSONAuth(t, srv.URL+"/v1/session/"+slot+"/wait", WaitRequest{}, "not-the-token")
+	resp := postJSONAuth(t, srv.URL+"/v1/session/"+created.SessionID+"/wait", WaitRequest{}, "not-the-token")
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("an unauthenticated wait over the budget: status %d, want 429", resp.StatusCode)
@@ -120,10 +118,9 @@ func TestWait_SenderPollsAreFree(t *testing.T) {
 // lost) gets the same answer; anyone else still gets 409.
 func TestJoin_NonceMakesRetryIdempotent(t *testing.T) {
 	srv := newTestServer(t)
-	slot := fmt.Sprintf("%032x", 9)
-	createSession(t, srv.URL, slot)
+	created := createSession(t, srv.URL, testRoom)
 	join := func(nonce string) (int, JoinSessionResponse) {
-		resp := postJSON(t, srv.URL+"/v1/session/"+slot+"/join", JoinSessionRequest{ClientVersion: "test", Nonce: nonce})
+		resp := postJSON(t, srv.URL+"/v1/session/"+created.SessionID+"/pair", JoinSessionRequest{ClientVersion: "test", Nonce: nonce})
 		defer func() { _ = resp.Body.Close() }()
 		var out JoinSessionResponse
 		if resp.StatusCode == http.StatusOK {

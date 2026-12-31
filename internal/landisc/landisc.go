@@ -1,17 +1,15 @@
 // Package landisc handles same-LAN peer discovery via mDNS.
 //
-// The sender announces a service name derived from the code
-// (`fsend-<hash>.local`); the receiver queries for the same name and gets
-// back the sender's LAN address. The name is an argon2id stretch of the
-// code, not the code itself: the name is multicast to the whole broadcast
-// domain, the code is the PAKE secret, and the code has only ~45 bits of
-// entropy — a fast hash would let a passive LAN observer recover it by
-// offline brute force. argon2id makes each guess cost 8 MiB of memory and
-// 5 passes over it (code.Stretch), putting a full sweep out of practical
-// reach.
+// The sender announces a service name derived from the 4-letter room
+// (`fsend-<room>.local`); receivers query for the same name and get back
+// every responder's LAN address. The room is already public to the pairing
+// server and is only ~18.1 bits; the PAKE secret (the remaining 6 letters)
+// never appears in mDNS, so a passive LAN observer learns only the room.
 //
 // This package only does discovery — the actual connection is established
-// via internal/quicconn after we have an address.
+// via internal/quicconn after we have an address. Multiple senders in the
+// same room can answer the same query; the receiver tries each candidate
+// and runs the PAKE against it.
 //
 // LAN discovery short-circuits the pairing-server + ICE path entirely: when
 // both peers are on the same broadcast domain, we never hit the internet.
@@ -19,14 +17,16 @@ package landisc
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/netip"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pion/mdns/v2"
@@ -37,22 +37,9 @@ import (
 	"golang.org/x/net/ipv6"
 )
 
-// derive returns 18 key bytes from the code's argon2id stretch: 16 for
-// the service name, 2 for the port. The peers share no prior state, so
-// the salt is a domain label plus the UTC day (code.Epoch): the
-// memory-hardness carries the defense, and a precomputed table expires
-// daily. The stretch is shared with the pairing slot (code.Stretch).
-func derive(c string, epoch int64) []byte {
-	return code.Stretch(c, epoch, "fsend-landisc-v3", 18)
-}
-
-// serviceName builds the mDNS name we publish/query for a given code.
-//
-// We use `.local` so the name lives in the .local domain that every mDNS
-// stack on the planet honors. Both peers derive identically, so announce
-// and query still line up.
-func serviceName(code string, epoch int64) string {
-	return "fsend-" + hex.EncodeToString(derive(code, epoch)[:16]) + ".local"
+// serviceName builds the mDNS name we publish/query for a given room.
+func serviceName(room string) string {
+	return "fsend-" + room + ".local"
 }
 
 // unusableIfacePrefixes extends virtualIface with Apple-only interfaces
@@ -147,7 +134,7 @@ func closePacketConns(v4 *ipv4.PacketConn, v6 *ipv6.PacketConn) {
 	}
 }
 
-// Announce publishes the given local address under the code-derived service
+// Announce publishes the given local address under the room-derived service
 // name. Call Close on the returned *mdns.Conn to stop announcing.
 //
 // The sender calls this just before listening for QUIC connections, so the
@@ -157,15 +144,17 @@ func closePacketConns(v4 *ipv4.PacketConn, v6 *ipv6.PacketConn) {
 // (a bridge, a VM network) may be unreachable from the asker.
 //
 // The port is not part of the announcement: pion/mdns only carries the
-// IP, and both sides derive the UDP port from the code via PortForCode.
-// epoch must match the one passed to PortForCode (see code.Epoch).
-func Announce(code string, epoch int64, ip net.IP) (*mdns.Conn, error) {
+// IP, and both sides derive the UDP port from the room via PortForRoom.
+func Announce(room string, ip net.IP) (*mdns.Conn, error) {
+	if err := code.ValidateRoom(room); err != nil {
+		return nil, fmt.Errorf("landisc: invalid room: %w", err)
+	}
 	v4Conn, v6Conn, err := openMulticast()
 	if err != nil {
 		return nil, fmt.Errorf("landisc: opening multicast: %w", err)
 	}
 
-	name := serviceName(code, epoch)
+	name := serviceName(room)
 
 	opts := []mdns.ServerOption{
 		mdns.WithName("fsend-sender"),
@@ -204,53 +193,37 @@ func StopAnnounce(conn io.Closer) {
 	}
 }
 
-// QueryResult bundles the discovered peer's address + port.
+// QueryResult bundles one discovered peer's address + port.
 type QueryResult struct {
 	IP   net.IP
 	Port int
 }
 
-// watchdogGrace is how long past the caller's timeout Query waits for
-// pion/mdns before force-closing the sockets and declaring a LAN miss.
-// QueryAddr is supposed to honor its context deadline, but a wedged
-// read/close path inside the library has been observed to block forever
-// while re-multicasting the query every QueryInterval — and that spam
-// in turn wedges the next receiver querying the same name, so one stuck
-// process poisons every later transfer with that code on the LAN.
+// watchdogGrace is kept as the StopAnnounce bound; raw queries no longer
+// depend on pion/mdns's wedged query path.
 const watchdogGrace = 2 * time.Second
 
 // queryRetries is the gap before each re-issued question within one
 // window; the last repeats. Wi-Fi power save can hold multicast for
-// 100–300 ms per hop, so one question (or a fixed short window) misses
-// senders a growing re-query catches. See the retry loop in queryOn.
+// 100–300 ms per hop, so one question misses senders a growing re-query
+// catches.
 var queryRetries = []time.Duration{100 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond}
 
-// Query searches for a sender announcing the given code, up to timeout,
-// returning as soon as one answers.
-//
-// Two concurrent attempts on separate sockets:
-//
-//   - loopback — finds a sender on THIS machine (tests, scripted pipes).
-//     Loopback multicast is never filtered by the OS, so this attempt is
-//     deterministic. It must run on its own socket: a sending socket that
-//     also targets a privacy-blocked physical interface loses even its
-//     loopback copies (observed on macOS 15 — 0/5 vs 5/5).
-//   - LAN — the physical interfaces, for senders on other devices. When
-//     the OS blocks multicast there (macOS 15 Local Network Privacy) this
-//     attempt simply misses and the caller falls through to the
-//     pairing-server path.
-//
-// Returns a QueryResult if found; otherwise an error (usually
-// context.DeadlineExceeded — the caller should fall through to the
-// pairing-server path).
-//
-// pion/mdns's QueryAddr blocks until it gets a response or the context
-// expires. The library runs on its own goroutine behind a watchdog: if it
-// blows past the deadline (see watchdogGrace), Query closes the multicast
-// sockets out from under it — which both unblocks its read loop and stops
-// the query spam — and reports a miss.
-func Query(ctx context.Context, code string, timeout time.Duration) (*QueryResult, error) {
+// querySettle is how long a query keeps collecting answers after the first
+// responder is heard. Multiple senders can announce the same room; a short
+// settle window gathers the rest without making every LAN transfer wait out
+// the full discovery window.
+const querySettle = 200 * time.Millisecond
+
+// Query searches for senders announcing the given room, up to timeout,
+// returning every distinct responder heard. It races a loopback attempt and
+// a LAN attempt, returning the first attempt that heard anything (the LAN
+// attempt is given the full window when loopback is unavailable).
+func Query(ctx context.Context, room string, timeout time.Duration) ([]QueryResult, error) {
 	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("landisc: query: %w", err)
+	}
+	if err := code.ValidateRoom(room); err != nil {
 		return nil, fmt.Errorf("landisc: query: %w", err)
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -262,25 +235,32 @@ func Query(ctx context.Context, code string, timeout time.Duration) (*QueryResul
 		return ifc.Flags&net.FlagLoopback == 0
 	}
 	type outcome struct {
-		res *QueryResult
+		res []QueryResult
 		err error
 	}
-	ch := make(chan outcome, 2)
-	for _, filter := range []func(net.Interface, []net.Addr) bool{loop, lan} {
-		go func() {
-			res, err := queryOn(ctx, code, timeout, filter)
-			ch <- outcome{res, err}
-		}()
-	}
+	// Run both attempts concurrently and prefer the first non-empty result;
+	// wait for both only when neither answered.
+	out := make(chan outcome, 2)
+	go func() {
+		res, err := queryOn(ctx, room, timeout, loop)
+		out <- outcome{res, err}
+	}()
+	go func() {
+		res, err := queryOn(ctx, room, timeout, lan)
+		out <- outcome{res, err}
+	}()
 	var firstErr error
 	for range 2 {
-		o := <-ch
-		if o.err == nil {
-			return o.res, nil // the deferred cancel stops the other attempt
+		o := <-out
+		if o.err == nil && len(o.res) > 0 {
+			return o.res, nil
 		}
-		if firstErr == nil {
+		if o.err != nil && !errors.Is(o.err, context.Canceled) && firstErr == nil {
 			firstErr = o.err
 		}
+	}
+	if firstErr == nil {
+		firstErr = context.DeadlineExceeded
 	}
 	return nil, firstErr
 }
@@ -290,8 +270,11 @@ func Query(ctx context.Context, code string, timeout time.Duration) (*QueryResul
 // can filter loopback multicast. Used by `fsend doctor` to separate "is
 // fsend's mDNS machinery working" from "does multicast cross the
 // physical network".
-func QueryLoopback(ctx context.Context, code string, timeout time.Duration) (*QueryResult, error) {
-	return queryOn(ctx, code, timeout, func(ifc net.Interface, _ []net.Addr) bool {
+func QueryLoopback(ctx context.Context, room string, timeout time.Duration) ([]QueryResult, error) {
+	if err := code.ValidateRoom(room); err != nil {
+		return nil, fmt.Errorf("landisc: query: %w", err)
+	}
+	return queryOn(ctx, room, timeout, func(ifc net.Interface, _ []net.Addr) bool {
 		return ifc.Flags&net.FlagLoopback != 0
 	})
 }
@@ -302,8 +285,11 @@ func QueryLoopback(ctx context.Context, code string, timeout time.Duration) (*Qu
 // works, so only a scoped query tells the truth about the Wi-Fi/ethernet
 // interface — macOS 15's Local Network Privacy and some APs silently
 // block or stall multicast there.
-func QueryInterface(ctx context.Context, code string, timeout time.Duration, ip net.IP) (*QueryResult, error) {
-	return queryOn(ctx, code, timeout, func(ifc net.Interface, addrs []net.Addr) bool {
+func QueryInterface(ctx context.Context, room string, timeout time.Duration, ip net.IP) ([]QueryResult, error) {
+	if err := code.ValidateRoom(room); err != nil {
+		return nil, fmt.Errorf("landisc: query: %w", err)
+	}
+	return queryOn(ctx, room, timeout, func(ifc net.Interface, addrs []net.Addr) bool {
 		for _, a := range addrs {
 			if ipnet, ok := a.(*net.IPNet); ok && ipnet.Contains(ip) {
 				return true
@@ -313,28 +299,12 @@ func QueryInterface(ctx context.Context, code string, timeout time.Duration, ip 
 	})
 }
 
-func queryOn(ctx context.Context, c string, timeout time.Duration, extra func(net.Interface, []net.Addr) bool) (*QueryResult, error) {
-	v4Conn, v6Conn, err := openMulticast()
-	if err != nil {
-		return nil, fmt.Errorf("landisc: opening multicast: %w", err)
-	}
-
-	qCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	// pion/mdns doesn't expose service-browsing — only name queries. So
-	// the port is not part of the announcement: both sides derive it
-	// from the code via PortForCode, and we just query the well-known
-	// service name to discover the sender's IP. Near a UTC day boundary
-	// the sender may have used the neighbouring epoch, so questions
-	// alternate between the candidate names.
-	epochs := code.EpochsFor(time.Now())
-	names := make([]string, len(epochs))
-	for i, e := range epochs {
-		names[i] = serviceName(c, e)
-	}
-	name := names[0]
-
+// queryOn sends raw mDNS questions on the selected interfaces and collects
+// every matching A/AAAA answer until timeout or a short settle window after
+// the first answer. It deliberately uses its own sockets and parser rather
+// than pion/mdns's QueryAddr, which returns only the first responder and
+// removes the query after one answer.
+func queryOn(ctx context.Context, room string, timeout time.Duration, extra func(net.Interface, []net.Addr) bool) ([]QueryResult, error) {
 	ifaces := discoveryInterfaces()
 	if extra != nil {
 		kept := ifaces[:0]
@@ -349,116 +319,251 @@ func queryOn(ctx context.Context, c string, timeout time.Duration, extra func(ne
 		}
 		ifaces = kept
 	}
+	name := serviceName(room)
 	if len(ifaces) == 0 {
-		closePacketConns(v4Conn, v6Conn)
 		return nil, fmt.Errorf("landisc: query: no usable interface for %s", name)
 	}
+	qctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 
-	type outcome struct {
-		addr netip.Addr
-		err  error
-		port int
+	v4, l4, v6, l6, err := openQuerySockets(ifaces)
+	if err != nil {
+		return nil, fmt.Errorf("landisc: opening multicast: %w", err)
 	}
-	ch := make(chan outcome, 1)
-	// connCh hands the mDNS conn to the watchdog as soon as it exists, so
-	// a wedged query (pion parks in a deadline-less interface write) can
-	// be fully torn down: conn.Close unblocks QueryAddr and kills the
-	// question loop, instead of leaking a goroutine that spams the LAN
-	// until process exit.
-	connCh := make(chan *mdns.Conn, 1)
-	go func() {
-		conn, err := mdns.NewServer(v4Conn, v6Conn,
-			mdns.WithName("fsend-receiver"),
-			mdns.WithIncludeLoopback(true),
-			mdns.WithInterfaces(ifaces...),
-			// Legacy parity: answer only A/AAAA, no proactive cache refresh.
-			mdns.WithRecordTypes(dnsmessage.TypeA, dnsmessage.TypeAAAA),
-			mdns.WithCacheRefresh(false),
-		)
-		if err != nil {
-			closePacketConns(v4Conn, v6Conn)
-			ch <- outcome{err: fmt.Errorf("landisc: mdns server: %w", err)}
-			return
-		}
-		connCh <- conn
+	defer closeQuerySockets(v4, l4, v6, l6)
 
-		// pion/mdns v2.2.0 has no functional option for the query retry
-		// interval (NewServer pins it to 1s). Re-issue QueryAddr with fresh
-		// sub-contexts instead — each call sends one question immediately —
-		// on the queryRetries schedule. Loop only while the miss came from
-		// the sub-window itself: any other error, or the caller's window
-		// closing, ends the attempt.
-		var addr netip.Addr
-		var qerr error
-		var epoch int64
-		for i := 0; ; i++ {
-			epoch = epochs[i%len(epochs)]
-			sub, subCancel := context.WithTimeout(qCtx, queryRetries[min(i, len(queryRetries)-1)])
-			_, addr, qerr = conn.QueryAddr(sub, names[i%len(names)])
-			subCancel()
-			if qerr == nil || qCtx.Err() != nil || sub.Err() == nil {
-				break
+	// Two packets (A and AAAA) per send: Chromium responders reject
+	// queries with multiple questions.
+	packets, err := queryPackets(name)
+	if err != nil {
+		return nil, fmt.Errorf("landisc: query: %w", err)
+	}
+	send := func() {
+		for i := range ifaces {
+			ifc := ifaces[i]
+			for _, b := range packets {
+				if v4 != nil {
+					if err := v4.SetMulticastInterface(&ifc); err == nil {
+						_, _ = v4.WriteTo(b, &ipv4.ControlMessage{IfIndex: ifc.Index}, dstV4)
+					}
+				}
+				if v6 != nil {
+					if err := v6.SetMulticastInterface(&ifc); err == nil {
+						_, _ = v6.WriteTo(b, &ipv6.ControlMessage{IfIndex: ifc.Index}, dstV6)
+					}
+				}
 			}
 		}
+	}
 
-		// Deliver the result before Close: a wedged Close leaks this
-		// goroutine until process exit but can no longer hang the caller.
-		ch <- outcome{addr: addr, err: qerr, port: PortForCode(c, epoch)}
-		_ = conn.Close()
-		closePacketConns(v4Conn, v6Conn)
+	answers := make(chan netip.Addr, 32)
+	var wg sync.WaitGroup
+	readV4 := func() {
+		defer wg.Done()
+		buf := make([]byte, 9000)
+		for {
+			n, _, _, err := v4.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			for _, a := range parseAnswers(buf[:n], name) {
+				select {
+				case answers <- a:
+				default:
+				}
+			}
+		}
+	}
+	readV6 := func() {
+		defer wg.Done()
+		buf := make([]byte, 9000)
+		for {
+			n, _, _, err := v6.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			for _, a := range parseAnswers(buf[:n], name) {
+				select {
+				case answers <- a:
+				default:
+				}
+			}
+		}
+	}
+	if v4 != nil {
+		wg.Add(1)
+		go readV4()
+	}
+	if v6 != nil {
+		wg.Add(1)
+		go readV6()
+	}
+	defer func() {
+		closeQuerySockets(v4, l4, v6, l6)
+		wg.Wait()
 	}()
 
-	watchdog := time.NewTimer(timeout + watchdogGrace)
-	defer watchdog.Stop()
-	select {
-	case o := <-ch:
-		if o.err != nil {
-			return nil, fmt.Errorf("landisc: query: %w", o.err)
-		}
-		ip := net.IP(o.addr.AsSlice())
-		// mDNS is link-scoped multicast, so a legitimate sender's address
-		// must sit on one of this machine's own subnets. Anything else is
-		// a spoofed answer steering us at an arbitrary third party — drop
-		// it and let the caller fall through to the pairing-server path.
-		if !o.addr.IsValid() || !onLinkSubnet(ip) {
-			return nil, fmt.Errorf("landisc: query: answer %v is not on-link", o.addr)
-		}
-		return &QueryResult{IP: ip, Port: o.port}, nil
-	case <-ctx.Done():
-		// Caller is shutting down (e.g. SIGINT). Don't wait out the
-		// watchdog — kill the sockets so the query goroutine unblocks.
+	send()
+	retryIdx := 0
+	retryTimer := time.NewTimer(queryRetries[retryIdx])
+	defer retryTimer.Stop()
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	var settle *time.Timer
+	var settleC <-chan time.Time
+	var results []QueryResult
+	seen := map[string]bool{}
+	for {
 		select {
-		case c := <-connCh:
-			go func() { _ = c.Close() }()
-		default:
+		case <-qctx.Done():
+			if len(results) > 0 && ctx.Err() == nil {
+				return results, nil
+			}
+			return nil, fmt.Errorf("landisc: query: %w", qctx.Err())
+		case <-deadline.C:
+			if len(results) > 0 {
+				return results, nil
+			}
+			return nil, fmt.Errorf("landisc: query: %w", context.DeadlineExceeded)
+		case <-retryTimer.C:
+			send()
+			retryIdx++
+			if retryIdx >= len(queryRetries) {
+				retryIdx = len(queryRetries) - 1
+			}
+			retryTimer.Reset(queryRetries[retryIdx])
+		case a := <-answers:
+			if !a.IsValid() || !onLinkSubnet(net.IP(a.AsSlice())) {
+				continue
+			}
+			ip := net.IP(a.AsSlice())
+			key := ip.String()
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			results = append(results, QueryResult{IP: ip, Port: PortForRoom(room)})
+			if settle == nil {
+				settle = time.NewTimer(querySettle)
+				settleC = settle.C
+			}
+		case <-settleC:
+			return results, nil
 		}
-		closePacketConns(v4Conn, v6Conn)
-		return nil, fmt.Errorf("landisc: query: %w", ctx.Err())
-	case <-watchdog.C:
-		select {
-		case c := <-connCh:
-			go func() { _ = c.Close() }()
-		default:
-		}
-		closePacketConns(v4Conn, v6Conn)
-		return nil, fmt.Errorf("landisc: query stuck past its %v deadline (watchdog)", timeout)
 	}
 }
 
-// PortForCode deterministically derives a UDP port from the code so that
-// the receiver knows which port to dial without a second mDNS round-trip.
+// parseAnswers extracts A/AAAA addresses for name from one mDNS packet.
+func parseAnswers(pkt []byte, name string) []netip.Addr {
+	var msg dnsmessage.Message
+	if err := msg.Unpack(pkt); err != nil {
+		return nil
+	}
+	want := strings.ToLower(strings.TrimSuffix(name, ".") + ".")
+	var out []netip.Addr
+	for _, ans := range msg.Answers {
+		if !strings.EqualFold(ans.Header.Name.String(), want) {
+			continue
+		}
+		switch body := ans.Body.(type) {
+		case *dnsmessage.AResource:
+			if a, ok := netip.AddrFromSlice(body.A[:]); ok {
+				out = append(out, a.Unmap())
+			}
+		case *dnsmessage.AAAAResource:
+			if a, ok := netip.AddrFromSlice(body.AAAA[:]); ok {
+				out = append(out, a)
+			}
+		}
+	}
+	return out
+}
+
+func queryPackets(name string) ([][]byte, error) {
+	packed, err := dnsmessage.NewName(name + ".")
+	if err != nil {
+		return nil, err
+	}
+	var out [][]byte
+	for _, typ := range []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA} {
+		msg := dnsmessage.Message{Questions: []dnsmessage.Question{{
+			Type:  typ,
+			Class: dnsmessage.ClassINET,
+			Name:  packed,
+		}}}
+		b, err := msg.Pack()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, nil
+}
+
+var (
+	dstV4 = &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353}
+	dstV6 = &net.UDPAddr{IP: net.ParseIP("ff02::fb"), Port: 5353}
+)
+
+func openQuerySockets(ifaces []net.Interface) (*ipv4.PacketConn, *net.UDPConn, *ipv6.PacketConn, *net.UDPConn, error) {
+	addr4 := &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353}
+	l4, err := net.ListenUDP("udp4", addr4)
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("listen v4: %w", err)
+	}
+	v4 := ipv4.NewPacketConn(l4)
+	_ = v4.SetControlMessage(ipv4.FlagInterface|ipv4.FlagDst, true)
+	_ = v4.SetMulticastLoopback(true)
+	joined4 := false
+	for i := range ifaces {
+		ifc := ifaces[i]
+		if v4.JoinGroup(&ifc, &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251)}) == nil {
+			joined4 = true
+		}
+	}
+	var v6 *ipv6.PacketConn
+	var l6 *net.UDPConn
+	addr6 := &net.UDPAddr{IP: net.ParseIP("ff02::fb"), Port: 5353}
+	if l, err6 := net.ListenUDP("udp6", addr6); err6 == nil {
+		l6 = l
+		v6 = ipv6.NewPacketConn(l6)
+		_ = v6.SetControlMessage(ipv6.FlagInterface|ipv6.FlagDst, true)
+		_ = v6.SetMulticastLoopback(true)
+		for i := range ifaces {
+			ifc := ifaces[i]
+			_ = v6.JoinGroup(&ifc, &net.UDPAddr{IP: net.ParseIP("ff02::fb")})
+		}
+	}
+	if !joined4 && v6 == nil {
+		_ = l4.Close()
+		return nil, nil, nil, nil, errors.New("could not join multicast group")
+	}
+	return v4, l4, v6, l6, nil
+}
+
+func closeQuerySockets(v4 *ipv4.PacketConn, l4 *net.UDPConn, v6 *ipv6.PacketConn, l6 *net.UDPConn) {
+	if v4 != nil {
+		_ = v4.Close()
+	} else if l4 != nil {
+		_ = l4.Close()
+	}
+	if v6 != nil {
+		_ = v6.Close()
+	} else if l6 != nil {
+		_ = l6.Close()
+	}
+}
+
+// PortForRoom deterministically derives a UDP port from the room so the
+// receiver knows which port to dial without a second mDNS round-trip.
 //
-// We hash the code into the 50000-50999 range (1000 ports, far enough
-// above 49152 to avoid OS ephemeral port conflicts on most systems).
-//
-// Collisions across two concurrent sessions on the same LAN are rare
-// (1-in-1000). When they happen, the second sender's bind fails and the
-// LAN path returns ErrLANListenerFailed; the internet path keeps running
-// (sendpair.go always races the two) so the transfer still completes,
-// just without the same-LAN shortcut. A proper fix would require mDNS
-// service-browsing, which pion/mdns doesn't expose today.
-func PortForCode(code string, epoch int64) int {
-	return 50000 + int(binary.BigEndian.Uint16(derive(code, epoch)[16:18]))%1000
+// The room is hashed into the 50000-50999 range (1000 ports, far enough
+// above 49152 to avoid OS ephemeral port conflicts on most systems). The
+// hash is not a security boundary: the room is public to the server and the
+// LAN, and PAKE protects the transfer.
+func PortForRoom(room string) int {
+	sum := sha256.Sum256([]byte("fsend-lan-port-v1/" + room))
+	return 50000 + int(binary.BigEndian.Uint16(sum[:2]))%1000
 }
 
 // openMulticast creates the IPv4 and IPv6 multicast packet conns mDNS needs.

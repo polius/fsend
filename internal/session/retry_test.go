@@ -32,9 +32,10 @@ func newSignalingTestServer(t *testing.T) (*server.Server, string) {
 	return s, ts.URL
 }
 
+func matchTrue(context.Context, server.Candidate) (bool, error) { return true, nil }
+
 // JoinWithRetry must succeed when the sender Creates after the receiver
-// has already started polling — this is the race the retry exists to
-// paper over.
+// has already started polling — the race the retry exists to paper over.
 func TestJoinWithRetry_SucceedsWhenSenderArrivesLate(t *testing.T) {
 	_, baseURL := newSignalingTestServer(t)
 
@@ -50,7 +51,7 @@ func TestJoinWithRetry_SucceedsWhenSenderArrivesLate(t *testing.T) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		_, joinErr = JoinWithRetry(ctx, receiverClient, code, JoinOptions{Budget: 5 * time.Second})
+		joinErr = JoinWithRetry(ctx, receiverClient, code, JoinOptions{Budget: 5 * time.Second, Try: matchTrue})
 	}()
 
 	time.Sleep(500 * time.Millisecond)
@@ -69,7 +70,7 @@ func TestJoinWithRetry_GivesUpAfterBudget(t *testing.T) {
 	client := signaling.New(baseURL, "test")
 
 	start := time.Now()
-	_, err := JoinWithRetry(context.Background(), client, "abc-defg-jkm", JoinOptions{Budget: 500 * time.Millisecond})
+	err := JoinWithRetry(context.Background(), client, "abc-defg-jkm", JoinOptions{Budget: 500 * time.Millisecond, Try: matchTrue})
 	elapsed := time.Since(start)
 
 	if !errors.Is(err, fserrors.ErrCodeNotFound) {
@@ -83,7 +84,7 @@ func TestJoinWithRetry_GivesUpAfterBudget(t *testing.T) {
 func TestJoinWithRetry_NonRetriableErrorPropagatesImmediately(t *testing.T) {
 	client := signaling.New("http://127.0.0.1:1", "test")
 	start := time.Now()
-	_, err := JoinWithRetry(context.Background(), client, "abc-defg-jkm", JoinOptions{Budget: 6 * time.Second})
+	err := JoinWithRetry(context.Background(), client, "abc-defg-jkm", JoinOptions{Budget: 6 * time.Second, Try: matchTrue})
 	elapsed := time.Since(start)
 
 	if !errors.Is(err, fserrors.ErrServerUnreachable) {
@@ -107,7 +108,7 @@ func TestJoinWithRetry_RateLimitAfterNotFoundReportsNotFound(t *testing.T) {
 	client := signaling.New(ts.URL, "test")
 
 	start := time.Now()
-	_, err := JoinWithRetry(context.Background(), client, "abc-defg-jkm", JoinOptions{Budget: 30 * time.Second})
+	err := JoinWithRetry(context.Background(), client, "abc-defg-jkm", JoinOptions{Budget: 30 * time.Second, Try: matchTrue})
 
 	if !errors.Is(err, fserrors.ErrCodeNotFound) {
 		t.Errorf("expected ErrCodeNotFound when rate-limited after 404s, got %v", err)
@@ -126,106 +127,65 @@ func TestJoinWithRetry_ImmediateRateLimitPropagates(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	_, err := JoinWithRetry(context.Background(), signaling.New(ts.URL, "test"), "abc-defg-jkm", JoinOptions{Budget: 6 * time.Second})
+	err := JoinWithRetry(context.Background(), signaling.New(ts.URL, "test"), "abc-defg-jkm", JoinOptions{Budget: 6 * time.Second, Try: matchTrue})
 	if !errors.Is(err, fserrors.ErrRateLimited) {
 		t.Errorf("expected ErrRateLimited on first-attempt 429, got %v", err)
 	}
 }
 
-func TestJoinRace_ResumeRetriesWhenStaleSessionReplaced(t *testing.T) {
+// A room with a colliding sender whose PAKE does not match returns false
+// from Try; JoinRace retries within its budget and eventually gives up as
+// code-not-found rather than killing the sender.
+func TestJoinWithRetry_WrongCandidatesRetryThenNotFound(t *testing.T) {
 	_, baseURL := newSignalingTestServer(t)
-	senderClient := signaling.New(baseURL, "test")
-	deadReceiver := signaling.New(baseURL, "test")
-	receiverClient := signaling.New(baseURL, "test")
-	code := "abc-defg-jkm"
-
+	sender := signaling.New(baseURL, "test")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-
-	created, err := senderClient.Create(ctx, code)
-	if err != nil {
-		t.Fatalf("Create: %v", err)
+	if _, err := sender.Create(ctx, "abc-defg-jkm"); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := deadReceiver.Join(ctx, code); err != nil {
-		t.Fatalf("first Join: %v", err)
+	var tries int32
+	err := JoinWithRetry(ctx, signaling.New(baseURL, "test"), "abc-defg-jkm", JoinOptions{
+		Budget: 400 * time.Millisecond,
+		Try: func(context.Context, server.Candidate) (bool, error) {
+			atomic.AddInt32(&tries, 1)
+			return false, nil
+		},
+	})
+	if !errors.Is(err, fserrors.ErrCodeNotFound) {
+		t.Fatalf("err = %v, want ErrCodeNotFound", err)
 	}
-
-	var wg sync.WaitGroup
-	var joinErr error
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		_, joinErr = JoinWithRetry(ctx, receiverClient, code, JoinOptions{
-			Budget:       5 * time.Second,
-			RetryClaimed: true,
-		})
-	}()
-
-	time.Sleep(500 * time.Millisecond)
-	if err := senderClient.Delete(ctx, created.SessionID, created.RoleToken); err != nil {
-		t.Fatalf("Delete: %v", err)
-	}
-	if _, err := senderClient.Create(ctx, code); err != nil {
-		t.Fatalf("re-Create: %v", err)
-	}
-
-	wg.Wait()
-	if joinErr != nil {
-		t.Errorf("JoinWithRetry should have joined the replacement session, got %v", joinErr)
-	}
-}
-
-func TestJoinWithRetry_ClaimedCodeFailsFast(t *testing.T) {
-	_, baseURL := newSignalingTestServer(t)
-	senderClient := signaling.New(baseURL, "test")
-	firstReceiver := signaling.New(baseURL, "test")
-	code := "abc-defg-jkm"
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if _, err := senderClient.Create(ctx, code); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
-	if _, err := firstReceiver.Join(ctx, code); err != nil {
-		t.Fatalf("first Join: %v", err)
-	}
-
-	start := time.Now()
-	_, err := JoinWithRetry(ctx, signaling.New(baseURL, "test"), code, JoinOptions{Budget: 6 * time.Second})
-	if !errors.Is(err, fserrors.ErrCodeAlreadyClaimed) {
-		t.Errorf("expected ErrCodeAlreadyClaimed, got %v", err)
-	}
-	if d := time.Since(start); d > time.Second {
-		t.Errorf("claimed code took %v to fail, want immediate", d)
+	if got := atomic.LoadInt32(&tries); got < 2 {
+		t.Errorf("candidate tried %d times, want retries within budget", got)
 	}
 }
 
 func TestJoinRace_LANAnswerWins(t *testing.T) {
 	_, baseURL := newSignalingTestServer(t)
 	lan := make(chan LANResult, 1)
-	hit := &landisc.QueryResult{IP: net.IPv4(127, 0, 0, 1), Port: 50001}
+	hit := landisc.QueryResult{IP: net.IPv4(127, 0, 0, 1), Port: 50001}
 	go func() {
 		time.Sleep(300 * time.Millisecond)
-		lan <- LANResult{Query: hit}
+		lan <- LANResult{Results: []landisc.QueryResult{hit}}
 	}()
-	joined, q, err := JoinRace(context.Background(), signaling.New(baseURL, "test"), "abc-defg-jkm",
-		JoinOptions{Budget: 5 * time.Second, LAN: lan})
-	if err != nil || joined != nil || q != hit {
-		t.Fatalf("got joined=%v q=%v err=%v, want the LAN hit", joined, q, err)
+	got, err := JoinRace(context.Background(), signaling.New(baseURL, "test"), "abc-defg-jkm",
+		JoinOptions{Budget: 5 * time.Second, LAN: lan, Try: matchTrue})
+	if err != nil || len(got) != 1 || !got[0].IP.Equal(hit.IP) || got[0].Port != hit.Port {
+		t.Fatalf("got results=%v err=%v, want the LAN hit", got, err)
 	}
 }
 
 func TestJoinRace_UnreachableServerWaitsForLAN(t *testing.T) {
 	lan := make(chan LANResult, 1)
-	hit := &landisc.QueryResult{IP: net.IPv4(127, 0, 0, 1), Port: 50001}
+	hit := landisc.QueryResult{IP: net.IPv4(127, 0, 0, 1), Port: 50001}
 	go func() {
 		time.Sleep(200 * time.Millisecond)
-		lan <- LANResult{Query: hit}
+		lan <- LANResult{Results: []landisc.QueryResult{hit}}
 	}()
-	_, q, err := JoinRace(context.Background(), signaling.New("http://127.0.0.1:1", "test"), "abc-defg-jkm",
-		JoinOptions{Budget: 5 * time.Second, LAN: lan})
-	if err != nil || q != hit {
-		t.Fatalf("got q=%v err=%v, want the LAN hit", q, err)
+	got, err := JoinRace(context.Background(), signaling.New("http://127.0.0.1:1", "test"), "abc-defg-jkm",
+		JoinOptions{Budget: 5 * time.Second, LAN: lan, Try: matchTrue})
+	if err != nil || len(got) != 1 || !got[0].IP.Equal(hit.IP) || got[0].Port != hit.Port {
+		t.Fatalf("got results=%v err=%v, want the LAN hit", got, err)
 	}
 }
 
@@ -241,8 +201,9 @@ func TestJoinWithRetry_NotifiesWaitAndJoined(t *testing.T) {
 	var waits, joined int32
 	done := make(chan error, 1)
 	go func() {
-		_, err := JoinWithRetry(ctx, receiverClient, code, JoinOptions{
+		err := JoinWithRetry(ctx, receiverClient, code, JoinOptions{
 			Budget:   5 * time.Second,
+			Try:      matchTrue,
 			OnWait:   func() { atomic.AddInt32(&waits, 1) },
 			OnJoined: func() { atomic.AddInt32(&joined, 1) },
 		})
@@ -278,7 +239,7 @@ func TestWaitForReceiver_RetriesTransientFailures(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	resp, err := WaitForReceiver(context.Background(), signaling.New(ts.URL, "test"), "abc-defg-jkm",
+	resp, err := WaitForReceiver(context.Background(), signaling.New(ts.URL, "test"), "s1", "tok",
 		WaitOptions{RetryStep: 2 * time.Millisecond, MaxDelay: 5 * time.Millisecond, MaxConsecFails: 6})
 	if err != nil || resp == nil {
 		t.Fatalf("expected pairing to survive transient failures, got resp=%v err=%v", resp, err)
@@ -297,7 +258,7 @@ func TestWaitForReceiver_GivesUpAfterConsecutiveFailures(t *testing.T) {
 	defer ts.Close()
 
 	const maxFails = 6
-	_, err := WaitForReceiver(context.Background(), signaling.New(ts.URL, "test"), "abc-defg-jkm",
+	_, err := WaitForReceiver(context.Background(), signaling.New(ts.URL, "test"), "s1", "tok",
 		WaitOptions{RetryStep: 2 * time.Millisecond, MaxDelay: 5 * time.Millisecond, MaxConsecFails: maxFails})
 	if err == nil {
 		t.Fatal("expected an error from a persistently failing server")
@@ -313,7 +274,7 @@ func TestWaitForReceiver_SessionReapedSurfacesExpired(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	_, err := WaitForReceiver(context.Background(), signaling.New(ts.URL, "test"), "abc-defg-jkm", WaitOptions{})
+	_, err := WaitForReceiver(context.Background(), signaling.New(ts.URL, "test"), "s1", "tok", WaitOptions{})
 	if !errors.Is(err, fserrors.ErrSessionExpired) {
 		t.Errorf("expected ErrSessionExpired for a reaped session, got %v", err)
 	}
@@ -333,7 +294,7 @@ func TestWaitForReceiver_PersistentKeepsPolling(t *testing.T) {
 	defer ts.Close()
 
 	var downs int32
-	resp, err := WaitForReceiver(context.Background(), signaling.New(ts.URL, "test"), "abc-defg-jkm",
+	resp, err := WaitForReceiver(context.Background(), signaling.New(ts.URL, "test"), "s1", "tok",
 		WaitOptions{
 			RetryStep:      2 * time.Millisecond,
 			MaxDelay:       5 * time.Millisecond,
@@ -352,7 +313,7 @@ func TestCreateWithRetry_RecoversAfterOutage(t *testing.T) {
 	var calls int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if atomic.AddInt32(&calls, 1) <= 3 {
-			w.WriteHeader(http.StatusServiceUnavailable)
+			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

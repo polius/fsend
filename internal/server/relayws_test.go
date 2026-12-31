@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -26,12 +25,10 @@ func newRelayWSServer(t *testing.T, password string) (ts *httptest.Server, sessi
 	if password != "" {
 		return ts, "", "", ""
 	}
-	cr := createSession(t, ts.URL, testSlot)
-	jresp := postJSON(t, ts.URL+"/v1/session/"+testSlot+"/join", JoinSessionRequest{})
-	defer jresp.Body.Close()
-	var jr JoinSessionResponse
-	if err := json.NewDecoder(jresp.Body).Decode(&jr); err != nil {
-		t.Fatal(err)
+	cr := createSession(t, ts.URL, testRoom)
+	status, jr := pairSession(t, ts.URL, cr.SessionID, "n1")
+	if status != 200 {
+		t.Fatalf("pair status = %d", status)
 	}
 	return ts, cr.SessionID, cr.RoleToken, jr.RoleToken
 }
@@ -48,7 +45,7 @@ func TestRelayAllocate_AdvertisesTCPFallback(t *testing.T) {
 	s.WithRelay(&fakeRelay{tok: relay.Token{1}}, 443)
 	ts2 := httptest.NewServer(s.Handler())
 	defer ts2.Close()
-	cr := createSession(t, ts2.URL, testSlot)
+	cr := createSession(t, ts2.URL, testRoom)
 	if _, body := postRelayAllocate(t, ts2.URL, cr.SessionID, cr.RoleToken); body.TCPFallback {
 		t.Error("tcp_fallback advertised by a relay without a WebSocket side")
 	}
@@ -93,11 +90,11 @@ func TestRelayWS_OutlivesReadTimeout(t *testing.T) {
 	ts.Start()
 	defer ts.Close()
 
-	cr := createSession(t, ts.URL, testSlot)
-	jresp := postJSON(t, ts.URL+"/v1/session/"+testSlot+"/join", JoinSessionRequest{})
-	var jr JoinSessionResponse
-	_ = json.NewDecoder(jresp.Body).Decode(&jr)
-	jresp.Body.Close()
+	cr := createSession(t, ts.URL, testRoom)
+	status, jr := pairSession(t, ts.URL, cr.SessionID, "n1")
+	if status != 200 {
+		t.Fatalf("pair status = %d", status)
+	}
 	_, body := postRelayAllocate(t, ts.URL, cr.SessionID, cr.RoleToken)
 	tok, _ := relay.ParseToken(body.SessionToken)
 

@@ -11,25 +11,23 @@ import (
 
 // CreateSessionRequest is the body of POST /v1/session.
 //
-// Slot is required: the argon2id-stretched lookup key the client derives
-// from its locally-generated code (internal/code.Slot). The raw code
-// never reaches the server — it is the PAKE secret, and a server that
-// knew it could MITM the transfer. The server only matches the two
-// peers that derived the same slot.
+// Room is required: the first four letters of the share code (see
+// internal/code.Split). The server never sees the remaining six letters:
+// those are the PAKE secret. Multiple senders may wait in one room; the
+// receiver gets the candidate list and tries its secret against each.
 type CreateSessionRequest struct {
 	ClientVersion string `json:"client_version"`
-	Slot          string `json:"slot"`
+	Room          string `json:"room"`
 }
 
 // CreateSessionResponse is the success body of POST /v1/session.
 //
-// There is no code (or slot) field: the client generated the code and
+// There is no code (or room) field: the client generated the code and
 // owns it; the server has nothing to add.
 //
 // RoleToken is an opaque bearer credential the sender includes on
-// subsequent /candidates calls so the server can route candidate batches
-// to the right side without relying on source IP. Without this, two
-// peers behind the same NAT can't disambiguate.
+// subsequent /wait, /release and /candidates calls so the server can
+// authenticate the caller without relying on source IP.
 type CreateSessionResponse struct {
 	SessionID      string   `json:"session_id"`
 	IceCredentials IceCreds `json:"ice_credentials"`
@@ -37,7 +35,7 @@ type CreateSessionResponse struct {
 	ServerVersion  string   `json:"server_version"`
 	RoleToken      string   `json:"role_token"`
 	// RelayAddr is the server-wide STUN/relay address, so the client can
-	// gather srflx candidates without allocating a slot. Empty if no relay.
+	// gather srflx candidates without allocating a relay slot. Empty if no relay.
 	RelayAddr string `json:"relay_addr,omitempty"`
 	// RelayForwardingDisabled: relay answers STUN but won't carry data, so a
 	// client whose ICE fails fails fast instead of a doomed alloc. omitempty:
@@ -45,10 +43,33 @@ type CreateSessionResponse struct {
 	RelayForwardingDisabled bool `json:"relay_forwarding_disabled,omitempty"`
 }
 
-// JoinSessionRequest is the body of POST /v1/session/<slot>/join.
+// JoinRoomRequest is the body of POST /v1/session/<room>/join. It asks
+// for the waiting candidates in a room without pairing with any of them.
+type JoinRoomRequest struct {
+	ClientVersion string `json:"client_version"`
+}
+
+// Candidate is one waiting sender in a room. The receiver gets the sender's
+// session ID and ICE credentials, pairs with one candidate at a time, and
+// runs the PAKE with its secret; a mismatch releases the candidate without
+// killing the sender.
+type Candidate struct {
+	SessionID      string   `json:"session_id"`
+	IceCredentials IceCreds `json:"ice_credentials"`
+}
+
+// JoinRoomResponse is the success body of POST /v1/session/<room>/join.
+type JoinRoomResponse struct {
+	Candidates []Candidate `json:"candidates"`
+	// RelayAddr / RelayForwardingDisabled: see CreateSessionResponse.
+	RelayAddr               string `json:"relay_addr,omitempty"`
+	RelayForwardingDisabled bool   `json:"relay_forwarding_disabled,omitempty"`
+}
+
+// JoinSessionRequest is the body of POST /v1/session/<id>/pair.
 type JoinSessionRequest struct {
 	ClientVersion string `json:"client_version"`
-	// Nonce, when set, makes the join idempotent: a retry carrying the
+	// Nonce, when set, makes the pair idempotent: a retry carrying the
 	// same nonce after a lost response gets the same answer again instead
 	// of 409 "already paired". Random, at most MaxJoinNonceLen chars.
 	Nonce string `json:"nonce,omitempty"`
@@ -57,7 +78,7 @@ type JoinSessionRequest struct {
 // MaxJoinNonceLen bounds JoinSessionRequest.Nonce.
 const MaxJoinNonceLen = 64
 
-// JoinSessionResponse is the success body of POST /v1/session/<slot>/join.
+// JoinSessionResponse is the success body of POST /v1/session/<id>/pair.
 type JoinSessionResponse struct {
 	SessionID          string   `json:"session_id"`
 	PeerIceCredentials IceCreds `json:"peer_ice_credentials"`
@@ -68,15 +89,35 @@ type JoinSessionResponse struct {
 	RelayForwardingDisabled bool   `json:"relay_forwarding_disabled,omitempty"`
 }
 
-// WaitRequest is the body of POST /v1/session/<slot>/wait. It carries no
-// fields today — the slot in the path and the sender's role token (bearer)
-// are the only inputs — but is kept as a named type so the wire shape has
-// somewhere to grow.
+// WaitRequest is the body of POST /v1/session/<id>/wait. It carries no
+// fields — the session in the path and the sender's role token (bearer)
+// are the only inputs.
 type WaitRequest struct{}
 
 // WaitResponse is the body the sender sees once a receiver pairs.
 type WaitResponse struct {
 	PeerIceCredentials IceCreds `json:"peer_ice_credentials"`
+}
+
+// SessionStateResponse is the body of GET /v1/session/<id>/state, used by
+// the sender's disconnect watcher while it is accepting a receiver's QUIC
+// connection. State is "waiting" or "paired"; PeerUfrag is the paired
+// receiver's ICE ufrag so the sender can tell its current pairing from a
+// newer candidate that paired after a release.
+type SessionStateResponse struct {
+	State     string `json:"state"`
+	PeerUfrag string `json:"peer_ufrag,omitempty"`
+}
+
+// ReleaseRequest is the body of POST /v1/session/<id>/release.
+// A sender uses it after a failed PAKE to return its session to the room;
+// a receiver uses it when a candidate trial fails before the sender does.
+type ReleaseRequest struct {
+	// PeerUfrag, when set by the sender, makes the release conditional:
+	// only the pairing whose receiver ICE ufrag matches is released. A late
+	// sender reacting to a stale candidate must not tear down a newer
+	// receiver that paired the same session in the meantime.
+	PeerUfrag string `json:"peer_ufrag,omitempty"`
 }
 
 // CandidatesPushRequest is the body of POST /v1/session/<id>/candidates.
@@ -162,13 +203,16 @@ type IceCreds struct {
 
 // internal: a session lives in the server's in-memory table.
 //
+// RoomKey is the 4-letter room encoded as a dense uint32 (code.RoomKey).
+// The full share code never reaches the server; only the room does.
+//
 // SenderRateKey / ReceiverRateKey are the rate-limit identities (raw v4, /64 for v6) — they're what
 // indexes ipCounts and ipBucket, and they're stored separately so the
 // decrement on session teardown lands on the same map key the
 // increment used.
 type session struct {
 	ID              string
-	Slot            string // argon2id stretch of the code — the server never holds the code itself
+	RoomKey         uint32
 	SenderRateKey   string
 	SenderICE       IceCreds
 	SenderToken     string
@@ -176,7 +220,7 @@ type session struct {
 	ReceiverICE     IceCreds
 	ReceiverToken   string
 	ReceiverNonce   string // JoinSessionRequest.Nonce of the receiver that paired
-	State           string // "waiting" | "paired" | "complete"
+	State           string // "waiting" | "paired"
 	CreatedAt       time.Time
 	PairedAt        time.Time
 	// LastSeen is touched by the sender's /wait long-poll (recurs every

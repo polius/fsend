@@ -86,9 +86,13 @@ func newRelayFixture(t *testing.T, withWS bool) *relayFixture {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	joined, err := client.Join(context.Background(), created.Code)
+	room, err := client.JoinRoom(context.Background(), created.Code)
+	if err != nil || len(room.Candidates) != 1 {
+		t.Fatalf("JoinRoom: %v %+v", err, room)
+	}
+	joined, err := client.Pair(context.Background(), room.Candidates[0].SessionID)
 	if err != nil {
-		t.Fatalf("Join: %v", err)
+		t.Fatalf("Pair: %v", err)
 	}
 	return &relayFixture{client: client, realUDP: udp.LocalAddr().String(), sender: created, receiver: joined,
 		wsOpens: &wsOpens, wsFirst: &wsFirst, opts: opts}

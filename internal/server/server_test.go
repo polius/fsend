@@ -68,18 +68,28 @@ func setClientHeaders(req *http.Request) {
 	req.Header.Set(ProtocolHeader, strconv.Itoa(int(wire.ProtocolVersion)))
 }
 
-// Slots are opaque to the server (any 32 lowercase hex chars), so the
-// tests use fixed literals instead of paying the argon2id derivation.
+// Rooms are public 4-letter values; tests use fixed literals.
 const (
-	testSlot  = "0123456789abcdef0123456789abcdef"
-	testSlot2 = "fedcba9876543210fedcba9876543210"
+	testRoom  = "abcd"
+	testRoom2 = "efgh"
 )
 
-// createSession POSTs /v1/session with the given slot and decodes the
+// roomFor returns a distinct valid room for each small index.
+func roomFor(i int) string {
+	alphabet := "abcdefghjkmnpqrstuvwxyz"
+	var b [4]byte
+	for j := 3; j >= 0; j-- {
+		b[j] = alphabet[i%len(alphabet)]
+		i /= len(alphabet)
+	}
+	return string(b[:])
+}
+
+// createSession POSTs /v1/session with the given room and decodes the
 // response. Fails the test on any non-200.
-func createSession(t *testing.T, baseURL, slot string) CreateSessionResponse {
+func createSession(t *testing.T, baseURL, room string) CreateSessionResponse {
 	t.Helper()
-	resp := postJSON(t, baseURL+"/v1/session", CreateSessionRequest{ClientVersion: "test", Slot: slot})
+	resp := postJSON(t, baseURL+"/v1/session", CreateSessionRequest{ClientVersion: "test", Room: room})
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
 		t.Fatalf("create status = %d", resp.StatusCode)
@@ -91,9 +101,38 @@ func createSession(t *testing.T, baseURL, slot string) CreateSessionResponse {
 	return body
 }
 
+// joinRoom POSTs the room lookup and decodes its candidate list.
+func joinRoom(t *testing.T, baseURL, room string) JoinRoomResponse {
+	t.Helper()
+	resp := postJSON(t, baseURL+"/v1/session/"+room+"/join", JoinRoomRequest{ClientVersion: "test"})
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("join room status = %d", resp.StatusCode)
+	}
+	var out JoinRoomResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// pairSession claims a candidate session with a fresh nonce.
+func pairSession(t *testing.T, baseURL, sessionID, nonce string) (int, JoinSessionResponse) {
+	t.Helper()
+	resp := postJSON(t, baseURL+"/v1/session/"+sessionID+"/pair", JoinSessionRequest{ClientVersion: "test", Nonce: nonce})
+	defer func() { _ = resp.Body.Close() }()
+	var out JoinSessionResponse
+	if resp.StatusCode == 200 {
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return resp.StatusCode, out
+}
+
 func TestCreateSession_HappyPath(t *testing.T) {
 	srv := newTestServer(t)
-	body := createSession(t, srv.URL, testSlot)
+	body := createSession(t, srv.URL, testRoom)
 	if body.SessionID == "" {
 		t.Error("expected non-empty session_id")
 	}
@@ -102,22 +141,22 @@ func TestCreateSession_HappyPath(t *testing.T) {
 	}
 }
 
-// Create requires a well-formed client-derived slot. There is no
-// server-side code generation to fall back to — the client owns the
-// code, the server only ever sees the argon2id slot.
-func TestCreateSession_RejectsMissingOrMalformedSlot(t *testing.T) {
+// Create requires a well-formed 4-letter room. The six-letter PAKE secret
+// never reaches the server.
+func TestCreateSession_RejectsMissingOrMalformedRoom(t *testing.T) {
 	srv := newTestServer(t)
 	for _, tc := range []struct {
 		name string
-		slot string
+		room string
 	}{
 		{"missing", ""},
-		{"raw code instead of slot", "abc-defg-jkm"},
-		{"too short", "0123456789abcdef"},
-		{"bad alphabet", "0123456789abcdefXX23456789abcdef"},
+		{"full code instead of room", "abc-defg-jkm"},
+		{"too short", "abc"},
+		{"bad alphabet", "abco"},
+		{"uppercase", "ABCD"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			resp := postJSON(t, srv.URL+"/v1/session", CreateSessionRequest{Slot: tc.slot})
+			resp := postJSON(t, srv.URL+"/v1/session", CreateSessionRequest{Room: tc.room})
 			defer resp.Body.Close()
 			if resp.StatusCode != 400 {
 				t.Errorf("status = %d, want 400", resp.StatusCode)
@@ -126,37 +165,39 @@ func TestCreateSession_RejectsMissingOrMalformedSlot(t *testing.T) {
 	}
 }
 
-// A taken slot is a 409 — the client regenerates a fresh code+slot and
-// retries. The server must never silently re-key the session: it has no
-// code to offer, and the client has already shown one to the user.
-func TestCreateSession_TakenSlotConflicts(t *testing.T) {
+// Multiple senders can wait in the same room; the room lookup returns a
+// shuffled candidate list rather than rejecting a collision.
+func TestCreateSession_MultipleWaitersSameRoom(t *testing.T) {
 	srv := newTestServer(t)
-	_ = createSession(t, srv.URL, testSlot)
-
-	second := postJSON(t, srv.URL+"/v1/session", CreateSessionRequest{Slot: testSlot})
-	defer second.Body.Close()
-	if second.StatusCode != 409 {
-		t.Errorf("duplicate slot: status = %d, want 409", second.StatusCode)
+	a := createSession(t, srv.URL, testRoom)
+	b := createSession(t, srv.URL, testRoom)
+	if a.SessionID == b.SessionID {
+		t.Fatal("two create calls returned the same session ID")
 	}
-
-	// A different slot still goes through.
-	_ = createSession(t, srv.URL, testSlot2)
+	cands := joinRoom(t, srv.URL, testRoom).Candidates
+	if len(cands) != 2 {
+		t.Fatalf("candidates = %d, want 2", len(cands))
+	}
+	ids := map[string]bool{cands[0].SessionID: true, cands[1].SessionID: true}
+	if !ids[a.SessionID] || !ids[b.SessionID] {
+		t.Errorf("candidate IDs %v do not match created %q and %q", ids, a.SessionID, b.SessionID)
+	}
 }
 
 func TestJoin_HappyPath(t *testing.T) {
 	srv := newTestServer(t)
-	create := createSession(t, srv.URL, testSlot)
+	create := createSession(t, srv.URL, testRoom)
 
-	// Receiver joins via the same slot (derived from the same code).
-	joinResp := postJSON(t, srv.URL+"/v1/session/"+testSlot+"/join", JoinSessionRequest{})
-	defer joinResp.Body.Close()
-	if joinResp.StatusCode != 200 {
-		t.Fatalf("join status = %d", joinResp.StatusCode)
+	cands := joinRoom(t, srv.URL, testRoom).Candidates
+	if len(cands) != 1 || cands[0].SessionID != create.SessionID {
+		t.Fatalf("candidates = %+v, want the created session %q", cands, create.SessionID)
 	}
-	var join JoinSessionResponse
-	_ = json.NewDecoder(joinResp.Body).Decode(&join)
-	if join.SessionID != create.SessionID {
-		t.Errorf("session id mismatch: %q vs %q", join.SessionID, create.SessionID)
+	status, pair := pairSession(t, srv.URL, create.SessionID, "n1")
+	if status != 200 {
+		t.Fatalf("pair status = %d", status)
+	}
+	if pair.SessionID != create.SessionID {
+		t.Errorf("session id mismatch: %q vs %q", pair.SessionID, create.SessionID)
 	}
 }
 
@@ -170,19 +211,23 @@ func TestCreateAndJoin_AdvertiseRelayAddr(t *testing.T) {
 		ts := httptest.NewServer(s.Handler())
 		defer ts.Close()
 
-		create := createSession(t, ts.URL, testSlot)
+		create := createSession(t, ts.URL, testRoom)
 		if !strings.HasSuffix(create.RelayAddr, ":9999") {
 			t.Errorf("create relay_addr = %q, want host:9999", create.RelayAddr)
 		}
 		if create.RelayForwardingDisabled {
 			t.Error("relay_forwarding_disabled should be false when forwarding is on")
 		}
-		joinResp := postJSON(t, ts.URL+"/v1/session/"+testSlot+"/join", JoinSessionRequest{})
-		defer joinResp.Body.Close()
-		var join JoinSessionResponse
-		_ = json.NewDecoder(joinResp.Body).Decode(&join)
-		if !strings.HasSuffix(join.RelayAddr, ":9999") {
-			t.Errorf("join relay_addr = %q, want host:9999", join.RelayAddr)
+		roomResp := postJSON(t, ts.URL+"/v1/session/"+testRoom+"/join", JoinRoomRequest{})
+		var roomBody JoinRoomResponse
+		_ = json.NewDecoder(roomResp.Body).Decode(&roomBody)
+		roomResp.Body.Close()
+		if !strings.HasSuffix(roomBody.RelayAddr, ":9999") {
+			t.Errorf("room join relay_addr = %q, want host:9999", roomBody.RelayAddr)
+		}
+		status, join := pairSession(t, ts.URL, create.SessionID, "n1")
+		if status != 200 || !strings.HasSuffix(join.RelayAddr, ":9999") {
+			t.Errorf("pair status=%d relay_addr = %q, want host:9999", status, join.RelayAddr)
 		}
 	})
 	t.Run("relay forwarding disabled", func(t *testing.T) {
@@ -191,7 +236,7 @@ func TestCreateAndJoin_AdvertiseRelayAddr(t *testing.T) {
 		ts := httptest.NewServer(s.Handler())
 		defer ts.Close()
 
-		create := createSession(t, ts.URL, testSlot)
+		create := createSession(t, ts.URL, testRoom)
 		if create.RelayAddr == "" {
 			t.Error("relay_addr must still be set in STUN-only mode (it's the STUN server)")
 		}
@@ -201,7 +246,7 @@ func TestCreateAndJoin_AdvertiseRelayAddr(t *testing.T) {
 	})
 	t.Run("no relay", func(t *testing.T) {
 		srv := newTestServer(t)
-		if got := createSession(t, srv.URL, testSlot).RelayAddr; got != "" {
+		if got := createSession(t, srv.URL, testRoom).RelayAddr; got != "" {
 			t.Errorf("relay_addr = %q, want empty when no relay wired", got)
 		}
 	})
@@ -209,7 +254,7 @@ func TestCreateAndJoin_AdvertiseRelayAddr(t *testing.T) {
 
 func TestJoin_NotFound(t *testing.T) {
 	srv := newTestServer(t)
-	resp := postJSON(t, srv.URL+"/v1/session/"+testSlot+"/join", JoinSessionRequest{})
+	resp := postJSON(t, srv.URL+"/v1/session/"+testRoom+"/join", JoinRoomRequest{})
 	defer resp.Body.Close()
 	if resp.StatusCode != 404 {
 		t.Errorf("expected 404, got %d", resp.StatusCode)
@@ -218,20 +263,18 @@ func TestJoin_NotFound(t *testing.T) {
 
 func TestJoin_AlreadyClaimed(t *testing.T) {
 	srv := newTestServer(t)
-	_ = createSession(t, srv.URL, testSlot)
-
-	r1 := postJSON(t, srv.URL+"/v1/session/"+testSlot+"/join", JoinSessionRequest{})
-	r1.Body.Close()
-	r2 := postJSON(t, srv.URL+"/v1/session/"+testSlot+"/join", JoinSessionRequest{})
-	defer r2.Body.Close()
-	if r2.StatusCode != 409 {
-		t.Errorf("expected 409 on second join, got %d", r2.StatusCode)
+	created := createSession(t, srv.URL, testRoom)
+	if code, _ := pairSession(t, srv.URL, created.SessionID, "n1"); code != 200 {
+		t.Fatalf("first pair = %d", code)
+	}
+	if code, _ := pairSession(t, srv.URL, created.SessionID, "n2"); code != 409 {
+		t.Errorf("second pair = %d, want 409", code)
 	}
 }
 
 func TestWait_PairedReleases(t *testing.T) {
 	srv := newTestServer(t)
-	created := createSession(t, srv.URL, testSlot)
+	created := createSession(t, srv.URL, testRoom)
 
 	// Sender starts waiting in a goroutine.
 	var wg sync.WaitGroup
@@ -239,15 +282,16 @@ func TestWait_PairedReleases(t *testing.T) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		resp := postJSONAuth(t, srv.URL+"/v1/session/"+testSlot+"/wait", WaitRequest{}, created.RoleToken)
+		resp := postJSONAuth(t, srv.URL+"/v1/session/"+created.SessionID+"/wait", WaitRequest{}, created.RoleToken)
 		defer resp.Body.Close()
 		waitStatus = resp.StatusCode
 	}()
 	time.Sleep(50 * time.Millisecond) // ensure waiter is parked
 
-	// Receiver joins → wakeup.
-	jr := postJSON(t, srv.URL+"/v1/session/"+testSlot+"/join", JoinSessionRequest{})
-	jr.Body.Close()
+	// Receiver pairs → wakeup.
+	if code, _ := pairSession(t, srv.URL, created.SessionID, "n1"); code != 200 {
+		t.Fatalf("pair = %d", code)
+	}
 
 	wg.Wait()
 	if waitStatus != 200 {
@@ -257,9 +301,9 @@ func TestWait_PairedReleases(t *testing.T) {
 
 func TestWait_Timeout(t *testing.T) {
 	srv := newTestServer(t)
-	created := createSession(t, srv.URL, testSlot)
+	created := createSession(t, srv.URL, testRoom)
 
-	resp := postJSONAuth(t, srv.URL+"/v1/session/"+testSlot+"/wait", WaitRequest{}, created.RoleToken)
+	resp := postJSONAuth(t, srv.URL+"/v1/session/"+created.SessionID+"/wait", WaitRequest{}, created.RoleToken)
 	defer resp.Body.Close()
 	// LongPollTimeout in test is 500ms.
 	if resp.StatusCode != 204 {
@@ -284,7 +328,7 @@ func TestWait_UnknownSlotIsRateLimited(t *testing.T) {
 
 	notFound, throttled := 0, 0
 	for i := 0; i < 6; i++ {
-		resp := postJSON(t, srv.URL+"/v1/session/"+testSlot+"/wait", WaitRequest{})
+		resp := postJSON(t, srv.URL+"/v1/session/unknown-session-id/wait", WaitRequest{})
 		_ = resp.Body.Close()
 		switch resp.StatusCode {
 		case 404:
@@ -310,16 +354,16 @@ func TestWaitRateLimit_PollCadenceStaysUnderBudget(t *testing.T) {
 	const senders = 5                          // MaxSessionsPerIP default — worst legitimate case
 	now := time.Now()
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.limitMu.Lock()
+	defer s.limitMu.Unlock()
 	for i := 0; i < senders; i++ {
-		if !s.allowNewSession("1.2.3.4", now) {
+		if !s.allowNewSessionLocked("1.2.3.4", now) {
 			t.Fatalf("create #%d throttled", i+1)
 		}
 	}
 	for elapsed := time.Duration(0); elapsed < time.Hour; elapsed += s.cfg.LongPollTimeout {
 		for i := 0; i < senders; i++ {
-			if !s.allowNewSession("1.2.3.4", now.Add(elapsed)) {
+			if !s.allowNewSessionLocked("1.2.3.4", now.Add(elapsed)) {
 				t.Fatalf("wait poll at +%v throttled — legitimate cadence must never 429", elapsed)
 			}
 		}
@@ -387,12 +431,12 @@ func TestRoot(t *testing.T) {
 func TestCandidates_RoutedByRoleToken(t *testing.T) {
 	srv := newTestServer(t)
 
-	c := createSession(t, srv.URL, testSlot)
+	c := createSession(t, srv.URL, testRoom)
 
-	jResp := postJSON(t, srv.URL+"/v1/session/"+testSlot+"/join", JoinSessionRequest{})
-	defer jResp.Body.Close()
-	var j JoinSessionResponse
-	_ = json.NewDecoder(jResp.Body).Decode(&j)
+	status, j := pairSession(t, srv.URL, c.SessionID, "n1")
+	if status != 200 {
+		t.Fatalf("pair status = %d", status)
+	}
 
 	push := func(token, candidate string) int {
 		body, _ := json.Marshal(CandidatesPushRequest{Candidates: []string{candidate}})
@@ -453,12 +497,12 @@ func TestCandidates_RoutedByRoleToken(t *testing.T) {
 func TestPullCandidates_NegativeSince(t *testing.T) {
 	srv := newTestServer(t)
 
-	c := createSession(t, srv.URL, testSlot)
+	c := createSession(t, srv.URL, testRoom)
 
-	jResp := postJSON(t, srv.URL+"/v1/session/"+testSlot+"/join", JoinSessionRequest{})
-	defer jResp.Body.Close()
-	var j JoinSessionResponse
-	_ = json.NewDecoder(jResp.Body).Decode(&j)
+	status, j := pairSession(t, srv.URL, c.SessionID, "n1")
+	if status != 200 {
+		t.Fatalf("pair status = %d", status)
+	}
 
 	body, _ := json.Marshal(CandidatesPushRequest{Candidates: []string{"receiver-cand-1"}})
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/session/"+c.SessionID+"/candidates", bytes.NewReader(body))
@@ -489,7 +533,7 @@ func TestPullCandidates_NegativeSince(t *testing.T) {
 
 func TestDeleteSession(t *testing.T) {
 	srv := newTestServer(t)
-	c := createSession(t, srv.URL, testSlot)
+	c := createSession(t, srv.URL, testRoom)
 
 	// Delete without the role token must be rejected.
 	noTok, _ := http.NewRequest(http.MethodDelete, srv.URL+"/v1/session/"+c.SessionID, nil)
@@ -513,8 +557,8 @@ func TestDeleteSession(t *testing.T) {
 		t.Errorf("delete status = %d", resp.StatusCode)
 	}
 
-	// Joining the deleted session should 404.
-	jr := postJSON(t, srv.URL+"/v1/session/"+testSlot+"/join", JoinSessionRequest{})
+	// Looking up the deleted session's room should 404.
+	jr := postJSON(t, srv.URL+"/v1/session/"+testRoom+"/join", JoinRoomRequest{})
 	defer jr.Body.Close()
 	if jr.StatusCode != 404 {
 		t.Errorf("expected 404 after delete, got %d", jr.StatusCode)
@@ -538,7 +582,7 @@ func TestServerPassword_Gate(t *testing.T) {
 
 	post := func(t *testing.T, path string, header string) int {
 		t.Helper()
-		body, _ := json.Marshal(CreateSessionRequest{Slot: testSlot})
+		body, _ := json.Marshal(CreateSessionRequest{Room: testRoom})
 		req, _ := http.NewRequest(http.MethodPost, srv.URL+path, bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		setClientHeaders(req)
@@ -579,7 +623,7 @@ func TestServerPassword_Gate(t *testing.T) {
 // must not accidentally require auth after this feature lands.
 func TestServerPassword_OpenByDefault(t *testing.T) {
 	srv := newTestServer(t) // no ServerPassword set
-	resp := postJSON(t, srv.URL+"/v1/session", CreateSessionRequest{Slot: testSlot})
+	resp := postJSON(t, srv.URL+"/v1/session", CreateSessionRequest{Room: testRoom})
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
 		t.Errorf("open server: status = %d, want 200", resp.StatusCode)
@@ -672,7 +716,7 @@ func TestRelayStatus_IncludesConfiguredLimits(t *testing.T) {
 
 			// Pair: create a session and allocate the relay token so
 			// /relay/status has a token to look up.
-			cr := createSession(t, ts.URL, testSlot)
+			cr := createSession(t, ts.URL, testRoom)
 			req, _ := http.NewRequest(http.MethodPost, ts.URL+"/v1/relay/allocate",
 				bytes.NewReader(mustJSON(t, RelayAllocateRequest{SessionID: cr.SessionID})))
 			req.Header.Set("Content-Type", "application/json")
@@ -727,7 +771,7 @@ func TestRelayAllocate_BudgetExhausted(t *testing.T) {
 	ts := httptest.NewServer(s.Handler())
 	defer ts.Close()
 
-	cr := createSession(t, ts.URL, testSlot)
+	cr := createSession(t, ts.URL, testRoom)
 	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/v1/relay/allocate",
 		bytes.NewReader(mustJSON(t, RelayAllocateRequest{SessionID: cr.SessionID})))
 	req.Header.Set("Content-Type", "application/json")
@@ -769,13 +813,11 @@ func TestRelayAllocate_BothPeersReuseToken(t *testing.T) {
 	ts := httptest.NewServer(s.Handler())
 	defer ts.Close()
 
-	cr := createSession(t, ts.URL, testSlot)
-	jresp := postJSON(t, ts.URL+"/v1/session/"+testSlot+"/join", JoinSessionRequest{})
-	var jr JoinSessionResponse
-	if err := json.NewDecoder(jresp.Body).Decode(&jr); err != nil {
-		t.Fatal(err)
+	cr := createSession(t, ts.URL, testRoom)
+	status, jr := pairSession(t, ts.URL, cr.SessionID, "n1")
+	if status != 200 {
+		t.Fatalf("pair status = %d", status)
 	}
-	jresp.Body.Close()
 
 	sStatus, sBody := postRelayAllocate(t, ts.URL, cr.SessionID, cr.RoleToken)
 	rStatus, rBody := postRelayAllocate(t, ts.URL, jr.SessionID, jr.RoleToken)
@@ -842,7 +884,7 @@ func TestRelayAllocate_ForwardingDisabledFlag(t *testing.T) {
 			ts := httptest.NewServer(s.Handler())
 			defer ts.Close()
 
-			cr := createSession(t, ts.URL, testSlot)
+			cr := createSession(t, ts.URL, testRoom)
 			req, _ := http.NewRequest(http.MethodPost, ts.URL+"/v1/relay/allocate",
 				bytes.NewReader(mustJSON(t, RelayAllocateRequest{SessionID: cr.SessionID})))
 			req.Header.Set("Content-Type", "application/json")
@@ -882,7 +924,7 @@ func TestRelayStatus_RequiresRoleToken(t *testing.T) {
 	ts := httptest.NewServer(s.Handler())
 	defer ts.Close()
 
-	cr := createSession(t, ts.URL, testSlot)
+	cr := createSession(t, ts.URL, testRoom)
 	allocReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/v1/relay/allocate",
 		bytes.NewReader(mustJSON(t, RelayAllocateRequest{SessionID: cr.SessionID})))
 	allocReq.Header.Set("Authorization", "Bearer "+cr.RoleToken)
@@ -987,7 +1029,7 @@ func TestRateLimit_V6BypassClosed(t *testing.T) {
 		// what bites, not a slot collision.
 		code := postCreateDirect(t, h,
 			"[2001:db8:abcd:1234::"+itoaHex(i+1)+"]:443",
-			fmt.Sprintf("%032x", i+1))
+			roomFor(i+1))
 		switch code {
 		case 200:
 			ok++
@@ -1008,10 +1050,10 @@ func TestRateLimit_V6BypassClosed(t *testing.T) {
 // postCreateDirect drives the create handler with a forged RemoteAddr —
 // the only way to vary the source address across requests, since clientIP
 // keys on the connection peer rather than spoofable headers.
-func postCreateDirect(t *testing.T, h http.Handler, remote, slot string) int {
+func postCreateDirect(t *testing.T, h http.Handler, remote, room string) int {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodPost, "/v1/session",
-		bytes.NewReader(mustJSON(t, CreateSessionRequest{Slot: slot})))
+		bytes.NewReader(mustJSON(t, CreateSessionRequest{Room: room})))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1040,7 +1082,7 @@ func TestRateLimit_ProxyHeadersIgnored(t *testing.T) {
 	ok, throttled := 0, 0
 	for i := 0; i < 8; i++ {
 		req, err := http.NewRequest(http.MethodPost, "/v1/session",
-			bytes.NewReader(mustJSON(t, CreateSessionRequest{Slot: fmt.Sprintf("%032x", i+1)})))
+			bytes.NewReader(mustJSON(t, CreateSessionRequest{Room: roomFor(i + 1)})))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1085,7 +1127,7 @@ func TestSessionCaps_ZeroMeansUnlimited(t *testing.T) {
 	// defaults; with both caps at 0 every create must succeed.
 	const n = 20
 	for i := 0; i < n; i++ {
-		body := mustJSON(t, CreateSessionRequest{Slot: fmt.Sprintf("%032x", i+1)})
+		body := mustJSON(t, CreateSessionRequest{Room: testRoom})
 		req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/session", bytes.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
@@ -1117,19 +1159,19 @@ func TestEvict_PrunesIPBucket(t *testing.T) {
 	// Seed buckets directly (the public path requires HTTP requests, but
 	// the eviction contract is on the data structure).
 	now := time.Now()
-	s.mu.Lock()
+	s.limitMu.Lock()
 	s.ipBucket["fresh"] = &rateBucket{stamps: []time.Time{now.Add(-10 * time.Second)}}
 	s.ipBucket["stale"] = &rateBucket{stamps: []time.Time{now.Add(-2 * time.Minute)}}
 	s.ipBucket["mixed"] = &rateBucket{stamps: []time.Time{
 		now.Add(-2 * time.Minute),
 		now.Add(-5 * time.Second),
 	}}
-	s.mu.Unlock()
+	s.limitMu.Unlock()
 
 	s.evict(now)
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.limitMu.Lock()
+	defer s.limitMu.Unlock()
 	if _, ok := s.ipBucket["fresh"]; !ok {
 		t.Error("fresh bucket should still be present")
 	}
@@ -1155,34 +1197,39 @@ func TestEvict_AbandonedSession(t *testing.T) {
 		MaxSessionsPerIP:     100,
 		MaxNewSessionsPerMin: 100,
 	})
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	alive := createSession(t, srv.URL, testRoom)
+	dead := createSession(t, srv.URL, testRoom2)
 	now := time.Now()
-	mk := func(id, slot string, lastSeen time.Time) {
-		s.byID[id] = &session{
-			ID: id, Slot: slot, State: "waiting",
-			SenderRateKey: "1.2.3.4",
-			CreatedAt:     now.Add(-10 * time.Minute),
-			LastSeen:      lastSeen,
-			waiters:       make(chan struct{}),
+	for _, tc := range []struct {
+		id       string
+		lastSeen time.Time
+	}{{alive.SessionID, now.Add(-30 * time.Second)}, {dead.SessionID, now.Add(-6 * time.Minute)}} {
+		sh, sess, ok := s.lockSession(tc.id)
+		if !ok {
+			t.Fatalf("session %s not found", tc.id)
 		}
-		s.bySlot[slot] = s.byID[id]
-		s.ipCounts["1.2.3.4"]++
+		sess.CreatedAt = now.Add(-10 * time.Minute)
+		sess.LastSeen = tc.lastSeen
+		sh.mu.Unlock()
 	}
-	s.mu.Lock()
-	mk("alive", testSlot, now.Add(-30*time.Second))
-	mk("dead", testSlot2, now.Add(-6*time.Minute))
-	s.mu.Unlock()
 
 	s.evict(now)
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.byID["alive"]; !ok {
+	if sh, _, ok := s.lockSession(alive.SessionID); ok {
+		sh.mu.Unlock()
+	} else {
 		t.Error("recently-polled session should survive")
 	}
-	if _, ok := s.byID["dead"]; ok {
+	if sh, _, ok := s.lockSession(dead.SessionID); ok {
+		sh.mu.Unlock()
 		t.Error("abandoned session should have been reclaimed")
 	}
-	if got := s.ipCounts["1.2.3.4"]; got != 1 {
+	s.limitMu.Lock()
+	got := s.ipCounts[rateLimitKey("127.0.0.1")]
+	s.limitMu.Unlock()
+	if got != 1 {
 		t.Errorf("ipCounts = %d, want 1 (dead session's slot freed)", got)
 	}
 }

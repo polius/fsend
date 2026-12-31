@@ -68,6 +68,8 @@ func CreateWithRetry(ctx context.Context, client *signaling.Client, rendezvous s
 			errors.Is(err, fserrors.ErrServerAuthRequired) ||
 			errors.Is(err, fserrors.ErrServerRetired) ||
 			errors.Is(err, fserrors.ErrClientTooOld) ||
+			errors.Is(err, fserrors.ErrServerTooOld) ||
+			errors.Is(err, fserrors.ErrServerBusy) ||
 			errors.Is(err, fserrors.ErrCodeAlreadyClaimed) {
 			return nil, err
 		}
@@ -97,7 +99,7 @@ type WaitOptions struct {
 // server reaps the session. Periodic nil responses from the server's
 // long-poll timeout simply re-issue Wait. Transient failures retry with
 // capped backoff; ErrCodeNotFound becomes ErrSessionExpired.
-func WaitForReceiver(ctx context.Context, client *signaling.Client, code string, opts WaitOptions) (*server.WaitResponse, error) {
+func WaitForReceiver(ctx context.Context, client *signaling.Client, sessionID, roleToken string, opts WaitOptions) (*server.WaitResponse, error) {
 	step := opts.RetryStep
 	if step <= 0 {
 		step = defaultWaitRetryStep
@@ -112,7 +114,7 @@ func WaitForReceiver(ctx context.Context, client *signaling.Client, code string,
 	}
 	consecFails := 0
 	for {
-		resp, err := client.Wait(ctx, code)
+		resp, err := client.Wait(ctx, sessionID, roleToken)
 		switch {
 		case err == nil:
 			consecFails = 0
@@ -140,28 +142,35 @@ func WaitForReceiver(ctx context.Context, client *signaling.Client, code string,
 	}
 }
 
-// LANResult is one completed mDNS discovery query.
+// LANResult is one completed mDNS discovery query. Results may hold
+// several responders for the same room; the receiver tries each.
 type LANResult struct {
-	Query *landisc.QueryResult
-	Err   error
+	Results []landisc.QueryResult
+	Err     error
 }
+
+// CandidateTry attempts one waiting candidate in a room. matched reports
+// whether the PAKE succeeded (the caller typically captured the ready link
+// in a closure); a non-nil err is terminal for the join attempt.
+type CandidateTry func(ctx context.Context, cand server.Candidate) (matched bool, err error)
 
 // JoinOptions tunes JoinRace.
 type JoinOptions struct {
-	Budget       time.Duration
-	RetryClaimed bool
-	LAN          <-chan LANResult
+	Budget time.Duration
+	LAN    <-chan LANResult
+	// Try attempts one candidate. When all candidates fail without a
+	// terminal error, JoinRace retries the room lookup within Budget.
+	Try CandidateTry
 	// OnWait runs once when the join enters a retry wait.
 	OnWait func()
 	// OnJoined runs when the join succeeds after waiting.
 	OnJoined func()
 }
 
-// JoinRace calls Join, retrying ErrCodeNotFound (and, with RetryClaimed,
-// ErrCodeAlreadyClaimed) within Budget while racing an optional in-flight
-// LAN discovery query. A LAN hit returns (nil, Query, nil). Other errors
-// propagate immediately unless a LAN answer is still pending.
-func JoinRace(ctx context.Context, client *signaling.Client, rendezvous string, opts JoinOptions) (*server.JoinSessionResponse, *landisc.QueryResult, error) {
+// JoinRace looks up the room's candidate list, tries each candidate via
+// opts.Try, and retries empty/no-match lookups within Budget while racing
+// an optional in-flight LAN discovery query. A LAN hit returns its results.
+func JoinRace(ctx context.Context, client *signaling.Client, rendezvous string, opts JoinOptions) ([]landisc.QueryResult, error) {
 	if opts.Budget <= 0 {
 		opts.Budget = 6 * time.Second
 	}
@@ -170,12 +179,12 @@ func JoinRace(ctx context.Context, client *signaling.Client, rendezvous string, 
 	var lastRetryable error
 	lan := opts.LAN
 	waited := false
-	lanHit := func() *landisc.QueryResult {
+	lanHit := func() []landisc.QueryResult {
 		select {
 		case r := <-lan:
 			lan = nil
-			if r.Err == nil {
-				return r.Query
+			if r.Err == nil && len(r.Results) > 0 {
+				return r.Results
 			}
 		default:
 		}
@@ -183,32 +192,54 @@ func JoinRace(ctx context.Context, client *signaling.Client, rendezvous string, 
 	}
 	for {
 		if q := lanHit(); q != nil {
-			return nil, q, nil
+			return q, nil
 		}
-		joined, err := client.Join(ctx, rendezvous)
+		roomResp, err := client.JoinRoom(ctx, rendezvous)
 		if err == nil {
-			if waited && opts.OnJoined != nil {
-				opts.OnJoined()
+			candidates := roomResp.Candidates
+			if len(candidates) == 0 {
+				err = fserrors.ErrCodeNotFound
+			} else {
+				for _, cand := range candidates {
+					if q := lanHit(); q != nil {
+						return q, nil
+					}
+					if opts.Try == nil {
+						return nil, errors.New("session: JoinRace called without a candidate trial")
+					}
+					matched, terr := opts.Try(ctx, cand)
+					if terr != nil {
+						return nil, terr
+					}
+					if matched {
+						if waited && opts.OnJoined != nil {
+							opts.OnJoined()
+						}
+						return nil, nil
+					}
+				}
+				// Every candidate in the room failed its PAKE trial.
+				// Surface as not-found so the caller retries within the
+				// budget (the true sender may not have registered yet).
+				err = fserrors.ErrCodeNotFound
 			}
-			return joined, nil, nil
 		}
 		throttled := lastRetryable != nil && errors.Is(err, fserrors.ErrRateLimited)
 		if throttled {
 			err = lastRetryable
 		}
-		retryable := !throttled && (errors.Is(err, fserrors.ErrCodeNotFound) ||
-			(opts.RetryClaimed && errors.Is(err, fserrors.ErrCodeAlreadyClaimed)))
+		retryable := !throttled && errors.Is(err, fserrors.ErrCodeNotFound)
 		if !retryable || time.Now().After(deadline) {
 			if lan != nil && ctx.Err() == nil {
 				select {
 				case r := <-lan:
-					if r.Err == nil {
-						return nil, r.Query, nil
+					if r.Err == nil && len(r.Results) > 0 {
+						return r.Results, nil
 					}
 				case <-ctx.Done():
 				}
 			}
-			return nil, nil, err
+			return nil, err
 		}
 		lastRetryable = err
 		if !waited {
@@ -219,11 +250,11 @@ func JoinRace(ctx context.Context, client *signaling.Client, rendezvous string, 
 		}
 		select {
 		case <-ctx.Done():
-			return nil, nil, ctx.Err()
+			return nil, ctx.Err()
 		case r := <-lan:
 			lan = nil
-			if r.Err == nil {
-				return nil, r.Query, nil
+			if r.Err == nil && len(r.Results) > 0 {
+				return r.Results, nil
 			}
 		case <-time.After(delay):
 		}
@@ -233,8 +264,9 @@ func JoinRace(ctx context.Context, client *signaling.Client, rendezvous string, 
 	}
 }
 
-// JoinWithRetry joins without a LAN race.
-func JoinWithRetry(ctx context.Context, client *signaling.Client, rendezvous string, opts JoinOptions) (*server.JoinSessionResponse, error) {
-	joined, _, err := JoinRace(ctx, client, rendezvous, opts)
-	return joined, err
+// JoinWithRetry joins without an mDNS race. It returns the error only;
+// candidate trials are performed through opts.Try.
+func JoinWithRetry(ctx context.Context, client *signaling.Client, rendezvous string, opts JoinOptions) error {
+	_, err := JoinRace(ctx, client, rendezvous, opts)
+	return err
 }

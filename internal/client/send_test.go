@@ -21,6 +21,7 @@ import (
 
 	"github.com/polius/fsend/internal/connpath"
 	"github.com/polius/fsend/internal/fserrors"
+	"github.com/polius/fsend/internal/quicconn"
 	"github.com/polius/fsend/internal/relay"
 	"github.com/polius/fsend/internal/resume"
 	"github.com/polius/fsend/internal/server"
@@ -282,7 +283,9 @@ func testRecreatesLostSession(t *testing.T, onDown func(error)) {
 	}
 }
 
-func TestPairOverInternet_FailedPAKEsEndTheRound(t *testing.T) {
+// A wrong candidate must not kill the sender: after one failed PAKE the
+// sender re-waits on the same session and its true receiver can still pair.
+func TestPairOverInternet_WrongCandidateKeepsSenderWaiting(t *testing.T) {
 	_, baseURL := newSignalingTestServer(t)
 	var creates int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -294,78 +297,184 @@ func TestPairOverInternet_FailedPAKEsEndTheRound(t *testing.T) {
 	defer ts.Close()
 
 	const code = "abc-defg-jkm"
+	key := resume.CodeKey(code)
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	req := sendRequestFor(ts.URL, func(r *SendRequest) {})
+	budget := session.NewBudget(key.Secret)
+	var warns int32
+	budget.SetWarn(func(int) { atomic.AddInt32(&warns, 1) })
+	type result struct {
+		p   *internetPairing
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		p, err := pairInternet(ctx, req, &senderRound{key: key}, budget, func(error) {}, nil)
+		done <- result{p, err}
+	}()
+	defer func() {
+		select {
+		case r := <-done:
+			if r.err == nil {
+				r.p.cleanup()
+			}
+		default:
+		}
+	}()
+
+	rc := signaling.New(ts.URL, "test")
+	recvReq := ReceiveRequest{PathMode: PathAuto}
+	joined := joinUntil(ctx, t, rc, code)
+	link, err := linkViaInternet(ctx, recvReq, rc, joined)
+	if err != nil {
+		t.Fatalf("wrong candidate link: %v", err)
+	}
+	_, derr := link.Dial(ctx, "wrong-secret")
+	link.Close()
+	if !errors.Is(derr, fserrors.ErrPeerAuthFailed) {
+		t.Fatalf("wrong secret dial = %v, want ErrPeerAuthFailed", derr)
+	}
+	_ = rc.Release(ctx, joined.SessionID, joined.RoleToken)
+	if got := budget.Failures(); got != 1 {
+		t.Fatalf("budget failures = %d, want 1", got)
+	}
+
+	// Pair the same session again with the right secret; the sender must
+	// still be alive and accept it.
+	res := retrySecondReceiver(t, ctx, rc, recvReq, code, joined.SessionID, key.Secret)
+	defer res.Close()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("sender did not pair after a wrong candidate: %v", r.err)
+		}
+		r.p.cleanup()
+	case <-ctx.Done():
+		t.Fatal("sender never accepted the true receiver")
+	}
+	if got := atomic.LoadInt32(&warns); got != 0 {
+		t.Errorf("warning fired at 1 failure, want threshold %d", session.PairWarningThreshold)
+	}
+	if got := atomic.LoadInt32(&creates); got != 1 {
+		t.Errorf("Create called %d times, want 1", got)
+	}
+}
+
+// The hard cap ends the round even after candidate collisions; the budget
+// is shared and never reset by re-waiting on the same code.
+func TestPairOverInternet_BudgetExhaustionEndsRound(t *testing.T) {
+	_, baseURL := newSignalingTestServer(t)
+	var creates int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/session" {
+			atomic.AddInt32(&creates, 1)
+		}
+		proxyTo(t, baseURL, w, r)
+	}))
+	defer ts.Close()
+
+	const code = "abc-defg-jkm"
+	key := resume.CodeKey(code)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	req := sendRequestFor(ts.URL, func(r *SendRequest) {
-	})
+	req := sendRequestFor(ts.URL, func(r *SendRequest) {})
+	budget := session.NewBudget(key.Secret)
+	var warns int32
+	budget.SetWarn(func(int) { atomic.AddInt32(&warns, 1) })
+	// Pre-charge to one short of the cap so the test exercises the hard
+	// stop without 100 full network handshakes.
+	for i := 0; i < session.MaxPairAuthFailures-1; i++ {
+		budget.Charge(key.Secret)
+	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := pairInternet(ctx, req, &senderRound{key: resume.CodeKey(code)}, session.NewBudget(code), func(error) {}, nil)
+		_, err := pairInternet(ctx, req, &senderRound{key: key}, budget, func(error) {}, nil)
 		done <- err
 	}()
 
 	rc := signaling.New(ts.URL, "test")
-	var joined *server.JoinSessionResponse
-	for {
-		var err error
-		if joined, err = rc.Join(ctx, code); err == nil {
-			break
-		}
-		if ctx.Err() != nil {
-			t.Fatalf("join: %v", err)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
 	recvReq := ReceiveRequest{PathMode: PathAuto}
+	joined := joinUntil(ctx, t, rc, code)
 	link, err := linkViaInternet(ctx, recvReq, rc, joined)
 	if err != nil {
 		t.Fatalf("link: %v", err)
 	}
-	defer link.Close()
-	if _, err := link.Dial(ctx, "xyz-pqrs-tuv"); !errors.Is(err, fserrors.ErrPeerAuthFailed) {
-		t.Fatalf("a wrong code: dial = %v, want ErrPeerAuthFailed", err)
+	_, derr := link.Dial(ctx, "wrong-secret")
+	link.Close()
+	if !errors.Is(derr, fserrors.ErrPeerAuthFailed) {
+		t.Fatalf("wrong secret dial = %v, want ErrPeerAuthFailed", derr)
 	}
-	select {
-	case err := <-done:
-		t.Fatalf("the sender ended the round after one wrong code: %v", err)
-	default:
-	}
-	for i := 1; i < session.MaxPairAuthFailures; i++ {
-		if _, err := link.Dial(ctx, "xyz-pqrs-tuv"); err == nil {
-			t.Fatalf("wrong code %d authenticated", i)
-		}
-	}
+	_ = rc.Release(ctx, joined.SessionID, joined.RoleToken)
 
 	select {
 	case err := <-done:
 		if !errors.Is(err, fserrors.ErrTooManyPairingFailures) {
-			t.Fatalf("after %d wrong codes = %v, want ErrTooManyPairingFailures", session.MaxPairAuthFailures, err)
+			t.Fatalf("cap-th wrong secret = %v, want ErrTooManyPairingFailures", err)
 		}
 	case <-ctx.Done():
-		t.Fatalf("the sender kept waiting after %d wrong codes", session.MaxPairAuthFailures)
+		t.Fatal("sender kept waiting after the cap")
+	}
+	if got := budget.Failures(); got != session.MaxPairAuthFailures {
+		t.Errorf("budget failures = %d, want %d", got, session.MaxPairAuthFailures)
+	}
+	if got := atomic.LoadInt32(&warns); got != 1 {
+		t.Errorf("warnings = %d, want 1", got)
 	}
 	if got := atomic.LoadInt32(&creates); got != 1 {
-		t.Errorf("Create called %d times, want 1: a failed PAKE must not re-open the code", got)
+		t.Errorf("Create called %d times, want 1", got)
 	}
 }
 
+// retrySecondReceiver pairs sessionID with the right secret, retrying the
+// data-path race while the sender tears down a stale candidate path.
+func retrySecondReceiver(t *testing.T, ctx context.Context, rc *signaling.Client, recvReq ReceiveRequest, code, sessionID, secret string) *quicconn.AcceptResult {
+	t.Helper()
+	var lastErr error
+	for attempt := 0; attempt < 15; attempt++ {
+		joined, err := rc.Pair(ctx, sessionID)
+		if err != nil {
+			if ctx.Err() != nil {
+				t.Fatalf("pair: %v", err)
+			}
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+		link, err := linkViaInternet(ctx, recvReq, rc, joined)
+		if err == nil {
+			res, derr := link.Dial(ctx, secret)
+			if derr == nil {
+				return res
+			}
+			lastErr = derr
+			link.Close()
+		} else {
+			lastErr = err
+		}
+		_ = rc.Release(ctx, joined.SessionID, joined.RoleToken)
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("second receiver never connected: %v", lastErr)
+	return nil
+}
+
 func TestPairOverInternet_ReceiverThatLeavesFreesTheCode(t *testing.T) {
-	for _, stage := range []string{"right after the join", "with its data path up"} {
+	for _, stage := range []string{"right after the pair", "with its data path up"} {
 		t.Run(stage, func(t *testing.T) {
 			_, baseURL := newSignalingTestServer(t)
 			const code = "abc-defg-jkm"
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			key := resume.CodeKey(code)
+			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 			defer cancel()
 			var vanished int32
 			type result struct {
 				p   *internetPairing
 				err error
 			}
-			req := sendRequestFor(baseURL, func(r *SendRequest) {
-			})
+			req := sendRequestFor(baseURL, func(r *SendRequest) {})
 			done := make(chan result, 1)
 			go func() {
-				p, err := pairInternet(ctx, req, &senderRound{key: resume.CodeKey(code)}, nil,
+				p, err := pairInternet(ctx, req, &senderRound{key: key}, nil,
 					func(error) {}, func() { atomic.AddInt32(&vanished, 1) })
 				done <- result{p, err}
 			}()
@@ -373,36 +482,29 @@ func TestPairOverInternet_ReceiverThatLeavesFreesTheCode(t *testing.T) {
 			first := signaling.New(baseURL, "test")
 			joined := joinUntil(ctx, t, first, code)
 			recvReq := ReceiveRequest{PathMode: PathAuto}
+			var firstLink *Link
 			if stage == "with its data path up" {
-				link, err := linkViaInternet(ctx, recvReq, first, joined)
+				var err error
+				firstLink, err = linkViaInternet(ctx, recvReq, first, joined)
 				if err != nil {
 					t.Fatalf("first receiver's link: %v", err)
 				}
-				defer link.Close()
 			}
-			leaveSession(first, joined, recvReq)
-			left := time.Now()
+			if err := first.Release(ctx, joined.SessionID, joined.RoleToken); err != nil {
+				t.Fatalf("release first pairing: %v", err)
+			}
+			if firstLink != nil {
+				firstLink.Close()
+			}
 
 			second := signaling.New(baseURL, "test")
 			joined2 := joinUntil(ctx, t, second, code)
-			reopened := time.Since(left)
-			if joined2.SessionID == joined.SessionID {
-				t.Fatal("the second receiver joined the session the first one left")
+			if joined2.SessionID != joined.SessionID {
+				t.Fatal("releasing a candidate killed the sender's session; it must re-wait in place")
 			}
-			if reopened > 12*time.Second {
-				t.Errorf("the code took %v to open again", reopened)
-			}
-			t.Logf("code open again %v after the first receiver left", reopened.Round(10*time.Millisecond))
+			_ = second.Release(ctx, joined2.SessionID, joined2.RoleToken)
 
-			link2, err := linkViaInternet(ctx, recvReq, second, joined2)
-			if err != nil {
-				t.Fatalf("second receiver's link: %v", err)
-			}
-			defer link2.Close()
-			res, err := link2.Dial(ctx, code)
-			if err != nil {
-				t.Fatalf("second receiver's handshake: %v", err)
-			}
+			res := retrySecondReceiver(t, ctx, second, recvReq, code, joined2.SessionID, key.Secret)
 			defer res.Close()
 			select {
 			case r := <-done:
@@ -413,11 +515,7 @@ func TestPairOverInternet_ReceiverThatLeavesFreesTheCode(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal("the sender never paired with the second receiver")
 			}
-			got := atomic.LoadInt32(&vanished)
-			if stage == "with its data path up" && got != 1 {
-				t.Errorf("the sender went back to waiting %d times, want 1", got)
-			}
-			if got > 1 {
+			if got := atomic.LoadInt32(&vanished); got > 1 {
 				t.Errorf("the sender went back to waiting %d times, want at most 1", got)
 			}
 		})
@@ -431,7 +529,7 @@ func TestPairOverInternet_SessionGoneGraceLetsTheReceiverFinish(t *testing.T) {
 		if r.Method == http.MethodPost && r.URL.Path == "/v1/session" {
 			atomic.AddInt32(&creates, 1)
 		}
-		watch := r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/candidates") && strings.Contains(r.URL.RawQuery, "since=1073741824")
+		watch := r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/state")
 		if watch {
 			atomic.AddInt32(&polls, 1)
 		}
@@ -487,7 +585,7 @@ func TestPairOverInternet_SessionGoneGraceLetsTheReceiverFinish(t *testing.T) {
 	for atomic.LoadInt32(&told) < 1 && ctx.Err() == nil {
 		time.Sleep(10 * time.Millisecond)
 	}
-	res, err := link.Dial(ctx, code)
+	res, err := link.Dial(ctx, resume.CodeKey(code).Secret)
 	if err != nil {
 		state := "still waiting"
 		select {
@@ -524,7 +622,7 @@ func TestWatchSessionGone_IgnoresAnUnreachableServer(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cancelled := make(chan struct{})
-	go watchSessionGone(ctx, signaling.New(ts.URL, "test"), &signaling.CreateResult{SessionID: "s", RoleToken: "t"},
+	go watchSessionGone(ctx, signaling.New(ts.URL, "test"), &signaling.CreateResult{SessionID: "s", RoleToken: "t"}, "ufrag",
 		func() { close(cancelled) }, req)
 
 	for hits.Load() < 3 {
@@ -587,11 +685,15 @@ func TestInternetPath_RelaySoonerWithoutDirectPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	joined, err := rc.Join(ctx, created.Code)
+	room, err := rc.JoinRoom(ctx, created.Code)
+	if err != nil || len(room.Candidates) != 1 {
+		t.Fatalf("JoinRoom: %v, %+v", err, room)
+	}
+	joined, err := rc.Pair(ctx, room.Candidates[0].SessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	waited, err := sc.Wait(ctx, created.Code)
+	waited, err := sc.Wait(ctx, created.SessionID, created.RoleToken)
 	if err != nil || waited == nil {
 		t.Fatalf("Wait: %v, %v", waited, err)
 	}

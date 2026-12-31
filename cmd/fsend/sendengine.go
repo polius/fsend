@@ -14,6 +14,7 @@ import (
 	"github.com/polius/fsend/internal/fserrors"
 	"github.com/polius/fsend/internal/quicconn"
 	"github.com/polius/fsend/internal/retry"
+	"github.com/polius/fsend/internal/session"
 	"github.com/polius/fsend/internal/signaling"
 	"github.com/polius/fsend/internal/transfer"
 	"github.com/polius/fsend/internal/uxlog"
@@ -124,6 +125,14 @@ func (a *cliSendAdapter) onNotice(n client.Notice) {
 		headline, label := dropNotice(n.ReceiverClose)
 		uxlog.Status(uxlog.Info(), headline)
 		uxlog.LineCommand(label, "fsend "+a.code)
+	case client.NoticePairFailures:
+		if a.f.quiet {
+			return
+		}
+		a.stopWait()
+		uxlog.Status(uxlog.Warn(), fmt.Sprintf(
+			"%d wrong pairing attempts — still waiting (gives up after %d).",
+			n.Count, session.MaxPairAuthFailures))
 	}
 }
 

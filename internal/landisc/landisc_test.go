@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	codepkg "github.com/polius/fsend/internal/code"
 )
 
 // TestQuery_MissIsBounded pins the watchdog contract: with no sender
@@ -20,7 +18,7 @@ import (
 func TestQuery_MissIsBounded(t *testing.T) {
 	const timeout = 300 * time.Millisecond
 	start := time.Now()
-	res, err := Query(context.Background(), "zzz-wdog-tst", timeout)
+	res, err := Query(context.Background(), "zzzz", timeout)
 	elapsed := time.Since(start)
 	if err == nil {
 		t.Fatalf("Query found a sender for a code nobody announces: %+v", res)
@@ -38,7 +36,7 @@ func TestQuery_CancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	start := time.Now()
-	if _, err := Query(ctx, "zzz-wdog-tst", 300*time.Millisecond); err == nil {
+	if _, err := Query(ctx, "zzzz", 300*time.Millisecond); err == nil {
 		t.Fatal("Query with cancelled context returned no error")
 	}
 	if elapsed := time.Since(start); elapsed > time.Second {
@@ -57,7 +55,7 @@ func TestQuery_CancelledContext(t *testing.T) {
 // environment limitation, not a code regression, so it skips.
 func TestAnnounceQuery_Roundtrip(t *testing.T) {
 	ip := PreferredLocalIP()
-	ann, err := Announce("round-trip-chk", codepkg.Epoch(time.Now()), ip)
+	ann, err := Announce("rtch", ip)
 	if err != nil {
 		skipNoMulticast(t, "multicast unavailable on this host: %v", err)
 	}
@@ -66,18 +64,18 @@ func TestAnnounceQuery_Roundtrip(t *testing.T) {
 	// Give the announcer a beat to join the multicast group before asking.
 	time.Sleep(200 * time.Millisecond)
 
-	var res *QueryResult
-	for attempt := 0; attempt < 3 && res == nil; attempt++ {
-		res, err = Query(context.Background(), "round-trip-chk", 2*time.Second)
+	var res []QueryResult
+	for attempt := 0; attempt < 3 && len(res) == 0; attempt++ {
+		res, err = Query(context.Background(), "rtch", 2*time.Second)
 	}
-	if res == nil {
+	if len(res) == 0 {
 		skipNoMulticast(t, "no mDNS answer after 3 queries (%v) — multicast dropped on this host", err)
 	}
-	if !res.IP.Equal(ip) {
-		t.Errorf("Query returned %v, want the announced %v", res.IP, ip)
+	if !res[0].IP.Equal(ip) {
+		t.Errorf("Query returned %v, want the announced %v", res[0].IP, ip)
 	}
-	if res.Port != PortForCode("round-trip-chk", codepkg.Epoch(time.Now())) {
-		t.Errorf("Query port = %d, want %d", res.Port, PortForCode("round-trip-chk", codepkg.Epoch(time.Now())))
+	if res[0].Port != PortForRoom("rtch") {
+		t.Errorf("Query port = %d, want %d", res[0].Port, PortForRoom("rtch"))
 	}
 }
 
@@ -91,22 +89,22 @@ func TestAnnounceQuery_AnswersWithQueriedInterface(t *testing.T) {
 		// refuses. Discovery over a real interface is still tested there.
 		t.Skip("loopback mDNS does not work on Windows")
 	}
-	ann, err := Announce("iface-answer", codepkg.Epoch(time.Now()), nil)
+	ann, err := Announce("facd", nil)
 	if err != nil {
 		skipNoMulticast(t, "multicast unavailable on this host: %v", err)
 	}
 	defer StopAnnounce(ann)
 	time.Sleep(200 * time.Millisecond)
 
-	var res *QueryResult
-	for attempt := 0; attempt < 3 && res == nil; attempt++ {
-		res, err = QueryLoopback(context.Background(), "iface-answer", 2*time.Second)
+	var res []QueryResult
+	for attempt := 0; attempt < 3 && len(res) == 0; attempt++ {
+		res, err = QueryLoopback(context.Background(), "facd", 2*time.Second)
 	}
-	if res == nil {
+	if len(res) == 0 {
 		skipNoMulticast(t, "no loopback mDNS answer (%v)", err)
 	}
-	if !res.IP.IsLoopback() {
-		t.Errorf("loopback query answered with %v, want a loopback address", res.IP)
+	if !res[0].IP.IsLoopback() {
+		t.Errorf("loopback query answered with %v, want a loopback address", res[0].IP)
 	}
 }
 
@@ -122,11 +120,11 @@ func TestQueryRetries_Grow(t *testing.T) {
 // TestPortForCode_Deterministic locks in the property both peers depend
 // on: same code derives the same UDP port, so the receiver knows where
 // to dial without a second mDNS round-trip.
-func TestPortForCode_Deterministic(t *testing.T) {
-	const code = "abc-defg-jkm"
-	a, b := PortForCode(code, codepkg.Epoch(time.Now())), PortForCode(code, codepkg.Epoch(time.Now()))
+func TestPortForRoom_Deterministic(t *testing.T) {
+	const room = "abcd"
+	a, b := PortForRoom(room), PortForRoom(room)
 	if a != b {
-		t.Errorf("PortForCode is not deterministic: %d vs %d", a, b)
+		t.Errorf("PortForRoom is not deterministic: %d vs %d", a, b)
 	}
 }
 
@@ -168,12 +166,12 @@ func (nopCloser) Close() error { return nil }
 // promises: the lower bound stays clear of the OS ephemeral range on
 // most systems, and the upper bound stops the hash from wrapping into
 // unallocated territory.
-func TestPortForCode_InRange(t *testing.T) {
-	cases := []string{"", "a", "abc-defg-jkm", "ZZZ-zzzz-ZZZ", "0123456789", strings.Repeat("x", 64)}
+func TestPortForRoom_InRange(t *testing.T) {
+	cases := []string{"", "a", "abcd", "zzzz", "0123456789", strings.Repeat("x", 64)}
 	for _, c := range cases {
-		p := PortForCode(c, codepkg.Epoch(time.Now()))
+		p := PortForRoom(c)
 		if p < 50000 || p >= 51000 {
-			t.Errorf("PortForCode(%q, codepkg.Epoch(time.Now())) = %d, want [50000, 51000)", c, p)
+			t.Errorf("PortForRoom(%q) = %d, want [50000, 51000)", c, p)
 		}
 	}
 }
@@ -182,17 +180,19 @@ func TestPortForCode_InRange(t *testing.T) {
 // would silently desync the two peers — they'd both run cleanly and
 // never find each other. The code must NOT appear in the name: it is the
 // PAKE secret and the name is multicast across the LAN.
-func TestServiceName(t *testing.T) {
-	const code = "abc-defg-jkm"
-	got := serviceName(code, 1)
+func TestServiceName_OnlyRoomLeaks(t *testing.T) {
+	const room = "abcd"
+	got := serviceName(room)
+	if got != "fsend-abcd.local" {
+		t.Errorf("serviceName(%q) = %q, want fsend-abcd.local", room, got)
+	}
 	if !strings.HasSuffix(got, ".local") {
-		t.Errorf("serviceName(%q) = %q; missing .local suffix", code, got)
+		t.Errorf("serviceName(%q) = %q; missing .local suffix", room, got)
 	}
-	if strings.Contains(got, code) {
-		t.Errorf("serviceName(%q) = %q leaks the code in cleartext", code, got)
-	}
-	if got != serviceName(code, 1) {
-		t.Errorf("serviceName(%q) is not deterministic", code)
+	// The secret half of a full code (efgjkm for abc-defg-jkm) must never
+	// appear in the multicast name.
+	if strings.Contains(got, "efgjkm") || strings.Contains(got, "defgjkm") {
+		t.Errorf("serviceName(%q) = %q leaks the secret", room, got)
 	}
 }
 
@@ -306,6 +306,44 @@ func TestOnLinkSubnet(t *testing.T) {
 	}
 	if onLinkSubnet(nil) {
 		t.Error("onLinkSubnet(nil) = true, want false")
+	}
+}
+
+// Two senders in the same room must both be discoverable: the query
+// returns every responder, not just the fastest one.
+func TestQuery_MultipleResponders(t *testing.T) {
+	room := "mrsp"
+	a1, err := Announce(room, net.IPv4(127, 0, 0, 1))
+	if err != nil {
+		skipNoMulticast(t, "multicast unavailable on this host: %v", err)
+	}
+	defer StopAnnounce(a1)
+	a2, err := Announce(room, net.IPv4(127, 0, 0, 2))
+	if err != nil {
+		skipNoMulticast(t, "second announcement unavailable: %v", err)
+	}
+	defer StopAnnounce(a2)
+	time.Sleep(200 * time.Millisecond)
+
+	var got []QueryResult
+	for attempt := 0; attempt < 3; attempt++ {
+		got, err = QueryLoopback(context.Background(), room, 2*time.Second)
+		if len(got) >= 2 {
+			break
+		}
+	}
+	if len(got) < 2 {
+		skipNoMulticast(t, "got %d responder(s), want 2 (%v)", len(got), err)
+	}
+	seen := map[string]bool{}
+	for _, r := range got {
+		seen[r.IP.String()] = true
+		if r.Port != PortForRoom(room) {
+			t.Errorf("port = %d, want %d", r.Port, PortForRoom(room))
+		}
+	}
+	if !seen["127.0.0.1"] || !seen["127.0.0.2"] {
+		t.Errorf("responders = %v, want 127.0.0.1 and 127.0.0.2", seen)
 	}
 }
 

@@ -2,7 +2,6 @@ package server
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -15,7 +14,7 @@ import (
 	"github.com/polius/fsend/internal/wire"
 )
 
-// Default (info) logs must not carry the client IP or the slot; debug may.
+// Default (info) logs must not carry the client IP or the room; debug may.
 func TestAccessLog_PrivateByDefault(t *testing.T) {
 	for _, tc := range []struct {
 		level   slog.Level
@@ -27,17 +26,17 @@ func TestAccessLog_PrivateByDefault(t *testing.T) {
 			Logger:          slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: tc.level})),
 		})
 		srv := httptest.NewServer(s.Handler())
-		resp := postJSON(t, srv.URL+"/v1/session/"+testSlot+"/join", nil)
+		resp := postJSON(t, srv.URL+"/v1/session/"+testRoom+"/join", nil)
 		resp.Body.Close()
 		srv.Close()
 
 		out := buf.String()
-		if !strings.Contains(out, "/v1/session/{slot}/join") {
+		if !strings.Contains(out, "/v1/session/{room}/join") {
 			t.Errorf("level %v: route pattern missing from log:\n%s", tc.level, out)
 		}
-		leaks := strings.Contains(out, testSlot) || strings.Contains(out, "127.0.0.1")
+		leaks := strings.Contains(out, testRoom) || strings.Contains(out, "127.0.0.1")
 		if leaks == tc.private {
-			t.Errorf("level %v: leaks IP/slot = %v, want %v:\n%s", tc.level, leaks, !tc.private, out)
+			t.Errorf("level %v: leaks IP/room = %v, want %v:\n%s", tc.level, leaks, !tc.private, out)
 		}
 	}
 }
@@ -48,7 +47,7 @@ func TestClientGate(t *testing.T) {
 	s := New(Config{MinClientVersion: "1.5.0"})
 	h := s.Handler()
 	current := strconv.Itoa(int(wire.MinProtocolVersion))
-	for i, tc := range []struct {
+	for _, tc := range []struct {
 		proto, ua string
 		want      int
 	}{
@@ -61,7 +60,7 @@ func TestClientGate(t *testing.T) {
 		{current, "fsend/2.0.0", 200},
 	} {
 		req := httptest.NewRequest(http.MethodPost, "/v1/session",
-			strings.NewReader(fmt.Sprintf(`{"slot":"%032x"}`, i+1)))
+			strings.NewReader(`{"room":"abcd"}`))
 		if tc.proto != "" {
 			req.Header.Set(ProtocolHeader, tc.proto)
 		}
@@ -77,11 +76,11 @@ func TestClientGate(t *testing.T) {
 // /wait hands out the receiver's address: only the sender's token may ask.
 func TestWait_RequiresSenderToken(t *testing.T) {
 	srv := newTestServer(t)
-	created := createSession(t, srv.URL, testSlot)
-	jr := postJSON(t, srv.URL+"/v1/session/"+testSlot+"/join", JoinSessionRequest{})
-	var joined JoinSessionResponse
-	_ = json.NewDecoder(jr.Body).Decode(&joined)
-	jr.Body.Close()
+	created := createSession(t, srv.URL, testRoom)
+	status, joined := pairSession(t, srv.URL, created.SessionID, "n1")
+	if status != 200 {
+		t.Fatalf("pair status = %d", status)
+	}
 
 	for _, tc := range []struct {
 		name, tok string
@@ -92,7 +91,7 @@ func TestWait_RequiresSenderToken(t *testing.T) {
 		{"bogus", "AAAA", 404},
 		{"sender", created.RoleToken, 200},
 	} {
-		resp := postJSONAuth(t, srv.URL+"/v1/session/"+testSlot+"/wait", WaitRequest{}, tc.tok)
+		resp := postJSONAuth(t, srv.URL+"/v1/session/"+created.SessionID+"/wait", WaitRequest{}, tc.tok)
 		resp.Body.Close()
 		if resp.StatusCode != tc.want {
 			t.Errorf("%s token: status %d, want %d", tc.name, resp.StatusCode, tc.want)
@@ -106,11 +105,11 @@ func TestWait_ExpiryIs404(t *testing.T) {
 	s := New(Config{LongPollTimeout: 5 * time.Second, UnpairedTTL: time.Millisecond})
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
-	created := createSession(t, srv.URL, testSlot)
+	created := createSession(t, srv.URL, testRoom)
 
 	done := make(chan int, 1)
 	go func() {
-		resp := postJSONAuth(t, srv.URL+"/v1/session/"+testSlot+"/wait", WaitRequest{}, created.RoleToken)
+		resp := postJSONAuth(t, srv.URL+"/v1/session/"+created.SessionID+"/wait", WaitRequest{}, created.RoleToken)
 		resp.Body.Close()
 		done <- resp.StatusCode
 	}()
@@ -129,7 +128,7 @@ func TestRateLimit_V6SiteBudget(t *testing.T) {
 	ok := 0
 	for i := range 20 {
 		remote := fmt.Sprintf("[2001:db8:abcd:%x::1]:443", i+1) // a fresh /64 each time
-		if postCreateDirect(t, h, remote, fmt.Sprintf("%032x", i+1)) == http.StatusOK {
+		if postCreateDirect(t, h, remote, roomFor(i+1)) == http.StatusOK {
 			ok++
 		}
 	}
@@ -137,7 +136,7 @@ func TestRateLimit_V6SiteBudget(t *testing.T) {
 		t.Errorf("ok = %d, want %d (the /48 must cap /64 rotation)", ok, limit*v6SiteFactor)
 	}
 	// Another /48 is unaffected.
-	if got := postCreateDirect(t, h, "[2001:db8:ffff::1]:443", fmt.Sprintf("%032x", 99)); got != http.StatusOK {
+	if got := postCreateDirect(t, h, "[2001:db8:ffff::1]:443", roomFor(99)); got != http.StatusOK {
 		t.Errorf("other /48: status %d, want 200", got)
 	}
 }
@@ -148,7 +147,7 @@ func TestRelayPublicAddr(t *testing.T) {
 	s.WithRelay(&fakeRelay{}, 9999)
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
-	if got := createSession(t, ts.URL, testSlot).RelayAddr; got != "relay.example.com:3478" {
+	if got := createSession(t, ts.URL, testRoom).RelayAddr; got != "relay.example.com:3478" {
 		t.Errorf("relay_addr = %q, want the configured public address", got)
 	}
 }

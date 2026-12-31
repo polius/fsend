@@ -109,9 +109,10 @@ func TestPairing_SenderCancelAtPromptIsE032(t *testing.T) {
 	}
 }
 
-// A second receiver on a code that is already in use is told so at once
-// (E003), not "code not found" (E002) after a long wait.
-func TestPairing_LateSecondReceiverGetsE003(t *testing.T) {
+// A second receiver arriving after the sender paired sees an empty room
+// (E002), since a paired session is removed from the room index. It no
+// longer sees E003 "already claimed": the room is not tombstoned.
+func TestPairing_LateSecondReceiverGetsE002(t *testing.T) {
 	requireE2E(t)
 	src, dst := t.TempDir(), t.TempDir()
 	srcFile := filepath.Join(src, "p.bin")
@@ -132,16 +133,16 @@ func TestPairing_LateSecondReceiverGetsE003(t *testing.T) {
 	if !waitForStderr(s, "Receiver connected", 10*time.Second) {
 		t.Fatalf("receiver never paired\n%s", s.stderr.String())
 	}
-	time.Sleep(500 * time.Millisecond) // the losing server session is tombstoned in the background
+	time.Sleep(500 * time.Millisecond) // the paired session has left the room index
 
 	start := time.Now()
 	_, rErr, exit := h.runFsendIn(t, h.newXDG(t), t.TempDir(), "--yes", code)
 	took := time.Since(start)
-	if exit != 3 {
-		t.Fatalf("late receiver exit = %d, want 3 (E003)\n%s", exit, rErr)
+	if exit != 2 {
+		t.Fatalf("late receiver exit = %d, want 2 (E002)\n%s", exit, rErr)
 	}
-	if took > 5*time.Second {
-		t.Errorf("late receiver took %v to hear E003", took)
+	if took > 12*time.Second {
+		t.Errorf("late receiver took %v to hear E002", took)
 	}
 }
 
@@ -216,8 +217,8 @@ func TestPairing_UnknownCodeFailsFast(t *testing.T) {
 }
 
 // After a drop, only the original receiver device can re-pair: someone
-// who read the code over a shoulder gets E003, while a rerun of the same
-// command on the original device resumes.
+// who read the original code sees an empty room (E002), while a rerun of
+// the same command on the original device resumes under the resume key.
 func TestPairing_DroppedTransferNeedsOriginalReceiver(t *testing.T) {
 	requireE2E(t)
 	src, dst := t.TempDir(), t.TempDir()
@@ -242,10 +243,12 @@ func TestPairing_DroppedTransferNeedsOriginalReceiver(t *testing.T) {
 		t.Fatalf("sender never re-entered pairing\n%s", s.stderr.String())
 	}
 
-	// An onlooker with the code but not the session.
+	// An onlooker with the original code sees no sender: the re-pairing
+	// sender moved to its binding-derived resume room, so the original
+	// code is not a claimable session anymore.
 	_, oErr, exit := h.runFsendIn(t, h.newXDG(t), t.TempDir(), "--yes", code)
-	if exit != 3 {
-		t.Fatalf("onlooker exit = %d, want 3 (E003)\n%s", exit, oErr)
+	if exit != 2 {
+		t.Fatalf("onlooker exit = %d, want 2 (E002)\n%s", exit, oErr)
 	}
 
 	// The original device resumes with the same command.

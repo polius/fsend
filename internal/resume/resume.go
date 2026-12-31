@@ -10,33 +10,58 @@ import (
 	"github.com/polius/fsend/internal/code"
 )
 
-// Key names one pairing: rendezvous drives server discovery, secret is the
-// PAKE secret. A fresh transfer uses the code for both.
+// Key names one pairing: Rendezvous is the 4-letter room used for server
+// discovery and mDNS, Secret is the PAKE secret. A fresh transfer uses the
+// code's room and its six-letter secret.
 type Key struct {
 	Rendezvous string
 	Secret     string
 }
 
-// CodeKey is the initial key for a share code.
-func CodeKey(c string) Key { return Key{Rendezvous: c, Secret: c} }
+// CodeKey is the initial key for a share code: the first four letters are
+// the rendezvous room, the remaining six are the PAKE secret.
+func CodeKey(c string) Key {
+	room, secret, err := code.Split(c)
+	if err != nil {
+		// Callers validate the code before pairing; keep invalid input from
+		// silently turning into a valid-looking room.
+		return Key{Rendezvous: "", Secret: ""}
+	}
+	return Key{Rendezvous: room, Secret: secret}
+}
 
 // FromBinding derives the resume key from the PAKE session binding. Only
 // the two original peers know the binding, so a code read over a shoulder
-// cannot take over a dropped transfer.
+// cannot take over a dropped transfer. The resume rendezvous is a derived
+// 4-letter room; its PAKE secret is full-strength (256 bits), so room
+// collisions are harmless and are resolved by candidate trials like any
+// other room.
 func FromBinding(binding []byte) Key {
 	mac := func(label string) []byte {
 		h := hmac.New(sha256.New, binding)
 		h.Write([]byte(label))
 		return h.Sum(nil)
 	}
-	r := mac("fsend-resume-rendezvous-v1")
-	letters := make([]byte, code.Length)
+	r := mac("fsend-resume-room-v2")
+	letters := make([]byte, code.RoomLength)
+	// Rejection sampling keeps the 23-letter mapping uniform.
+	ri := 0
 	for i := range letters {
-		letters[i] = code.Alphabet[int(r[i])%len(code.Alphabet)]
+		for {
+			if ri >= len(r) {
+				r = mac("fsend-resume-room-v2-more")
+				ri = 0
+			}
+			b := int(r[ri])
+			ri++
+			if b < 253 { // 253 = 11*23, drop the biased tail
+				letters[i] = code.Alphabet[b%len(code.Alphabet)]
+				break
+			}
+		}
 	}
-	l := string(letters)
 	return Key{
-		Rendezvous: l[:3] + "-" + l[3:7] + "-" + l[7:],
-		Secret:     hex.EncodeToString(mac("fsend-resume-pake-v1")),
+		Rendezvous: string(letters),
+		Secret:     hex.EncodeToString(mac("fsend-resume-pake-v2")),
 	}
 }

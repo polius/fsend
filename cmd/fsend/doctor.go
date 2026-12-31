@@ -15,7 +15,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	codepkg "github.com/polius/fsend/internal/code"
 	"github.com/polius/fsend/internal/config"
 	"github.com/polius/fsend/internal/fserrors"
 	"github.com/polius/fsend/internal/landisc"
@@ -60,10 +59,11 @@ func doctorCmd() *cobra.Command {
 	return c
 }
 
-// doctorCode drives the self-announce/query roundtrip. It deliberately
-// falls outside the share-code alphabet ('o' is never generated), so the
-// derived mDNS name can't collide with a real transfer's.
-const doctorCode = "doctor-check"
+// doctorCode is the room doctor announces and queries in its mDNS
+// self-test. Any valid room can collide with a real transfer (279,841
+// rooms); "zzzz" is unlikely and the test still passes when another
+// responder shares it.
+const doctorCode = "zzzz"
 
 // doctorCheck is one report row: a pass (✓), a problem (!, which fails the
 // run), or a note. A note is for what doctor could not find out — a
@@ -289,7 +289,7 @@ func runDoctor(serverFlag string) (failed int) {
 	//      devices needs. macOS 15+ (Local Network Privacy) and some Wi-Fi
 	//      APs silently drop multicast there; discovery then falls back to
 	//      the pairing server (transfers still complete).
-	ann, err := landisc.Announce(doctorCode, codepkg.Epoch(time.Now()), ip)
+	ann, err := landisc.Announce(doctorCode, ip)
 	if err != nil {
 		sayf(false, "mDNS", "cannot open multicast sockets (%v) — LAN discovery unavailable", err)
 		return failed
@@ -343,10 +343,10 @@ func mdnsChecks(loopErr, lanErr error, loopTook, lanTook time.Duration, ip net.I
 }
 
 // clockCheck compares this device's clock with the server's Date header,
-// read at sentAt. Codes are salted with the UTC day, so a clock that is
-// hours off finds no sender on the local network, and an older fsend on
-// the other side finds none through the server either. ok is false when
-// the server sent no usable Date.
+// read at sentAt. Rendezvous no longer salts codes by the UTC day (the 4-letter
+// room is date-independent), but a badly wrong clock still breaks TLS
+// certificate validation and release lookups. ok is false when the server
+// sent no usable Date.
 func clockCheck(h http.Header, sentAt time.Time) (doctorCheck, bool) {
 	skew, ok := signaling.ServerSkew(h, sentAt)
 	if !ok {
@@ -354,7 +354,7 @@ func clockCheck(h http.Header, sentAt time.Time) (doctorCheck, bool) {
 	}
 	if skew > signaling.ClockTolerance || skew < -signaling.ClockTolerance {
 		return warnRow("clock", signaling.ClockSkewPhrase(skew)+
-			" the server's — codes may not be found on the local network until the date and time are fixed"), true
+			" the server's — set the date and time so TLS and updates work"), true
 	}
 	return passRow("clock", "matches the server's"), true
 }
@@ -503,8 +503,8 @@ then the physical interface — as separate rows:
 
   config    which pairing server is configured (never prints the password)
   server    HTTPS reachability of that server's /health
-  clock     this device's clock against the server's (codes are salted
-            with the date, so a wrong clock can make a code unfindable)
+  clock     this device's clock against the server's (a badly wrong
+            clock breaks TLS certificate validation and updates)
   UDP       the server's relay answers over UDP (needed unless the TCP
             fallback below works)
   TCP       the relay's TCP fallback (a WebSocket on the server's port),

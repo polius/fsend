@@ -131,7 +131,7 @@ func TestServerIgnoresStateFile(t *testing.T) {
 
 	done = boot()
 	defer stop(done)
-	if _, err := signaling.New("http://"+httpAddr, "test").Join(ctx, created.Code); !errors.Is(err, fserrors.ErrCodeNotFound) {
+	if _, err := signaling.New("http://"+httpAddr, "test").JoinRoom(ctx, created.Code); !errors.Is(err, fserrors.ErrCodeNotFound) {
 		t.Errorf("join after restart = %v, want the code gone (E002)", err)
 	}
 }

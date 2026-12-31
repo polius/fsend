@@ -161,6 +161,10 @@ func clearServerEnv(t *testing.T) {
 		"FSEND_LOG_LEVEL",
 		"FSEND_SERVER_MAX_SESSIONS_PER_IP",
 		"FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE",
+		"FSEND_SERVER_MAX_WAITERS_PER_ROOM",
+		"FSEND_SERVER_MAX_WAITING_SESSIONS",
+		"FSEND_SERVER_MAX_ROOM_JOINS_PER_MINUTE",
+		"FSEND_SERVER_MAX_JOINS_PER_MINUTE",
 		"FSEND_RELAY_MAX_BYTES_PER_SESSION",
 		"FSEND_RELAY_MAX_BYTES_PER_DAY",
 		"FSEND_MIN_CLIENT_VERSION",
@@ -290,12 +294,23 @@ func TestServerLoadConfigDefaults(t *testing.T) {
 	if cfg.udpAddr != ":443" {
 		t.Errorf("udpAddr: got %q, want :443", cfg.udpAddr)
 	}
-	// The three caps default to 0 = unlimited when unset.
-	if cfg.maxSessionsPerIP != 0 {
-		t.Errorf("maxSessionsPerIP: got %d, want 0 (unlimited)", cfg.maxSessionsPerIP)
+	if cfg.maxSessionsPerIP != defaultMaxSessionsPerIP {
+		t.Errorf("maxSessionsPerIP: got %d, want %d", cfg.maxSessionsPerIP, defaultMaxSessionsPerIP)
 	}
-	if cfg.maxNewSessionsPerMin != 0 {
-		t.Errorf("maxNewSessionsPerMin: got %d, want 0 (unlimited)", cfg.maxNewSessionsPerMin)
+	if cfg.maxNewSessionsPerMin != defaultMaxNewSessionsPerMin {
+		t.Errorf("maxNewSessionsPerMin: got %d, want %d", cfg.maxNewSessionsPerMin, defaultMaxNewSessionsPerMin)
+	}
+	if cfg.maxWaitersPerRoom != defaultMaxWaitersPerRoom {
+		t.Errorf("maxWaitersPerRoom: got %d, want %d", cfg.maxWaitersPerRoom, defaultMaxWaitersPerRoom)
+	}
+	if cfg.maxWaitingSessions != defaultMaxWaitingSessions {
+		t.Errorf("maxWaitingSessions: got %d, want %d", cfg.maxWaitingSessions, defaultMaxWaitingSessions)
+	}
+	if cfg.maxRoomJoinsPerMin != defaultMaxRoomJoinsPerMin {
+		t.Errorf("maxRoomJoinsPerMin: got %d, want %d", cfg.maxRoomJoinsPerMin, defaultMaxRoomJoinsPerMin)
+	}
+	if cfg.maxJoinsPerMin != defaultMaxJoinsPerMin {
+		t.Errorf("maxJoinsPerMin: got %d, want %d", cfg.maxJoinsPerMin, defaultMaxJoinsPerMin)
 	}
 	if cfg.maxBytesPerSession != 0 {
 		t.Errorf("maxBytesPerSession: got %d, want 0 (unlimited)", cfg.maxBytesPerSession)
@@ -397,6 +412,10 @@ func defaultServerConfig() serverRuntimeConfig {
 		logLevel:             slog.LevelInfo,
 		maxSessionsPerIP:     defaultMaxSessionsPerIP,
 		maxNewSessionsPerMin: defaultMaxNewSessionsPerMin,
+		maxWaitersPerRoom:    defaultMaxWaitersPerRoom,
+		maxWaitingSessions:   defaultMaxWaitingSessions,
+		maxRoomJoinsPerMin:   defaultMaxRoomJoinsPerMin,
+		maxJoinsPerMin:       defaultMaxJoinsPerMin,
 		maxBytesPerSession:   defaultMaxBytesPerSession,
 		enableRelay:          defaultRelayEnabled,
 	}
@@ -419,7 +438,7 @@ func TestLogServerOverrides_AllDefaults(t *testing.T) {
 func TestLogServerOverrides_Changed(t *testing.T) {
 	cfg := defaultServerConfig()
 	cfg.serverPassword = "hunter2-do-not-leak"
-	cfg.maxSessionsPerIP = 10 // a finite cap differs from the unlimited default
+	cfg.maxSessionsPerIP = 10 // differs from the built-in default
 	cfg.enableRelay = false
 
 	var buf bytes.Buffer

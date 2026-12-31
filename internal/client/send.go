@@ -59,12 +59,14 @@ const (
 	NoticeVanished
 	NoticePasswordMiss
 	NoticeDrop
+	NoticePairFailures
 )
 
 // Notice is a typed status event. Adapters choose how to present it.
 type Notice struct {
 	Kind          NoticeKind
 	Err           error
+	Count         int
 	ReceiverClose bool
 }
 
@@ -81,7 +83,10 @@ type SendTiming struct {
 
 // SendRequest is the policy input for a sender.
 type SendRequest struct {
-	Mode         wire.TransferMode
+	Mode wire.TransferMode
+	// Code, when set, fixes the share code instead of generating one. Used
+	// by tests that need to force a same-room collision.
+	Code         string
 	PathMode     PathMode
 	NewSignaling func() (*signaling.Client, error)
 	Timing       SendTiming
@@ -190,14 +195,26 @@ func durationOr(v, def time.Duration) time.Duration {
 // Send runs the complete pairing and transfer-retry policy.
 func Send(ctx context.Context, req SendRequest) (*SendResult, error) {
 	hooks := req.Hooks
-	shareCode, err := code.Generate()
-	if err != nil {
-		return nil, fmt.Errorf("generating code: %w", err)
+	shareCode := req.Code
+	if shareCode == "" {
+		var err error
+		shareCode, err = code.Generate()
+		if err != nil {
+			return nil, fmt.Errorf("generating code: %w", err)
+		}
+	} else if err := code.Validate(shareCode); err != nil {
+		return nil, fmt.Errorf("%w: %v", fserrors.ErrInvalidCodeFormat, err)
 	}
 	if hooks.OnCode != nil {
 		hooks.OnCode(shareCode)
 	}
-	sess := &senderSession{key: resume.CodeKey(shareCode), budget: session.NewBudget(shareCode)}
+	key := resume.CodeKey(shareCode)
+	sess := &senderSession{key: key, budget: session.NewBudget(key.Secret)}
+	sess.budget.SetWarn(func(n int) {
+		if hooks.OnNotice != nil {
+			hooks.OnNotice(Notice{Kind: NoticePairFailures, Count: n})
+		}
+	})
 	var lastPath connpath.Info
 	var transferDropped bool
 	for {
@@ -444,7 +461,7 @@ func runSendRound(ctx context.Context, req SendRequest, hooks SendHooks, sess *s
 			if errors.Is(serverErr, context.Canceled) {
 				continue
 			}
-			if errors.Is(serverErr, fserrors.ErrTooManyPairingFailures) || errors.Is(serverErr, errPairedGone) {
+			if errors.Is(serverErr, fserrors.ErrTooManyPairingFailures) {
 				return abort(serverErr)
 			}
 			noticeServerDown(serverErr)
@@ -576,13 +593,12 @@ func ListenLANWithRetry(ctx context.Context, port int, secret string) (*quicconn
 }
 
 func pairLAN(ctx context.Context, key resume.Key, budget *session.Budget, req SendRequest) (*lanPairing, error) {
-	epoch := code.Epoch(time.Now())
-	port := landisc.PortForCode(key.Rendezvous, epoch)
+	port := landisc.PortForRoom(key.Rendezvous)
 	ln, err := ListenLANWithRetry(ctx, port, key.Secret)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", fserrors.ErrLANListenerFailed, err)
 	}
-	mdnsConn, err := landisc.Announce(key.Rendezvous, epoch, nil)
+	mdnsConn, err := landisc.Announce(key.Rendezvous, nil)
 	if err != nil {
 		_ = ln.Close()
 		return nil, fmt.Errorf("%w: mDNS announce: %v", fserrors.ErrLANListenerFailed, err)
@@ -605,10 +621,6 @@ func pairLAN(ctx context.Context, key resume.Key, budget *session.Budget, req Se
 	}, nil
 }
 
-const maxVanishedReceivers = 3
-
-var errPairedGone = fmt.Errorf("%w: the receiver paired but the connection could not be established", fserrors.ErrConnectFailed)
-
 func pairInternet(ctx context.Context, req SendRequest, round *senderRound, budget *session.Budget, onDown func(error), onVanished func()) (*internetPairing, error) {
 	client, err := req.NewSignaling()
 	if err != nil {
@@ -617,17 +629,6 @@ func pairInternet(ctx context.Context, req SendRequest, round *senderRound, budg
 	round.mu.Lock()
 	key := round.key
 	round.mu.Unlock()
-	vanished := 0
-	waitAgain := func() bool {
-		if ctx.Err() != nil || vanished >= maxVanishedReceivers {
-			return false
-		}
-		vanished++
-		if onVanished != nil {
-			onVanished()
-		}
-		return true
-	}
 	for {
 		created, err := session.CreateWithRetry(ctx, client, key.Rendezvous, session.CreateOptions{
 			RetryTransient: onDown != nil,
@@ -646,73 +647,113 @@ func pairInternet(ctx context.Context, req SendRequest, round *senderRound, budg
 				_ = client.Delete(cctx, created.SessionID, created.RoleToken)
 			}
 		}
-		waitResp, err := session.WaitForReceiver(ctx, client, created.Code, session.WaitOptions{
-			RetryStep: durationOr(req.Timing.WaitRetryStep, defaultWaitRetryStep),
-			MaxDelay:  durationOr(req.Timing.ServerRetryMax, defaultServerRetryMax),
-			OnDown:    onDown,
-		})
-		if errors.Is(err, fserrors.ErrSessionExpired) && ctx.Err() == nil {
-			continue
+		releasePairing := func(peerUfrag string) {
+			rctx, cancel := context.WithTimeout(context.Background(), defaultSessionDeleteTimeout)
+			defer cancel()
+			_ = client.ReleasePairing(rctx, created.SessionID, created.RoleToken, peerUfrag)
 		}
-		if err != nil {
-			endSession()
-			return nil, err
-		}
-		pc, pathInfo, err := establishInternetDataPath(ctx, req, client, created, waitResp)
-		if err == nil {
-			pc = wrapPC(pc)
-		}
-		if err != nil {
-			if errors.Is(err, fserrors.ErrRelayBudgetExhausted) {
-				return nil, err
+		// One session can see several tentative receivers: collisions in
+		// the 4-letter room pair with the wrong sender, fail PAKE, release,
+		// and the sender re-waits on the same session. Only the per-code
+		// budget can end it (or the session TTL, handled by re-creating).
+		for {
+			waitResp, err := session.WaitForReceiver(ctx, client, created.SessionID, created.RoleToken, session.WaitOptions{
+				RetryStep: durationOr(req.Timing.WaitRetryStep, defaultWaitRetryStep),
+				MaxDelay:  durationOr(req.Timing.ServerRetryMax, defaultServerRetryMax),
+				OnDown:    onDown,
+			})
+			if errors.Is(err, fserrors.ErrSessionExpired) && ctx.Err() == nil {
+				// Session reaped or evicted from a full room: re-register
+				// the same code's room and keep waiting.
+				break
 			}
-			endSession()
-			if waitAgain() {
-				continue
-			}
-			if ctx.Err() == nil {
-				err = fmt.Errorf("%w: %v", errPairedGone, err)
-			}
-			return nil, err
-		}
-		acceptCtx, cancelAccept := context.WithTimeout(ctx, defaultFirstAcceptTimeout)
-		watched := make(chan struct{})
-		go func() {
-			defer close(watched)
-			watchSessionGone(acceptCtx, client, created, cancelAccept, req)
-		}()
-		ln, res, teardown, err := session.AcceptSenderQUIC(acceptCtx, pc, key.Secret, budget)
-		cancelAccept()
-		<-watched
-		if err != nil {
-			endSession()
-			if errors.Is(err, fserrors.ErrTooManyPairingFailures) || errors.Is(err, fserrors.ErrPeerAuthFailed) {
-				return nil, err
-			}
-			if waitAgain() {
-				continue
-			}
-			if ctx.Err() == nil {
-				err = fmt.Errorf("%w: %v", errPairedGone, err)
-			}
-			return nil, err
-		}
-		return &internetPairing{
-			listener:  ln,
-			firstRes:  res,
-			pathInfo:  pathInfo,
-			sigClient: client,
-			sessionID: created.SessionID,
-			roleToken: created.RoleToken,
-			cleanup: func() {
-				teardown()
+			if err != nil {
 				endSession()
-			},
-		}, nil
+				return nil, err
+			}
+			attemptCtx, cancelAttempt := context.WithCancel(ctx)
+			watched := make(chan struct{})
+			go func() {
+				defer close(watched)
+				watchSessionGone(attemptCtx, client, created, waitResp.PeerIceCredentials.Ufrag, cancelAttempt, req)
+			}()
+			pc, pathInfo, err := establishInternetDataPath(attemptCtx, req, client, created, waitResp)
+			if err == nil {
+				pc = wrapPC(pc)
+			}
+			if err != nil {
+				cancelAttempt()
+				<-watched
+				if errors.Is(err, fserrors.ErrRelayBudgetExhausted) {
+					endSession()
+					return nil, err
+				}
+				releasePairing(waitResp.PeerIceCredentials.Ufrag)
+				if onVanished != nil {
+					onVanished()
+				}
+				if ctx.Err() != nil {
+					endSession()
+					return nil, ctx.Err()
+				}
+				continue
+			}
+			acceptCtx, cancelAccept := context.WithTimeout(attemptCtx, defaultFirstAcceptTimeout)
+			ln, res, teardown, err := session.AcceptSenderQUICWith(acceptCtx, pc, key.Secret, budget, session.AcceptOptions{
+				StopOnAuthFailure: true,
+			})
+			cancelAccept()
+			cancelAttempt()
+			<-watched
+			if err != nil {
+				if teardown != nil {
+					teardown()
+				}
+				if errors.Is(err, fserrors.ErrTooManyPairingFailures) {
+					endSession()
+					return nil, err
+				}
+				if errors.Is(err, fserrors.ErrPeerAuthFailed) {
+					// A candidate collision: the receiver had a different
+					// secret, or mistyped the code. Keep the sender alive
+					// for its true receiver; the failure was charged to the
+					// shared budget by AcceptCounting.
+					releasePairing(waitResp.PeerIceCredentials.Ufrag)
+					if ctx.Err() != nil {
+						endSession()
+						return nil, ctx.Err()
+					}
+					continue
+				}
+				// Timeout, receiver leaving, or session gone: release any
+				// tentative pairing and wait for the next receiver.
+				releasePairing(waitResp.PeerIceCredentials.Ufrag)
+				if onVanished != nil {
+					onVanished()
+				}
+				if ctx.Err() != nil {
+					endSession()
+					return nil, ctx.Err()
+				}
+				continue
+			}
+			return &internetPairing{
+				listener:  ln,
+				firstRes:  res,
+				pathInfo:  pathInfo,
+				sigClient: client,
+				sessionID: created.SessionID,
+				roleToken: created.RoleToken,
+				cleanup: func() {
+					teardown()
+					endSession()
+				},
+			}, nil
+		}
 	}
 }
 
-func watchSessionGone(ctx context.Context, client *signaling.Client, created *signaling.CreateResult, cancel context.CancelFunc, req SendRequest) {
+func watchSessionGone(ctx context.Context, client *signaling.Client, created *signaling.CreateResult, expectedUfrag string, cancel context.CancelFunc, req SendRequest) {
 	every := durationOr(req.Timing.SessionWatchEvery, defaultSessionWatchEvery)
 	grace := durationOr(req.Timing.SessionGoneGrace, defaultSessionGoneGrace)
 	t := time.NewTicker(every)
@@ -724,16 +765,28 @@ func watchSessionGone(ctx context.Context, client *signaling.Client, created *si
 		case <-t.C:
 		}
 		rctx, rcancel := context.WithTimeout(ctx, defaultSessionDeleteTimeout)
-		_, err := client.PullCandidates(rctx, created.SessionID, created.RoleToken, 1<<30)
+		st, err := client.State(rctx, created.SessionID, created.RoleToken)
 		rcancel()
-		if !errors.Is(err, fserrors.ErrCodeNotFound) {
+		if err != nil {
+			if !errors.Is(err, fserrors.ErrCodeNotFound) {
+				continue
+			}
+			// Session deleted: give a legitimate receiver already
+			// mid-handshake the grace period, then stop the stale path.
+			select {
+			case <-ctx.Done():
+			case <-time.After(grace):
+				cancel()
+			}
+			return
+		}
+		if st.State == "paired" && (expectedUfrag == "" || st.PeerUfrag == expectedUfrag) {
 			continue
 		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(grace):
-			cancel()
-		}
+		// Released back to the room or paired to a different receiver: this
+		// path is stale, stop it immediately so the sender can re-wait for
+		// the current/next pairing.
+		cancel()
 		return
 	}
 }

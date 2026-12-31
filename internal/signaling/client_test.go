@@ -50,20 +50,25 @@ func TestClient_CreateAndJoin_Roundtrip(t *testing.T) {
 		t.Fatalf("client-generated code %q is not canonical: %v", created.Code, err)
 	}
 
-	joined, err := receiver.Join(ctx, created.Code)
+	room, err := receiver.JoinRoom(ctx, created.Code)
 	if err != nil {
-		t.Fatalf("Join: %v", err)
+		t.Fatalf("JoinRoom: %v", err)
+	}
+	if len(room.Candidates) != 1 || room.Candidates[0].SessionID != created.SessionID {
+		t.Fatalf("candidates = %+v, want created session %q", room.Candidates, created.SessionID)
+	}
+	joined, err := receiver.Pair(ctx, created.SessionID)
+	if err != nil {
+		t.Fatalf("Pair: %v", err)
 	}
 	if joined.SessionID != created.SessionID {
 		t.Errorf("session id mismatch: %q vs %q", joined.SessionID, created.SessionID)
 	}
 }
 
-// The whole point of the slot scheme: the raw code must never cross the
-// wire to the pairing server — not in a URL, not in a body. A server
-// that learned the code could run the PAKE handshake itself and MITM
-// the transfer. This snoops every request of a full Create/Join/Wait
-// round and asserts the code appears nowhere.
+// Only the 4-letter room may cross the wire: the 6-letter PAKE secret must
+// never appear in a URL, header, or body. The server cannot run the PAKE
+// or mount an offline attack against the full code.
 func TestClient_RawCodeNeverSentToServer(t *testing.T) {
 	s := server.New(server.Config{
 		ServerVersion:        "0.0.0-test",
@@ -74,7 +79,7 @@ func TestClient_RawCodeNeverSentToServer(t *testing.T) {
 	})
 	inner := s.Handler()
 	var mu sync.Mutex
-	var wire []string // method + URL + headers + body of every request
+	var wire []string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var hdrs strings.Builder
@@ -88,6 +93,8 @@ func TestClient_RawCodeNeverSentToServer(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	const theCode = "abc-defg-jkm"
+	const room = "abcd"
+	secret := strings.ReplaceAll(theCode, "-", "")[4:] // "efgjkm"
 	ctx := context.Background()
 	sender := New(ts.URL, "test")
 	receiver := New(ts.URL, "test")
@@ -96,40 +103,56 @@ func TestClient_RawCodeNeverSentToServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if _, err := sender.Wait(ctx, theCode); err != nil { // 204 tick → (nil, nil)
+	if _, err := sender.Wait(ctx, created.SessionID, created.RoleToken); err != nil { // 204 tick → (nil, nil)
 		t.Fatalf("Wait: %v", err)
 	}
-	if _, err := receiver.Join(ctx, theCode); err != nil {
-		t.Fatalf("Join: %v", err)
+	roomResp, err := receiver.JoinRoom(ctx, theCode)
+	if err != nil {
+		t.Fatalf("JoinRoom: %v", err)
 	}
+	if len(roomResp.Candidates) != 1 {
+		t.Fatalf("candidates = %+v", roomResp.Candidates)
+	}
+	joined, err := receiver.Pair(ctx, roomResp.Candidates[0].SessionID)
+	if err != nil {
+		t.Fatalf("Pair: %v", err)
+	}
+	_ = receiver.Release(ctx, joined.SessionID, joined.RoleToken)
 	if err := sender.Delete(ctx, created.SessionID, created.RoleToken); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(wire) < 4 {
+	if len(wire) < 5 {
 		t.Fatalf("captured only %d requests", len(wire))
 	}
+	sawRoom := false
 	for _, req := range wire {
+		if strings.Contains(req, secret) {
+			t.Fatalf("6-letter PAKE secret leaked to the server:\n%s", req)
+		}
 		if strings.Contains(req, theCode) {
-			t.Fatalf("raw code leaked to the server:\n%s", req)
+			t.Fatalf("full code leaked to the server:\n%s", req)
 		}
-		// Belt and braces: nor the hyphen-stripped form.
-		if strings.Contains(req, strings.ReplaceAll(theCode, "-", "")) {
-			t.Fatalf("code (de-hyphenated) leaked to the server:\n%s", req)
+		if strings.Contains(req, room) {
+			sawRoom = true
 		}
+	}
+	if !sawRoom {
+		t.Fatal("the room was never sent; the server could not rendezvous")
 	}
 }
 
-// When Create generated the code itself, a 409 (slot taken) means
-// "regenerate and retry" — bounded, and invisible to the caller, who
-// reads the final code off the result.
-func TestClient_Create_RetriesFreshCodeOn409(t *testing.T) {
+// When Create generated the code itself, a busy/full room (503) means
+// "regenerate and retry" — bounded, invisible to the caller, who reads the
+// final code off the result.
+func TestClient_Create_RetriesFreshCodeOnBusy(t *testing.T) {
 	var calls int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if atomic.AddInt32(&calls, 1) == 1 {
-			w.WriteHeader(http.StatusConflict)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"room full"}`))
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -139,7 +162,7 @@ func TestClient_Create_RetriesFreshCodeOn409(t *testing.T) {
 
 	created, err := New(ts.URL, "test").Create(context.Background(), "")
 	if err != nil {
-		t.Fatalf("Create should have retried past the 409: %v", err)
+		t.Fatalf("Create should have retried past the 503: %v", err)
 	}
 	if got := atomic.LoadInt32(&calls); got != 2 {
 		t.Errorf("expected 2 Create attempts, got %d", got)
@@ -149,19 +172,20 @@ func TestClient_Create_RetriesFreshCodeOn409(t *testing.T) {
 	}
 }
 
-// A persistent 409 must not loop forever: bounded attempts, then the
+// A persistent 503 must not loop forever: bounded attempts, then the
 // error surfaces.
 func TestClient_Create_GivesUpAfterBoundedRetries(t *testing.T) {
 	var calls int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		atomic.AddInt32(&calls, 1)
-		w.WriteHeader(http.StatusConflict)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"server busy"}`))
 	}))
 	t.Cleanup(ts.Close)
 
 	_, err := New(ts.URL, "test").Create(context.Background(), "")
-	if !errors.Is(err, fserrors.ErrCodeAlreadyClaimed) {
-		t.Fatalf("expected ErrCodeAlreadyClaimed after exhausting retries, got %v", err)
+	if !errors.Is(err, fserrors.ErrServerBusy) {
+		t.Fatalf("expected ErrServerBusy after exhausting retries, got %v", err)
 	}
 	if got := atomic.LoadInt32(&calls); got != createAttempts {
 		t.Errorf("expected %d attempts, got %d", createAttempts, got)
@@ -169,19 +193,20 @@ func TestClient_Create_GivesUpAfterBoundedRetries(t *testing.T) {
 }
 
 // When the caller supplied the code (it's already on the user's screen),
-// Create must NOT silently switch to a fresh one — the receiver would
-// be typing a code whose slot no longer matches. The 409 surfaces.
-func TestClient_Create_CallerCodeConflictSurfaces(t *testing.T) {
+// Create must NOT silently switch to a fresh one — the receiver would be
+// typing a code whose room is no longer used. The 503 surfaces.
+func TestClient_Create_CallerCodeBusySurfaces(t *testing.T) {
 	var calls int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		atomic.AddInt32(&calls, 1)
-		w.WriteHeader(http.StatusConflict)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"room full"}`))
 	}))
 	t.Cleanup(ts.Close)
 
 	_, err := New(ts.URL, "test").Create(context.Background(), "abc-defg-jkm")
-	if !errors.Is(err, fserrors.ErrCodeAlreadyClaimed) {
-		t.Fatalf("expected ErrCodeAlreadyClaimed, got %v", err)
+	if !errors.Is(err, fserrors.ErrServerBusy) {
+		t.Fatalf("expected ErrServerBusy, got %v", err)
 	}
 	if got := atomic.LoadInt32(&calls); got != 1 {
 		t.Errorf("caller-supplied code must not be retried, got %d attempts", got)
@@ -199,20 +224,31 @@ func TestClient_TooOldMapsToFserror(t *testing.T) {
 	}
 }
 
+// A new client talking to an old slot-based server gets a 400 "missing or
+// malformed slot"; it must surface as a clean version mismatch (E064).
+func TestClient_OldServerMapsToServerTooOld(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"missing or malformed slot"}`))
+	}))
+	t.Cleanup(ts.Close)
+	_, err := New(ts.URL, "test").Create(context.Background(), "")
+	if !errors.Is(err, fserrors.ErrServerTooOld) {
+		t.Errorf("expected ErrServerTooOld, got %v", err)
+	}
+}
+
 func TestClient_JoinNonexistent_MapsToFserror(t *testing.T) {
 	url, _ := setupServer(t)
 	c := New(url, "test")
-	_, err := c.Join(context.Background(), "aaa-bbbb-ccc")
+	_, err := c.JoinRoom(context.Background(), "aaa-bbbb-ccc")
 	if !errors.Is(err, fserrors.ErrCodeNotFound) {
 		t.Errorf("expected ErrCodeNotFound, got %v", err)
 	}
 }
 
-// TestClient_DoubleJoin_MapsToCodeAlreadyClaimed exercises the same code
-// path that gates both the direct and relay receive flows: a second
-// receiver hitting Join after the session is already paired must surface
+// A second receiver pairing an already-paired candidate surfaces
 // fserrors.ErrCodeAlreadyClaimed (catalog E003), not a raw HTTP 409.
-// Without this, the receiver would land on the E099 catchall.
 func TestClient_DoubleJoin_MapsToCodeAlreadyClaimed(t *testing.T) {
 	url, _ := setupServer(t)
 	sender := New(url, "test")
@@ -224,10 +260,10 @@ func TestClient_DoubleJoin_MapsToCodeAlreadyClaimed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if _, err := receiver1.Join(ctx, created.Code); err != nil {
-		t.Fatalf("Join (first receiver): %v", err)
+	if _, err := receiver1.Pair(ctx, created.SessionID); err != nil {
+		t.Fatalf("Pair (first receiver): %v", err)
 	}
-	_, err = receiver2.Join(ctx, created.Code)
+	_, err = receiver2.Pair(ctx, created.SessionID)
 	if !errors.Is(err, fserrors.ErrCodeAlreadyClaimed) {
 		t.Errorf("expected ErrCodeAlreadyClaimed for late receiver, got %v", err)
 	}
@@ -244,14 +280,13 @@ func TestClient_WaitPairs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Sender waits in goroutine.
 	var wg sync.WaitGroup
 	var waitResp string
 	var waitErr error
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		r, err := sender.Wait(ctx, created.Code)
+		r, err := sender.Wait(ctx, created.SessionID, created.RoleToken)
 		waitErr = err
 		if r != nil {
 			waitResp = r.PeerIceCredentials.Ufrag
@@ -259,7 +294,7 @@ func TestClient_WaitPairs(t *testing.T) {
 	}()
 
 	time.Sleep(50 * time.Millisecond) // ensure wait is parked
-	if _, err := receiver.Join(ctx, created.Code); err != nil {
+	if _, err := receiver.Pair(ctx, created.SessionID); err != nil {
 		t.Fatal(err)
 	}
 	wg.Wait()
@@ -275,7 +310,7 @@ func TestClient_WaitTimesOut(t *testing.T) {
 	url, _ := setupServer(t)
 	c := New(url, "test")
 	created, _ := c.Create(context.Background(), "")
-	resp, err := c.Wait(context.Background(), created.Code)
+	resp, err := c.Wait(context.Background(), created.SessionID, created.RoleToken)
 	if err != nil {
 		t.Errorf("wait timeout should be (nil, nil), got err: %v", err)
 	}
@@ -316,13 +351,6 @@ func TestClient_UnreachableServer_MapsToFserror(t *testing.T) {
 	}
 }
 
-// A slow server that never responds within the request deadline should
-// still surface as ErrServerUnreachable, not bubble up the raw
-// context.DeadlineExceeded (which would render as the generic E099
-// "Unexpected error" through fserrors.Lookup).
-// TestClient_ServerPassword_HappyPath shows that WithPassword sets the
-// X-Fsend-Auth header on every outbound call, and that a matching
-// server password lets Create + Join through normally.
 func TestClient_ServerPassword_HappyPath(t *testing.T) {
 	s := server.New(server.Config{
 		ServerVersion:        "0.0.0-test",
@@ -341,10 +369,6 @@ func TestClient_ServerPassword_HappyPath(t *testing.T) {
 	}
 }
 
-// TestClient_ServerPassword_MissingOrWrong covers the two failure
-// modes: no password attached, and a wrong password attached. Both
-// must surface as fserrors.ErrServerAuthRequired so the catalog
-// renders E028 instead of an opaque 401.
 func TestClient_ServerPassword_MissingOrWrong(t *testing.T) {
 	s := server.New(server.Config{
 		ServerVersion:        "0.0.0-test",
@@ -378,23 +402,18 @@ func TestClient_ServerPassword_MissingOrWrong(t *testing.T) {
 }
 
 func TestClient_TimeoutMapsToServerUnreachable(t *testing.T) {
-	// httptest server that hangs forever — exercises the http.Client
-	// timeout path that fires when packets are dropped on the floor.
 	hang := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		<-r.Context().Done()
 	}))
 	t.Cleanup(hang.Close)
 
 	c := New(hang.URL, "test")
-	// Shrink the timeout so the test runs fast.
 	c.hc.Timeout = 50 * time.Millisecond
 
 	_, err := c.RelayStatus(context.Background(), "sess", "")
 	if !errors.Is(err, fserrors.ErrServerUnreachable) {
 		t.Errorf("expected ErrServerUnreachable, got %v", err)
 	}
-	// User-initiated cancel must still surface as context.Canceled so the
-	// CLI can tell "I aborted" apart from "server didn't respond".
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err = c.RelayStatus(ctx, "sess", "")

@@ -783,9 +783,10 @@ func TestPassword_NoBarCollisionOnPrompt(t *testing.T) {
 	assertFilesEqual(t, srcFile, filepath.Join(dst, "secret.txt"))
 }
 
-// A wrong password spends the same budget as a wrong code: after three
-// the sender must exit (E046), not keep waiting for another receiver.
-func TestPassword_WrongAttemptsShareCodeBudget(t *testing.T) {
+// Wrong passwords share the code's failure budget, but the old three-strike
+// kill is gone: a few wrong passwords leave the code alive and the right
+// password still transfers. The hard cap is 100 (tested at transport level).
+func TestPassword_WrongAttemptsDoNotKillCodeAtThree(t *testing.T) {
 	requireE2E(t)
 	xdg := h.newXDG(t)
 	src := filepath.Join(t.TempDir(), "f.txt")
@@ -798,8 +799,13 @@ func TestPassword_WrongAttemptsShareCodeBudget(t *testing.T) {
 			t.Fatalf("wrong password %d succeeded", i+1)
 		}
 	}
-	if exit := s.wait(t, 8*time.Second); exit != 46 {
-		t.Fatalf("sender exit = %d, want 46 (E046)\n%s", exit, s.stderr.String())
+	// The code still works with the right password after three misses.
+	out, errb, exit := h.runFsendIn(t, xdg, t.TempDir(), "--yes", "--password=rightpass", code)
+	if exit != 0 {
+		t.Fatalf("correct password after 3 misses: exit %d\nstdout:\n%s\nstderr:\n%s", exit, out, errb)
+	}
+	if exit := s.wait(t, 8*time.Second); exit != 0 {
+		t.Fatalf("sender exit = %d, want 0\n%s", exit, s.stderr.String())
 	}
 }
 

@@ -18,6 +18,7 @@ type MetricsResponse struct {
 	Version               string         `json:"version"`
 	UptimeSeconds         int64          `json:"uptime_seconds"`
 	SessionsActive        int            `json:"sessions_active"`
+	RoomsActive           int64          `json:"rooms_active"`
 	SessionsCreatedTotal  uint64         `json:"sessions_created_total"`
 	SessionsPairedTotal   uint64         `json:"sessions_paired_total"`
 	SessionsRejectedTotal RejectedCounts `json:"sessions_rejected_total"`
@@ -30,6 +31,8 @@ type MetricsResponse struct {
 type RejectedCounts struct {
 	RateLimit        uint64 `json:"rate_limit"`
 	ConcurrencyLimit uint64 `json:"concurrency_limit"`
+	RoomLimit        uint64 `json:"room_limit"`
+	CapacityLimit    uint64 `json:"capacity_limit"`
 	Unauthorized     uint64 `json:"unauthorized"`
 }
 
@@ -44,19 +47,22 @@ func (s *Server) MetricsHandler() http.Handler {
 }
 
 func (s *Server) snapshot() MetricsResponse {
-	s.mu.Lock()
-	active := len(s.byID)
-	s.mu.Unlock()
+	s.limitMu.Lock()
+	active := s.total
+	s.limitMu.Unlock()
 
 	resp := MetricsResponse{
 		Version:              s.cfg.ServerVersion,
 		UptimeSeconds:        int64(time.Since(s.started).Seconds()),
 		SessionsActive:       active,
+		RoomsActive:          s.activeRooms.Load(),
 		SessionsCreatedTotal: s.met.sessionsCreated.Load(),
 		SessionsPairedTotal:  s.met.sessionsPaired.Load(),
 		SessionsRejectedTotal: RejectedCounts{
 			RateLimit:        s.met.rejRate.Load(),
 			ConcurrencyLimit: s.met.rejConcurrency.Load(),
+			RoomLimit:        s.met.rejRoomLimit.Load(),
+			CapacityLimit:    s.met.rejCapacity.Load(),
 			Unauthorized:     s.met.rejAuth.Load(),
 		},
 	}
@@ -81,11 +87,14 @@ func (s *Server) metricsProm(w http.ResponseWriter, _ *http.Request) {
 		`{version="`+promLabel.Replace(m.Version)+`"}`, 1)
 	p.metric("fsend_uptime_seconds", "gauge", "Seconds since the process started.", "", m.UptimeSeconds)
 	p.metric("fsend_sessions_active", "gauge", "Pairing sessions live now.", "", m.SessionsActive)
+	p.metric("fsend_rooms_active", "gauge", "Ephemeral rooms with at least one waiting sender.", "", m.RoomsActive)
 	p.metric("fsend_sessions_created_total", "counter", "Sessions a sender opened.", "", m.SessionsCreatedTotal)
-	p.metric("fsend_sessions_paired_total", "counter", "Sessions a receiver joined.", "", m.SessionsPairedTotal)
+	p.metric("fsend_sessions_paired_total", "counter", "Sessions a receiver paired.", "", m.SessionsPairedTotal)
 	p.header("fsend_sessions_rejected_total", "counter", "Requests turned away, by reason.")
 	p.sample("fsend_sessions_rejected_total", `{reason="rate_limit"}`, m.SessionsRejectedTotal.RateLimit)
 	p.sample("fsend_sessions_rejected_total", `{reason="concurrency_limit"}`, m.SessionsRejectedTotal.ConcurrencyLimit)
+	p.sample("fsend_sessions_rejected_total", `{reason="room_limit"}`, m.SessionsRejectedTotal.RoomLimit)
+	p.sample("fsend_sessions_rejected_total", `{reason="capacity_limit"}`, m.SessionsRejectedTotal.CapacityLimit)
 	p.sample("fsend_sessions_rejected_total", `{reason="unauthorized"}`, m.SessionsRejectedTotal.Unauthorized)
 	if r := m.Relay; r != nil {
 		p.metric("fsend_relay_forwarding", "gauge", "1 if the relay carries data, 0 if STUN-only.", "", b2i(r.Forwarding))

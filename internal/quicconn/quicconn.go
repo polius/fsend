@@ -195,7 +195,7 @@ func SenderTLSConfig() (*tls.Config, error) {
 // this specific TLS session via the RFC 5705 exporter. A MITM that
 // terminates the TLS session ends up with a different exporter and
 // fails that tag check — including the pairing server itself, which
-// never learns the code (it sees only the argon2id slot) and so cannot
+// never learns the PAKE secret (it sees only the 4-letter room) and so cannot
 // run the PAKE with either side.
 func ReceiverTLSConfig() *tls.Config {
 	return &tls.Config{

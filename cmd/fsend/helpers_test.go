@@ -17,7 +17,6 @@ import (
 	"github.com/polius/fsend/internal/connpath"
 	"github.com/polius/fsend/internal/display"
 	"github.com/polius/fsend/internal/fserrors"
-	"github.com/polius/fsend/internal/signaling"
 	"github.com/polius/fsend/internal/transfer"
 	"github.com/polius/fsend/internal/uxlog"
 	"github.com/polius/fsend/internal/wire"
@@ -1521,16 +1520,5 @@ func TestSummaries_ReportVerifiedFiles(t *testing.T) {
 	})
 	if strings.Contains(old, "verified") {
 		t.Errorf("summary invented a verification line without a count: %q", old)
-	}
-}
-
-// "No sender" from a device with a wrong clock names the clock, keeping
-// E002's exit code.
-func TestRenderError_ClockSkew(t *testing.T) {
-	err := fmt.Errorf("join: %w", &signaling.ClockSkewError{Skew: 30 * time.Hour, Err: fserrors.ErrCodeNotFound})
-	var code int
-	got := captureStderr(t, func() { code = renderError(err, false) })
-	if code != 2 || !strings.Contains(got, "E002") || !strings.Contains(got, "clock is 30 h behind") {
-		t.Fatalf("exit %d, output:\n%s", code, got)
 	}
 }

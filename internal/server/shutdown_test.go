@@ -14,11 +14,11 @@ func TestReleaseWaiters(t *testing.T) {
 	s := New(Config{LongPollTimeout: time.Minute})
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
-	created := createSession(t, srv.URL, testSlot)
+	created := createSession(t, srv.URL, testRoom)
 
 	done := make(chan int, 1)
 	go func() {
-		resp := postJSONAuth(t, srv.URL+"/v1/session/"+testSlot+"/wait", WaitRequest{}, created.RoleToken)
+		resp := postJSONAuth(t, srv.URL+"/v1/session/"+created.SessionID+"/wait", WaitRequest{}, created.RoleToken)
 		resp.Body.Close()
 		done <- resp.StatusCode
 	}()
@@ -40,7 +40,7 @@ func TestRelayAllocate_DrainingIs503(t *testing.T) {
 	s.WithRelay(&fakeRelay{allocErr: relay.ErrDraining}, 443)
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
-	created := createSession(t, srv.URL, testSlot)
+	created := createSession(t, srv.URL, testRoom)
 	code, _ := postRelayAllocate(t, srv.URL, created.SessionID, created.RoleToken)
 	if code != http.StatusServiceUnavailable {
 		t.Errorf("status = %d, want 503", code)

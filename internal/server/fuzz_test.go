@@ -12,7 +12,7 @@ import (
 // cap the read even when the body lies about its size.
 func FuzzDecodeJSON(f *testing.F) {
 	f.Add([]byte(`{}`))
-	f.Add([]byte(`{"slot":"abc","client_version":"1.2.3"}`))
+	f.Add([]byte(`{"room":"abcd","client_version":"1.2.3"}`))
 	f.Add([]byte(`{"session_id":"x","candidates":["a","b"],"role_token":"t"}`))
 	f.Add([]byte(`not json at all`))
 	f.Add([]byte(``))

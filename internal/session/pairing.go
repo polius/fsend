@@ -14,53 +14,102 @@ import (
 )
 
 // MaxPairAuthFailures is the hard per-code budget for failed PAKEs on the
-// sender. Three wrong codes end the pairing round: the listener is closed,
-// the code is dead, and the user must start a new transfer. It is not a rate
-// limit and a reconnect cannot reset it.
+// sender. A code survives candidate collisions and typos until this cap;
+// then the listener is closed, the code is dead, and the user must start a
+// new transfer. It is not a rate limit and a reconnect cannot reset it.
 //
-// Ten was the old LAN cap (maxLANAuthFailures). It never ended the send, so
-// an attacker got ten guesses per round and a fresh ten after every
-// re-announce. Three is the online bound the security notes assume; the code
-// has ~45.2 bits, so three guesses leave ~43.6 effective bits. Five would be
-// defensible if typo lockout proves painful in practice.
-const MaxPairAuthFailures = 3
+// With a six-letter PAKE secret (23^6 ≈ 1.48×10^8, ~27.1 bits), 100 guesses
+// leave the worst-case per-code guess probability at
+// 100 / 23^6 ≈ 6.7×10^-7. Collisions only burn attempts on the wrong
+// sender: at 1,000,000 concurrent senders the average is ~1.8 failed
+// attempts, far below 100.
+const MaxPairAuthFailures = 100
 
-// Budget counts failed PAKEs against the code that opened the pairing round.
-// It lives on the sender session, so it survives listener re-creation,
-// re-announcements, and a receiver that reconnects within the same round. It
-// is keyed by the code itself: the full-strength resume secret used after a
-// successful pairing is ignored, and a new code (a new process) starts a new
-// budget.
+// PairWarningThreshold is the failed-attempt count at which the sender
+// starts warning the user that someone (or a room collision) is trying
+// wrong codes, while still keeping the code alive until the hard cap.
+const PairWarningThreshold = 3
+
+// Budget counts failed PAKEs against the secret that opened the pairing
+// round. It lives on the sender session, so it survives listener
+// re-creation, re-announcements, room collisions, and a receiver that
+// reconnects within the same round. It is keyed by the code's PAKE secret:
+// the full-strength resume secret used after a successful pairing is
+// ignored, and a new code (a new process) starts a new budget.
 //
 // Only the sender sees direct-path PAKE failures, so only the sender can
-// enforce this. Relay-path probes of unknown slots never reach the sender
-// (the server returns 404), so those stay bounded by the server's
-// per-network rate limit.
+// enforce this. Server-side room lookups never reach a sender unless a
+// receiver pairs a candidate, and that candidate's trial charges the
+// budget the same way.
 type Budget struct {
-	mu    sync.Mutex
-	code  string
-	fails int
+	mu     sync.Mutex
+	key    string
+	fails  int
+	warned bool
+	warnFn func(int)
 }
 
-// NewBudget returns the PAKE failure budget for code.
-func NewBudget(code string) *Budget { return &Budget{code: code} }
+// NewBudget returns the PAKE failure budget for secret.
+func NewBudget(secret string) *Budget { return &Budget{key: secret} }
 
-// Fail charges one failed PAKE to the code and reports whether that failure
-// exhausted the budget. key is the secret the listener was opened with, not
-// the peer's guess: a listener running on the resume key is full-strength,
-// so its failures are not charged to the code.
-func (b *Budget) Fail(key string) bool {
+// SetWarn installs a callback fired once when the failure count reaches
+// PairWarningThreshold. The callback runs without the budget lock held.
+func (b *Budget) SetWarn(fn func(int)) {
 	if b == nil {
-		return false
+		return
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	if key != b.code {
-		return false
+	b.warnFn = fn
+	b.mu.Unlock()
+}
+
+// ChargeResult describes one charged PAKE failure.
+type ChargeResult struct {
+	Count     int  // failures charged so far
+	Warn      bool // this failure crossed PairWarningThreshold
+	Exhausted bool // this failure reached MaxPairAuthFailures
+}
+
+// Charge records one failed PAKE against key and returns the resulting
+// budget state. A listener running on the resume key is full-strength, so
+// its failures are not charged to the short code.
+func (b *Budget) Charge(key string) ChargeResult {
+	return b.charge(key, true)
+}
+
+// charge records a failure. allowWarn is false for password-gate failures so
+// they consume the code's guess budget without emitting the PAKE-collision
+// warning.
+func (b *Budget) charge(key string, allowWarn bool) ChargeResult {
+	if b == nil {
+		return ChargeResult{}
+	}
+	b.mu.Lock()
+	if key != b.key {
+		count := b.fails
+		b.mu.Unlock()
+		return ChargeResult{Count: count}
 	}
 	b.fails++
-	return b.fails >= MaxPairAuthFailures
+	res := ChargeResult{
+		Count:     b.fails,
+		Exhausted: b.fails >= MaxPairAuthFailures,
+	}
+	if allowWarn && !b.warned && b.fails >= PairWarningThreshold {
+		b.warned = true
+		res.Warn = true
+	}
+	hook := b.warnFn
+	b.mu.Unlock()
+	if res.Warn && hook != nil {
+		hook(res.Count)
+	}
+	return res
 }
+
+// Fail charges one failed PAKE and reports whether that failure exhausted
+// the budget.
+func (b *Budget) Fail(key string) bool { return b.Charge(key).Exhausted }
 
 // FailPassword charges a failed password attempt to the code itself. The
 // password gate runs after a successful PAKE has switched the session to its
@@ -69,7 +118,7 @@ func (b *Budget) FailPassword() bool {
 	if b == nil {
 		return false
 	}
-	return b.Fail(b.code)
+	return b.charge(b.key, false).Exhausted
 }
 
 // Failures reports the charged failures so far (tests and UX).
@@ -87,6 +136,16 @@ type Accepter interface {
 	Accept(ctx context.Context) (*quicconn.AcceptResult, error)
 }
 
+// AcceptOptions controls AcceptCountingWith.
+type AcceptOptions struct {
+	// StopOnAuthFailure returns the failed-PAKE error to the caller instead
+	// of absorbing it and continuing to accept. The sender's server path
+	// uses this so it can release the tentative pairing and re-wait for the
+	// next candidate receiver; the LAN path absorbs failures and keeps
+	// listening on the same socket.
+	StopOnAuthFailure bool
+}
+
 // AcceptCounting accepts the next authenticated connection, absorbing failed
 // handshakes. A failed PAKE is charged to the code's budget; the
 // MaxPairAuthFailures-th one ends the code with ErrTooManyPairingFailures.
@@ -99,6 +158,11 @@ type Accepter interface {
 // accepting until the context ends. Mid-transfer re-Accepts use that (the
 // code is already spent; the resume key is full-strength).
 func AcceptCounting(ctx context.Context, ln Accepter, key string, budget *Budget) (*quicconn.AcceptResult, error) {
+	return AcceptCountingWith(ctx, ln, key, budget, AcceptOptions{})
+}
+
+// AcceptCountingWith is AcceptCounting with per-path options.
+func AcceptCountingWith(ctx context.Context, ln Accepter, key string, budget *Budget, opts AcceptOptions) (*quicconn.AcceptResult, error) {
 	for {
 		res, err := ln.Accept(ctx)
 		if err == nil {
@@ -113,8 +177,26 @@ func AcceptCounting(ctx context.Context, ln Accepter, key string, budget *Budget
 		if errors.Is(err, quicconn.ErrMalformedPake) {
 			continue
 		}
-		if errors.Is(err, fserrors.ErrPeerAuthFailed) && budget.Fail(key) {
-			return nil, fmt.Errorf("%w: %v", fserrors.ErrTooManyPairingFailures, err)
+		if errors.Is(err, fserrors.ErrPeerAuthFailed) {
+			charged := budget.Charge(key)
+			if charged.Exhausted {
+				return nil, fmt.Errorf("%w: %v", fserrors.ErrTooManyPairingFailures, err)
+			}
+			if opts.StopOnAuthFailure && key == budgetKey(budget) {
+				return nil, fmt.Errorf("%w: %v", fserrors.ErrPeerAuthFailed, err)
+			}
 		}
 	}
+}
+
+// budgetKey returns the key a budget charges, or "" for nil. Used only to
+// tell whether StopOnAuthFailure applies to this listener (a resume-key
+// listener is not charged and not a candidate collision).
+func budgetKey(b *Budget) string {
+	if b == nil {
+		return ""
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.key
 }

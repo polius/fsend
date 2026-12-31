@@ -35,6 +35,11 @@ func DialQUICReceiver(ctx context.Context, tr *quic.Transport, secret string) (*
 // listener (for retries), the first AcceptResult, and a teardown closure.
 // Failed PAKEs are charged to the code's budget.
 func AcceptSenderQUIC(ctx context.Context, pc net.PacketConn, secret string, budget *Budget) (*quicconn.Listener, *quicconn.AcceptResult, func(), error) {
+	return AcceptSenderQUICWith(ctx, pc, secret, budget, AcceptOptions{})
+}
+
+// AcceptSenderQUICWith is AcceptSenderQUIC with per-path accept options.
+func AcceptSenderQUICWith(ctx context.Context, pc net.PacketConn, secret string, budget *Budget, opts AcceptOptions) (*quicconn.Listener, *quicconn.AcceptResult, func(), error) {
 	tlsCfg, err := quicconn.SenderTLSConfig()
 	if err != nil {
 		_ = pc.Close()
@@ -53,7 +58,7 @@ func AcceptSenderQUIC(ctx context.Context, pc net.PacketConn, secret string, bud
 		_ = tr.Close()
 		_ = pc.Close()
 	}
-	res, err := AcceptCounting(ctx, ln, secret, budget)
+	res, err := AcceptCountingWith(ctx, ln, secret, budget, opts)
 	if err != nil {
 		teardown()
 		return nil, nil, nil, fmt.Errorf("QUIC accept: %w", err)

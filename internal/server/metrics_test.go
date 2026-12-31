@@ -48,7 +48,7 @@ func TestMetrics_Shape(t *testing.T) {
 	getJSON(t, srv.URL+"/metrics.json", &raw)
 
 	top := map[string]bool{
-		"version": true, "uptime_seconds": true, "sessions_active": true,
+		"version": true, "uptime_seconds": true, "sessions_active": true, "rooms_active": true,
 		"sessions_created_total": true, "sessions_paired_total": true,
 		"sessions_rejected_total": true, "relay": true,
 	}
@@ -63,7 +63,7 @@ func TestMetrics_Shape(t *testing.T) {
 		}
 	}
 	assertKeys(t, raw["sessions_rejected_total"], "sessions_rejected_total",
-		"rate_limit", "concurrency_limit", "unauthorized")
+		"rate_limit", "concurrency_limit", "room_limit", "capacity_limit", "unauthorized")
 	assertKeys(t, raw["relay"], "relay",
 		"forwarding", "healthy", "transfers_active", "transfers_total",
 		"transfers_capped_total", "bytes_forwarded_total", "peak_transfer_bytes",
@@ -93,8 +93,8 @@ func TestMetrics_Counters(t *testing.T) {
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
 
-	createSession(t, srv.URL, testSlot)
-	resp := postJSON(t, srv.URL+"/v1/session", CreateSessionRequest{ClientVersion: "test", Slot: testSlot2})
+	createSession(t, srv.URL, testRoom)
+	resp := postJSON(t, srv.URL+"/v1/session", CreateSessionRequest{ClientVersion: "test", Room: testRoom})
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("second create status = %d, want 429", resp.StatusCode)
@@ -140,7 +140,7 @@ func TestMetrics_Prometheus(t *testing.T) {
 	s.WithRelay(&fakeRelay{}, 443)
 	pub := httptest.NewServer(s.Handler())
 	t.Cleanup(pub.Close)
-	resp := postJSON(t, pub.URL+"/v1/session", CreateSessionRequest{Slot: testSlot})
+	resp := postJSON(t, pub.URL+"/v1/session", CreateSessionRequest{Room: testRoom})
 	_ = resp.Body.Close()
 
 	ms := httptest.NewServer(s.MetricsHandler())

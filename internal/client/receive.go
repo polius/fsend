@@ -189,13 +189,13 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 		window := defaultLANQueryWindow
 		go func() {
 			q, err := landisc.Query(lanCtx, rs.key.Rendezvous, window)
-			lanCh <- session.LANResult{Query: q, Err: err}
+			lanCh <- session.LANResult{Results: q, Err: err}
 		}()
 		if req.PathMode == PathLocal {
 			select {
 			case r := <-lanCh:
 				if r.Err == nil {
-					if link := dialLAN(ctx, req, rs, r.Query); link != nil {
+					if link := dialLANCandidates(ctx, req, rs, r.Results); link != nil {
 						cancel()
 						return link, nil
 					}
@@ -214,7 +214,7 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 		case r := <-lanCh:
 			race = nil
 			if r.Err == nil {
-				if link := dialLAN(ctx, req, rs, r.Query); link != nil {
+				if link := dialLANCandidates(ctx, req, rs, r.Results); link != nil {
 					cancel()
 					return link, nil
 				}
@@ -238,10 +238,54 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 	if rs.resumed {
 		budget = defaultResumeJoinBudget
 	}
+	var matched *Link
+	var lastPathErr error
 	opts := session.JoinOptions{
-		Budget:       budget,
-		RetryClaimed: rs.resumed,
-		LAN:          race,
+		Budget: budget,
+		LAN:    race,
+		Try: func(ctx context.Context, cand server.Candidate) (bool, error) {
+			joined, err := client.Pair(ctx, cand.SessionID)
+			if err != nil {
+				if errors.Is(err, fserrors.ErrCodeAlreadyClaimed) || errors.Is(err, fserrors.ErrCodeNotFound) {
+					// Stale candidate (paired/removed since the lookup): try
+					// the next one, or refresh the room on the retry pass.
+					return false, nil
+				}
+				return false, err
+			}
+			link, err := linkViaInternet(ctx, req, client, joined)
+			if err != nil {
+				releaseCandidate(client, joined)
+				if ctx.Err() != nil {
+					return false, ctx.Err()
+				}
+				lastPathErr = err
+				return false, nil
+			}
+			res, err := link.Dial(ctx, rs.key.Secret)
+			if err != nil {
+				link.Close()
+				releaseCandidate(client, joined)
+				if ctx.Err() != nil {
+					return false, ctx.Err()
+				}
+				if errors.Is(err, fserrors.ErrIncompatibleVersion) {
+					return false, err
+				}
+				// A wrong candidate fails PAKE (ErrPeerAuthFailed) or times
+				// out unconfirmed; try the next candidate. The sender keeps
+				// waiting and its shared budget records the wrong guess.
+				if errors.Is(err, fserrors.ErrPeerAuthFailed) || errors.Is(err, quicconn.ErrUnconfirmed) {
+					return false, nil
+				}
+				lastPathErr = err
+				return false, nil
+			}
+			link.First = res
+			link.Leave = func() { leaveSession(client, joined, req) }
+			matched = link
+			return true, nil
+		},
 		OnWait: func() {
 			if req.Hooks.OnJoinWait != nil {
 				req.Hooks.OnJoinWait(rs.resumed)
@@ -254,26 +298,48 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 		},
 	}
 	for {
-		joined, hit, err := session.JoinRace(ctx, client, rs.key.Rendezvous, opts)
-		if hit != nil {
-			if link := dialLAN(ctx, req, rs, hit); link != nil {
+		lanResults, err := session.JoinRace(ctx, client, rs.key.Rendezvous, opts)
+		if lanResults != nil {
+			cancelLAN()
+			if link := dialLANCandidates(ctx, req, rs, lanResults); link != nil {
 				return link, nil
 			}
 			opts.LAN = nil
 			continue
 		}
 		if err != nil {
+			if lastPathErr != nil && errors.Is(err, fserrors.ErrCodeNotFound) && matched == nil {
+				return nil, lastPathErr
+			}
 			return nil, err
 		}
 		cancelLAN()
-		link, err := linkViaInternet(ctx, req, client, joined)
-		if err != nil {
-			leaveSession(client, joined, req)
-			return nil, err
+		if matched != nil {
+			return matched, nil
 		}
-		link.Leave = func() { leaveSession(client, joined, req) }
-		return link, nil
+		return nil, fserrors.ErrCodeNotFound
 	}
+}
+
+func releaseCandidate(client *signaling.Client, joined *server.JoinSessionResponse) {
+	if joined == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), defaultSessionDeleteTimeout)
+	defer cancel()
+	_ = client.Release(ctx, joined.SessionID, joined.RoleToken)
+}
+
+func dialLANCandidates(ctx context.Context, req ReceiveRequest, rs *recvSessionState, results []landisc.QueryResult) *Link {
+	for i := range results {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if link := dialLAN(ctx, req, rs, &results[i]); link != nil {
+			return link
+		}
+	}
+	return nil
 }
 
 func dialLAN(ctx context.Context, req ReceiveRequest, rs *recvSessionState, q *landisc.QueryResult) *Link {

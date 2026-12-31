@@ -11,15 +11,24 @@ import (
 	"github.com/polius/fsend/internal/session"
 )
 
-func TestPairBudget_ThreeFailures(t *testing.T) {
-	const code = "abc-defg-jkm"
-	b := session.NewBudget(code)
+func TestPairBudget_WarnsAtThresholdAndCapsAt100(t *testing.T) {
+	const secret = "efgjkm"
+	b := session.NewBudget(secret)
+	var warns int
+	b.SetWarn(func(int) { warns++ })
 	for i := 1; i < session.MaxPairAuthFailures; i++ {
-		if b.Fail(code) {
+		res := b.Charge(secret)
+		if res.Exhausted {
 			t.Fatalf("failure %d exhausted a budget of %d", i, session.MaxPairAuthFailures)
 		}
+		if res.Warn != (i == session.PairWarningThreshold) {
+			t.Fatalf("failure %d warn=%v, want %v", i, res.Warn, i == session.PairWarningThreshold)
+		}
 	}
-	if !b.Fail(code) {
+	if warns != 1 {
+		t.Fatalf("warnings = %d, want 1", warns)
+	}
+	if !b.Fail(secret) {
 		t.Fatalf("failure %d did not exhaust the budget", session.MaxPairAuthFailures)
 	}
 	if got := b.Failures(); got != session.MaxPairAuthFailures {
@@ -30,7 +39,7 @@ func TestPairBudget_ThreeFailures(t *testing.T) {
 // A resume secret is full-strength and must not spend the code's guesses
 // (it also must not reset them).
 func TestPairBudget_ResumeSecretNotCharged(t *testing.T) {
-	b := session.NewBudget("abc-defg-jkm")
+	b := session.NewBudget("efgjkm")
 	if b.Fail("resume") {
 		t.Fatal("a resume-key failure exhausted the code budget")
 	}
@@ -41,8 +50,8 @@ func TestPairBudget_ResumeSecretNotCharged(t *testing.T) {
 
 // The password gate runs after pairing switched the session to its
 // resume key; its failures still charge the code.
-func TestPairBudget_FailCodeChargesAfterResume(t *testing.T) {
-	b := session.NewBudget("abc-defg-jkm")
+func TestPairBudget_FailPasswordCharges(t *testing.T) {
+	b := session.NewBudget("efgjkm")
 	for i := 1; i <= session.MaxPairAuthFailures; i++ {
 		if got, want := b.FailPassword(), i == session.MaxPairAuthFailures; got != want {
 			t.Fatalf("failPassword %d = %v, want %v", i, got, want)
@@ -54,38 +63,43 @@ func TestPairBudget_FailCodeChargesAfterResume(t *testing.T) {
 }
 
 // TestPairBudget_KillsCodeOverQUIC is the transport-level guarantee:
-// three wrong codes on fresh connections kill the listener's code, a
-// fourth is refused, and the budget is the sender's, not the peer's.
+// MaxPairAuthFailures wrong secrets on fresh connections kill the
+// listener's code, a later connection is refused, and the budget is the
+// sender's, not the peer's.
 func TestPairBudget_KillsCodeOverQUIC(t *testing.T) {
-	const code = "abc-defg-jkm"
-	ln, err := quicconn.ListenAddr("127.0.0.1:0", code)
+	const secret = "efgjkm"
+	ln, err := quicconn.ListenAddr("127.0.0.1:0", secret)
 	if err != nil {
 		t.Fatalf("ListenAddr: %v", err)
 	}
 	addr := ln.Addr().String()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	budget := session.NewBudget(code)
+	budget := session.NewBudget(secret)
+	// Pre-charge to just short of the cap so the transport-level test can
+	// exercise the final few handshakes without waiting through the
+	// listener's exponential failed-handshake penalty 100 times.
+	for i := 0; i < session.MaxPairAuthFailures-3; i++ {
+		budget.Charge(secret)
+	}
 	type outcome struct {
 		res *quicconn.AcceptResult
 		err error
 	}
 	ch := make(chan outcome, 1)
 	go func() {
-		res, err := session.AcceptCounting(ctx, ln, code, budget)
-		// pairOverLAN closes the listener when the budget is spent; do the
-		// same so the fourth dial sees a dead port, not a silent peer.
+		res, err := session.AcceptCounting(ctx, ln, secret, budget)
 		_ = ln.Close()
 		ch <- outcome{res, err}
 	}()
 
-	for i := 0; i < session.MaxPairAuthFailures; i++ {
+	for i := 0; i < 3; i++ {
 		dctx, dcancel := context.WithTimeout(ctx, 10*time.Second)
-		_, derr := quicconn.Dial(dctx, addr, "wrong-code-"+string(rune('a'+i)))
+		_, derr := quicconn.Dial(dctx, addr, "wrong-secret-"+string(rune('a'+i)))
 		dcancel()
 		if derr == nil {
-			t.Fatalf("wrong code %d authenticated", i)
+			t.Fatalf("wrong secret %d authenticated", i)
 		}
 	}
 
@@ -100,49 +114,49 @@ func TestPairBudget_KillsCodeOverQUIC(t *testing.T) {
 		t.Fatalf("failures = %d, want %d", budget.Failures(), session.MaxPairAuthFailures)
 	}
 
-	// A fresh connection after the kill is refused.
 	dctx, dcancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer dcancel()
-	if _, derr := quicconn.Dial(dctx, addr, code); derr == nil {
+	if _, derr := quicconn.Dial(dctx, addr, secret); derr == nil {
 		t.Fatal("the code still authenticated after the budget was spent")
 	}
 }
 
-// TestPairBudget_CorrectCodeAfterTwoFailures is the usability half of
-// the bound: two typos leave the code alive.
-func TestPairBudget_CorrectCodeAfterTwoFailures(t *testing.T) {
-	const code = "abc-defg-jkm"
-	ln, err := quicconn.ListenAddr("127.0.0.1:0", code)
+// TestPairBudget_CorrectCodeAfterFailures is the usability half of the
+// bound: candidate collisions and typos leave the code alive.
+func TestPairBudget_CorrectCodeAfterFailures(t *testing.T) {
+	const secret = "efgjkm"
+	ln, err := quicconn.ListenAddr("127.0.0.1:0", secret)
 	if err != nil {
 		t.Fatalf("ListenAddr: %v", err)
 	}
 	defer ln.Close()
 	addr := ln.Addr().String()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	budget := session.NewBudget(code)
+	budget := session.NewBudget(secret)
 	type outcome struct {
 		res *quicconn.AcceptResult
 		err error
 	}
 	ch := make(chan outcome, 1)
 	go func() {
-		res, err := session.AcceptCounting(ctx, ln, code, budget)
+		res, err := session.AcceptCounting(ctx, ln, secret, budget)
 		ch <- outcome{res, err}
 	}()
 
-	for i := 0; i < session.MaxPairAuthFailures-1; i++ {
+	const failures = session.PairWarningThreshold
+	for i := 0; i < failures; i++ {
 		dctx, dcancel := context.WithTimeout(ctx, 10*time.Second)
-		_, _ = quicconn.Dial(dctx, addr, "wrong-code-"+string(rune('a'+i)))
+		_, _ = quicconn.Dial(dctx, addr, "wrong-secret-"+string(rune('a'+i)))
 		dcancel()
 	}
 
 	dctx, dcancel := context.WithTimeout(ctx, 10*time.Second)
-	res, err := quicconn.Dial(dctx, addr, code)
+	res, err := quicconn.Dial(dctx, addr, secret)
 	dcancel()
 	if err != nil {
-		t.Fatalf("correct code after %d failures: %v", session.MaxPairAuthFailures-1, err)
+		t.Fatalf("correct secret after %d failures: %v", failures, err)
 	}
 	defer res.Close()
 
@@ -153,7 +167,7 @@ func TestPairBudget_CorrectCodeAfterTwoFailures(t *testing.T) {
 	if got.res == nil {
 		t.Fatal("acceptCounting returned no result")
 	}
-	if budget.Failures() != session.MaxPairAuthFailures-1 {
-		t.Fatalf("failures = %d, want %d", budget.Failures(), session.MaxPairAuthFailures-1)
+	if budget.Failures() != failures {
+		t.Fatalf("failures = %d, want %d", budget.Failures(), failures)
 	}
 }

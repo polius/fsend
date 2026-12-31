@@ -21,7 +21,7 @@ func newSignalingTestServer(t *testing.T) (*server.Server, string) {
 		PairedTTL:            5 * time.Second,
 		LongPollTimeout:      500 * time.Millisecond,
 		MaxSessionsPerIP:     10,
-		MaxNewSessionsPerMin: 100,
+		MaxNewSessionsPerMin: 1000,
 	})
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
@@ -71,9 +71,16 @@ func (w *statusWriter) WriteHeader(code int) {
 func joinUntil(ctx context.Context, t *testing.T, c *signaling.Client, code string) *server.JoinSessionResponse {
 	t.Helper()
 	for {
-		joined, err := c.Join(ctx, code)
+		room, err := c.JoinRoom(ctx, code)
+		if err == nil && len(room.Candidates) > 0 {
+			joined, perr := c.Pair(ctx, room.Candidates[0].SessionID)
+			if perr == nil {
+				return joined
+			}
+			err = perr
+		}
 		if err == nil {
-			return joined
+			err = fserrors.ErrCodeNotFound
 		}
 		if ctx.Err() != nil {
 			t.Fatalf("join: %v", err)

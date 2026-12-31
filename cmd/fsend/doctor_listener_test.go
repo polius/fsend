@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	codepkg "github.com/polius/fsend/internal/code"
 	"github.com/polius/fsend/internal/landisc"
 )
 
@@ -60,9 +59,8 @@ func TestProbeLANListener(t *testing.T) {
 
 // The range doctor names is the range senders derive their port from.
 func TestLANPortRangeMatchesSenders(t *testing.T) {
-	epoch := codepkg.Epoch(time.Now())
 	for i := range 8 {
-		if p := landisc.PortForCode("code-"+strconv.Itoa(i), epoch); p < lanPortFirst || p > lanPortLast {
+		if p := landisc.PortForRoom("code-" + strconv.Itoa(i)); p < lanPortFirst || p > lanPortLast {
 			t.Fatalf("a sender's port %d is outside %s", p, lanPorts)
 		}
 	}

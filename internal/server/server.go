@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	randv2 "math/rand/v2"
 	"net"
 	"net/http"
 	"net/netip"
@@ -34,8 +35,12 @@ type Config struct {
 	AbandonedTTL         time.Duration // default 5m
 	PairedTTL            time.Duration // default 600s
 	LongPollTimeout      time.Duration // default 25s
-	MaxSessionsPerIP     int           // 0 = unlimited (the default; the caps are opt-in)
-	MaxNewSessionsPerMin int           // 0 = unlimited (the default; the caps are opt-in)
+	MaxSessionsPerIP     int           // 0 = unlimited
+	MaxNewSessionsPerMin int           // 0 = unlimited
+	MaxWaitersPerRoom    int           // 0 = unlimited; bounded candidate list per room
+	MaxWaitingSessions   int           // 0 = unlimited; global active session cap
+	MaxRoomJoinsPerMin   int           // 0 = unlimited; join lookups + pair attempts per room per minute
+	MaxJoinsPerMin       int           // 0 = unlimited; join lookups + pair attempts globally per minute
 	Logger               *slog.Logger
 
 	// ServerPassword, when non-empty, gates every endpoint except
@@ -75,7 +80,7 @@ func (c *Config) Default() {
 		// Live senders touch their session every /wait long-poll
 		// (≤LongPollTimeout apart). A session not seen for 5 minutes
 		// has a dead client — reclaim it so a crashed or killed fsend
-		// doesn't hold one of the MaxSessionsPerIP slots for the full
+		// doesn't hold one of the MaxSessionsPerIP session slots for the full
 		// UnpairedTTL hour.
 		c.AbandonedTTL = 5 * time.Minute
 	}
@@ -85,10 +90,10 @@ func (c *Config) Default() {
 	if c.LongPollTimeout == 0 {
 		c.LongPollTimeout = 25 * time.Second
 	}
-	// MaxSessionsPerIP / MaxNewSessionsPerMin are not defaulted here: 0
-	// means unlimited, which is also what the env layer passes for an
-	// unset var — the caps are opt-in (see docs/self-hosting.md). Mapping
-	// 0→a positive default here would make "unlimited" unreachable.
+	// The caps are not defaulted here: 0 means unlimited for every
+	// Config field, so a test or embedded server can opt out cleanly.
+	// `fsend server` supplies positive defaults for self-hosted
+	// deployments (see cmd/fsend/server.go and docs/self-hosting.md).
 	if c.Logger == nil {
 		c.Logger = slog.Default()
 	}
@@ -118,23 +123,48 @@ const (
 	maxCandidatesPerSide = 64
 )
 
+// roomShardCount shards the room index. A room always hashes to one shard,
+// so both peers for a room touch the same lock; unrelated rooms proceed in
+// parallel. 64 is enough to remove lock contention at 1M waiting senders
+// without making the maps expensive to sweep.
+const roomShardCount = 64
+
+// roomShard is one slice of the room/session index. Lock order is always
+// Server.limitMu (if held) -> roomShard.mu; locMu is never held while a
+// shard is locked.
+type roomShard struct {
+	mu        sync.Mutex
+	rooms     map[uint32]*roomEntry
+	sessions  map[string]*session
+	roomJoins map[uint32]*rateBucket
+}
+
+// roomEntry is the ephemeral index for a room with at least one waiting
+// sender. Only waiting sessions appear here; a paired session leaves the
+// room immediately (and returns on a failed candidate trial via /release).
+type roomEntry struct {
+	waiters []*session
+}
+
 // Server implements the HTTP signaling layer.
 //
-// Concurrency model: a single sync.Mutex guards the session table. The
-// table is small (one entry per active pairing, sessions live <60s
-// typically), so contention is negligible. A janitor goroutine sweeps
-// expired entries every 10 seconds.
+// Concurrency model: the session/room index is sharded by room key;
+// per-IP and global rate/capacity state sits behind limitMu. A janitor
+// goroutine sweeps expired entries every 10 seconds.
 type Server struct {
-	cfg      Config
-	started  time.Time
-	mu       sync.Mutex
-	bySlot   map[string]*session
-	byID     map[string]*session
-	ipCounts map[string]int         // active sessions per source IP
-	ipBucket map[string]*rateBucket // new-session rate limiter per source IP
-	// consumed tombstones slots whose code was used (slot → expiry), so a
-	// late second receiver hears 409 "already claimed", not 404.
-	consumed map[string]time.Time
+	cfg     Config
+	started time.Time
+
+	shards [roomShardCount]roomShard
+
+	locMu sync.RWMutex
+	loc   map[string]uint32 // session ID -> room key, for ID-addressed endpoints
+
+	limitMu     sync.Mutex
+	total       int                    // live sessions across all shards
+	ipCounts    map[string]int         // active sessions per source IP
+	ipBucket    map[string]*rateBucket // new-session rate limiter per source IP
+	globalJoins rateBucket             // join lookups + pair attempts globally
 
 	// Relay-fallback wiring (optional). When non-nil, the server exposes
 	// POST /v1/relay/allocate and returns "host(request.Host):relayUDPPort"
@@ -147,15 +177,19 @@ type Server struct {
 
 	stopping chan struct{} // closed by ReleaseWaiters
 	stopOnce sync.Once
+
+	activeRooms atomic.Int64
 }
 
 // serverMetrics holds aggregate counters for /metrics (cumulative
-// since boot). sessions_active is read from the live map at scrape time.
+// since boot).
 type serverMetrics struct {
 	sessionsCreated atomic.Uint64
-	sessionsPaired  atomic.Uint64 // sessions a receiver successfully joined
-	rejRate         atomic.Uint64 // rate-limit rejections
-	rejConcurrency  atomic.Uint64 // concurrency-cap rejections
+	sessionsPaired  atomic.Uint64 // sessions a receiver successfully paired
+	rejRate         atomic.Uint64 // per-IP/global rate-limit rejections
+	rejConcurrency  atomic.Uint64 // per-IP concurrency-cap rejections
+	rejRoomLimit    atomic.Uint64 // per-room candidate-list full
+	rejCapacity     atomic.Uint64 // global waiting-session capacity full
 	rejAuth         atomic.Uint64 // wrong/missing server password
 }
 
@@ -211,15 +245,79 @@ func (s *Server) relayForwardingDisabled() bool {
 // New constructs a Server with defaults filled in.
 func New(cfg Config) *Server {
 	cfg.Default()
-	return &Server{
+	s := &Server{
 		cfg:      cfg,
 		started:  time.Now(),
-		bySlot:   make(map[string]*session),
-		byID:     make(map[string]*session),
+		loc:      make(map[string]uint32),
 		ipCounts: make(map[string]int),
 		ipBucket: make(map[string]*rateBucket),
 		stopping: make(chan struct{}),
-		consumed: make(map[string]time.Time),
+	}
+	for i := range s.shards {
+		s.shards[i].rooms = make(map[uint32]*roomEntry)
+		s.shards[i].sessions = make(map[string]*session)
+		s.shards[i].roomJoins = make(map[uint32]*rateBucket)
+	}
+	return s
+}
+
+// shardFor maps a room key to its shard. Multiplicative mixing keeps
+// sequential base-23 room keys spread across shards while remaining
+// deterministic for both peers.
+func (s *Server) shardFor(room uint32) *roomShard {
+	return &s.shards[(room*2654435761)%roomShardCount]
+}
+
+// lockSession looks up a session by ID and returns its shard locked. The
+// caller must unlock sh.mu when ok is true. The session pointer is only
+// valid while the shard lock is held.
+func (s *Server) lockSession(id string) (*roomShard, *session, bool) {
+	s.locMu.RLock()
+	room, ok := s.loc[id]
+	s.locMu.RUnlock()
+	if !ok {
+		return nil, nil, false
+	}
+	sh := s.shardFor(room)
+	sh.mu.Lock()
+	sess, ok := sh.sessions[id]
+	if !ok {
+		sh.mu.Unlock()
+		return nil, nil, false
+	}
+	return sh, sess, true
+}
+
+// addWaiterLocked puts sess in its room's waiting list, creating the
+// ephemeral room entry if needed. roomShard.mu must be held.
+func (s *Server) addWaiterLocked(sh *roomShard, sess *session) {
+	r := sh.rooms[sess.RoomKey]
+	if r == nil {
+		r = &roomEntry{}
+		sh.rooms[sess.RoomKey] = r
+		s.activeRooms.Add(1)
+	}
+	r.waiters = append(r.waiters, sess)
+}
+
+// removeWaiterLocked removes sess from its room's waiting list and drops
+// the room entry once the last waiter leaves. roomShard.mu must be held.
+func (s *Server) removeWaiterLocked(sh *roomShard, sess *session) {
+	r := sh.rooms[sess.RoomKey]
+	if r == nil {
+		return
+	}
+	for i, w := range r.waiters {
+		if w == sess {
+			copy(r.waiters[i:], r.waiters[i+1:])
+			r.waiters[len(r.waiters)-1] = nil
+			r.waiters = r.waiters[:len(r.waiters)-1]
+			break
+		}
+	}
+	if len(r.waiters) == 0 {
+		delete(sh.rooms, sess.RoomKey)
+		s.activeRooms.Add(-1)
 	}
 }
 
@@ -228,8 +326,7 @@ type rateBucket struct {
 	stamps []time.Time
 }
 
-func (b *rateBucket) allow(now time.Time, limit int, window time.Duration) bool {
-	cutoff := now.Add(-window)
+func (b *rateBucket) prune(cutoff time.Time) {
 	keep := b.stamps[:0]
 	for _, t := range b.stamps {
 		if t.After(cutoff) {
@@ -237,6 +334,10 @@ func (b *rateBucket) allow(now time.Time, limit int, window time.Duration) bool 
 		}
 	}
 	b.stamps = keep
+}
+
+func (b *rateBucket) allow(now time.Time, limit int, window time.Duration) bool {
+	b.prune(now.Add(-window))
 	if len(b.stamps) >= limit {
 		return false
 	}
@@ -282,8 +383,11 @@ func (s *Server) clientAllowed(w http.ResponseWriter, r *http.Request) bool {
 func (s *Server) Handler() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("POST /v1/session", s.createSession)
-	m.HandleFunc("POST /v1/session/{slot}/join", s.joinSession)
-	m.HandleFunc("POST /v1/session/{slot}/wait", s.waitSession)
+	m.HandleFunc("POST /v1/session/{room}/join", s.joinRoom)
+	m.HandleFunc("POST /v1/session/{id}/pair", s.pairSession)
+	m.HandleFunc("POST /v1/session/{id}/wait", s.waitSession)
+	m.HandleFunc("GET /v1/session/{id}/state", s.sessionState)
+	m.HandleFunc("POST /v1/session/{id}/release", s.releaseSession)
 	m.HandleFunc("POST /v1/session/{id}/candidates", s.pushCandidates)
 	m.HandleFunc("GET /v1/session/{id}/candidates", s.pullCandidates)
 	m.HandleFunc("DELETE /v1/session/{id}", s.deleteSession)
@@ -325,7 +429,7 @@ func withSecurityHeaders(next http.Handler) http.Handler {
 // debug so a busy public server isn't drowned at the default level.
 //
 // Privacy: the default level records only the route pattern. The raw path
-// (it carries the slot or session ID) and the client IP are debug-only.
+// (it carries the room or session ID) and the client IP are debug-only.
 func (s *Server) accessLog(mux *http.ServeMux, inner http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -431,24 +535,27 @@ func (s *Server) relayStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "missing session_id")
 		return
 	}
-	s.mu.Lock()
-	sess, ok := s.byID[id]
+	sh, sess, ok := s.lockSession(id)
 	// Bearer-gate the probe with the session's role token, matching
 	// allocateRelay. A missing session and an unauthorized caller both
 	// return "unknown" so this leaks no existence oracle to a third party
 	// who only sniffed the session_id.
-	if !ok || !sess.relayTokenSet {
-		s.mu.Unlock()
+	if !ok {
+		writeJSON(w, http.StatusOK, RelayStatusResponse{State: "unknown"})
+		return
+	}
+	if !sess.relayTokenSet {
+		sh.mu.Unlock()
 		writeJSON(w, http.StatusOK, RelayStatusResponse{State: "unknown"})
 		return
 	}
 	if _, authed := sess.sideForToken(bearerToken(r)); !authed {
-		s.mu.Unlock()
+		sh.mu.Unlock()
 		writeJSON(w, http.StatusOK, RelayStatusResponse{State: "unknown"})
 		return
 	}
 	tok := sess.relayToken
-	s.mu.Unlock()
+	sh.mu.Unlock()
 	reason := s.relayAllocator.Status(tok)
 	if reason == "" {
 		writeJSON(w, http.StatusOK, RelayStatusResponse{State: "active"})
@@ -476,10 +583,8 @@ func (s *Server) allocateRelay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tok := bearerToken(r)
-	s.mu.Lock()
-	sess, ok := s.byID[body.SessionID]
+	sh, sess, ok := s.lockSession(body.SessionID)
 	if !ok {
-		s.mu.Unlock()
 		writeJSONError(w, http.StatusNotFound, "session not found")
 		return
 	}
@@ -489,7 +594,7 @@ func (s *Server) allocateRelay(w http.ResponseWriter, r *http.Request) {
 	// token and race the legitimate peer to register as peerA on the
 	// relay's UDP demux.
 	if _, ok := sess.sideForToken(tok); !ok {
-		s.mu.Unlock()
+		sh.mu.Unlock()
 		writeJSONError(w, http.StatusUnauthorized, "missing or invalid role token")
 		return
 	}
@@ -502,7 +607,7 @@ func (s *Server) allocateRelay(w http.ResponseWriter, r *http.Request) {
 	if !sess.relayTokenSet {
 		t, err := s.relayAllocator.Allocate()
 		if err != nil {
-			s.mu.Unlock()
+			sh.mu.Unlock()
 			// Budget spent: answer 200 with a flag (like ForwardingDisabled)
 			// so the client fails fast with a specific reason rather than
 			// treating an opaque 5xx as a generic connectivity failure.
@@ -522,7 +627,7 @@ func (s *Server) allocateRelay(w http.ResponseWriter, r *http.Request) {
 		sess.relayTokenSet = true
 	}
 	relayTok := sess.relayToken
-	s.mu.Unlock()
+	sh.mu.Unlock()
 	writeJSON(w, http.StatusOK, RelayAllocateResponse{
 		RelayAddr:          s.relayAddrFor(r),
 		SessionToken:       relayTok.String(),
@@ -558,56 +663,91 @@ func (s *Server) evictSafe(now time.Time) {
 	s.evict(now)
 }
 
+// releasedSession is what a removal owes the global locator and limit
+// counters once the shard lock is dropped.
+type releasedSession struct {
+	id          string
+	senderKey   string
+	receiverKey string
+}
+
+// finishRelease applies locator and limit accounting for sessions removed
+// from shards. Must not be called with a shard lock held.
+func (s *Server) finishRelease(rels []releasedSession) {
+	if len(rels) == 0 {
+		return
+	}
+	s.locMu.Lock()
+	for _, rel := range rels {
+		delete(s.loc, rel.id)
+	}
+	s.locMu.Unlock()
+	s.limitMu.Lock()
+	for _, rel := range rels {
+		s.total--
+		s.releaseIPLocked(rel.senderKey)
+		s.releaseIPLocked(rel.receiverKey)
+	}
+	s.limitMu.Unlock()
+}
+
 func (s *Server) evict(now time.Time) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for id, sess := range s.byID {
-		switch sess.State {
-		case "waiting":
-			expired := now.Sub(sess.CreatedAt) > s.cfg.UnpairedTTL
-			abandoned := now.Sub(sess.LastSeen) > s.cfg.AbandonedTTL
-			if expired || abandoned {
-				delete(s.byID, id)
-				delete(s.bySlot, sess.Slot)
-				s.releaseIP(sess.SenderRateKey)
-				close(sess.waiters)
-				reason := "expired"
-				if abandoned && !expired {
-					reason = "abandoned"
+	var released []releasedSession
+	for i := range s.shards {
+		sh := &s.shards[i]
+		sh.mu.Lock()
+		for id, sess := range sh.sessions {
+			switch sess.State {
+			case "waiting":
+				expired := now.Sub(sess.CreatedAt) > s.cfg.UnpairedTTL
+				abandoned := now.Sub(sess.LastSeen) > s.cfg.AbandonedTTL
+				if expired || abandoned {
+					s.removeWaiterLocked(sh, sess)
+					delete(sh.sessions, id)
+					close(sess.waiters)
+					released = append(released, releasedSession{
+						id: id, senderKey: sess.SenderRateKey, receiverKey: sess.ReceiverRateKey,
+					})
+					reason := "expired"
+					if abandoned && !expired {
+						reason = "abandoned"
+					}
+					s.cfg.Logger.Debug("session evicted", "room", sess.RoomKey, "reason", reason)
 				}
-				s.cfg.Logger.Debug("session evicted", "slot", sess.Slot, "reason", reason)
-			}
-		case "paired":
-			if now.Sub(sess.PairedAt) > s.cfg.PairedTTL {
-				delete(s.byID, id)
-				delete(s.bySlot, sess.Slot)
-				s.releaseIP(sess.SenderRateKey)
-				s.releaseIP(sess.ReceiverRateKey)
-				s.cfg.Logger.Debug("session evicted", "slot", sess.Slot, "reason", "paired_ttl")
+			case "paired":
+				if now.Sub(sess.PairedAt) > s.cfg.PairedTTL {
+					delete(sh.sessions, id)
+					released = append(released, releasedSession{
+						id: id, senderKey: sess.SenderRateKey, receiverKey: sess.ReceiverRateKey,
+					})
+					s.cfg.Logger.Debug("session evicted", "room", sess.RoomKey, "reason", "paired_ttl")
+				}
 			}
 		}
-	}
-	for slot, exp := range s.consumed {
-		if now.After(exp) {
-			delete(s.consumed, slot)
+		// Per-room join buckets are ephemeral like the rooms themselves.
+		cutoff := now.Add(-time.Minute)
+		for key, b := range sh.roomJoins {
+			b.prune(cutoff)
+			if len(b.stamps) == 0 {
+				delete(sh.roomJoins, key)
+			}
 		}
+		sh.mu.Unlock()
 	}
+	s.finishRelease(released)
 	// Drop rate-limit buckets whose stamps have all aged out. Without
 	// this, every IP that ever connected lives in ipBucket forever — the
 	// allowNewSession write path only creates entries.
+	s.limitMu.Lock()
 	cutoff := now.Add(-time.Minute)
 	for key, b := range s.ipBucket {
-		keep := b.stamps[:0]
-		for _, t := range b.stamps {
-			if t.After(cutoff) {
-				keep = append(keep, t)
-			}
-		}
-		b.stamps = keep
+		b.prune(cutoff)
 		if len(b.stamps) == 0 {
 			delete(s.ipBucket, key)
 		}
 	}
+	s.globalJoins.prune(cutoff)
+	s.limitMu.Unlock()
 }
 
 // root is a human-friendly liveness banner for browsers hitting "/".
@@ -646,83 +786,96 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	clientIP := s.clientIP(r)
 	rateKey := rateLimitKey(clientIP)
 
-	// The slot is required and client-derived: the client generates the
-	// code locally and sends only its argon2id stretch (internal/code.Slot).
-	// The server never sees the code, so it can't run the PAKE against
-	// either peer. Validate the shape so the session table only ever
-	// holds well-formed slots.
+	// The room is required and client-derived: the client generates the
+	// full code locally and sends only its first four letters. The six
+	// remaining letters are the PAKE secret and never reach the server.
 	var body CreateSessionRequest
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "bad json")
 		return
 	}
-	slot := strings.ToLower(strings.TrimSpace(body.Slot))
-	if code.ValidateSlot(slot) != nil {
-		writeJSONError(w, http.StatusBadRequest, "missing or malformed slot")
+	room := strings.TrimSpace(body.Room)
+	roomKey, err := code.RoomKey(room)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "missing or malformed room")
 		return
 	}
 
-	s.mu.Lock()
-	if !s.allowNewSession(clientIP, time.Now()) {
-		s.mu.Unlock()
-		s.met.rejRate.Add(1)
-		writeJSONError(w, http.StatusTooManyRequests, "rate limit hit")
-		return
-	}
-	if s.cfg.MaxSessionsPerIP > 0 && s.ipCounts[rateKey] >= s.cfg.MaxSessionsPerIP {
-		s.mu.Unlock()
-		s.met.rejConcurrency.Add(1)
-		writeJSONError(w, http.StatusTooManyRequests, "too many concurrent sessions for this IP")
-		return
-	}
-
-	// Taken slot → 409; the client owns code generation, so it retries
-	// with a fresh code+slot. With ~2^45 codes an honest collision is
-	// effectively impossible, so this is bounded-retry insurance, not a
-	// hot path.
-	if _, taken := s.bySlot[slot]; taken || s.isConsumed(slot) {
-		s.mu.Unlock()
-		writeJSONError(w, http.StatusConflict, "slot already in use")
-		return
-	}
-
-	// crypto/rand entropy: session IDs must be unguessable, not just unique.
+	// crypto/rand entropy: session IDs/tokens must be unguessable, not just
+	// unique. Generate before taking locks so no CSPRNG wait blocks others.
 	sid := ulid.MustNew(ulid.Now(), rand.Reader).String()
 	senderTok, err := newRoleToken()
 	if err != nil {
-		s.mu.Unlock()
 		s.cfg.Logger.Error("session create: role token", "err", err)
 		writeJSONError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 	senderICE, err := newIceCreds()
 	if err != nil {
-		s.mu.Unlock()
 		s.cfg.Logger.Error("session create: ICE credentials", "err", err)
 		writeJSONError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+
+	now := time.Now()
+	sh := s.shardFor(roomKey)
+
+	s.limitMu.Lock()
+	if !s.allowNewSessionLocked(clientIP, now) {
+		s.limitMu.Unlock()
+		s.met.rejRate.Add(1)
+		writeJSONError(w, http.StatusTooManyRequests, "rate limit hit")
+		return
+	}
+	if s.cfg.MaxSessionsPerIP > 0 && s.ipCounts[rateKey] >= s.cfg.MaxSessionsPerIP {
+		s.limitMu.Unlock()
+		s.met.rejConcurrency.Add(1)
+		writeJSONError(w, http.StatusTooManyRequests, "too many concurrent sessions for this IP")
+		return
+	}
+	if s.cfg.MaxWaitingSessions > 0 && s.total >= s.cfg.MaxWaitingSessions {
+		s.limitMu.Unlock()
+		s.met.rejCapacity.Add(1)
+		writeJSONError(w, http.StatusServiceUnavailable, "server busy")
+		return
+	}
+
+	sh.mu.Lock()
+	if r := sh.rooms[roomKey]; s.cfg.MaxWaitersPerRoom > 0 && r != nil && len(r.waiters) >= s.cfg.MaxWaitersPerRoom {
+		sh.mu.Unlock()
+		s.limitMu.Unlock()
+		s.met.rejRoomLimit.Add(1)
+		writeJSONError(w, http.StatusServiceUnavailable, "room full")
+		return
+	}
 	sess := &session{
 		ID:            sid,
-		Slot:          slot,
+		RoomKey:       roomKey,
 		SenderRateKey: rateKey,
 		SenderICE:     senderICE,
 		SenderToken:   senderTok,
 		State:         "waiting",
-		CreatedAt:     time.Now(),
-		LastSeen:      time.Now(),
+		CreatedAt:     now,
+		LastSeen:      now,
 		waiters:       make(chan struct{}),
 	}
-	s.bySlot[slot] = sess
-	s.byID[sid] = sess
+	sh.sessions[sid] = sess
+	s.addWaiterLocked(sh, sess)
+	sh.mu.Unlock()
 	s.ipCounts[rateKey]++
-	s.mu.Unlock()
+	s.total++
+	s.limitMu.Unlock()
+
+	s.locMu.Lock()
+	s.loc[sid] = roomKey
+	s.locMu.Unlock()
+
 	s.met.sessionsCreated.Add(1)
-	s.cfg.Logger.Debug("session created", "slot", slot, "ip", clientIP)
+	s.cfg.Logger.Debug("session created", "room", roomKey, "ip", clientIP)
 
 	writeJSON(w, http.StatusOK, CreateSessionResponse{
 		SessionID:               sid,
-		IceCredentials:          sess.SenderICE,
+		IceCredentials:          senderICE,
 		TTLSeconds:              int(s.cfg.UnpairedTTL.Seconds()),
 		ServerVersion:           s.cfg.ServerVersion,
 		RoleToken:               senderTok,
@@ -731,74 +884,168 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) joinSession(w http.ResponseWriter, r *http.Request) {
+// joinRoom lists the waiting candidates in a room without pairing. The
+// candidate list is bounded by MaxWaitersPerRoom and shuffled so a receiver
+// does not systematically burn the earliest sender.
+func (s *Server) joinRoom(w http.ResponseWriter, r *http.Request) {
 	if !s.clientAllowed(w, r) {
 		return
 	}
-	slot := strings.ToLower(r.PathValue("slot"))
+	room := r.PathValue("room")
+	roomKey, err := code.RoomKey(room)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "malformed room")
+		return
+	}
+	clientIP := s.clientIP(r)
+	// Body is optional; ignore malformed/empty bodies.
+	var req JoinRoomRequest
+	_ = decodeJSON(w, r, &req)
+
+	now := time.Now()
+	sh := s.shardFor(roomKey)
+
+	s.limitMu.Lock()
+	if !s.allowNewSessionLocked(clientIP, now) || !s.allowGlobalJoinLocked(now) {
+		s.limitMu.Unlock()
+		s.met.rejRate.Add(1)
+		writeJSONError(w, http.StatusTooManyRequests, "rate limit hit")
+		return
+	}
+	sh.mu.Lock()
+	entry := sh.rooms[roomKey]
+	if entry == nil || len(entry.waiters) == 0 {
+		sh.mu.Unlock()
+		s.limitMu.Unlock()
+		writeJSONError(w, http.StatusNotFound, "code not found")
+		return
+	}
+	if !s.allowRoomJoinLocked(sh, roomKey, now) {
+		sh.mu.Unlock()
+		s.limitMu.Unlock()
+		s.met.rejRate.Add(1)
+		writeJSONError(w, http.StatusTooManyRequests, "rate limit hit")
+		return
+	}
+	candidates := make([]Candidate, 0, len(entry.waiters))
+	for _, sess := range entry.waiters {
+		if sess.State != "waiting" {
+			continue
+		}
+		candidates = append(candidates, Candidate{
+			SessionID:      sess.ID,
+			IceCredentials: sess.SenderICE,
+		})
+	}
+	sh.mu.Unlock()
+	s.limitMu.Unlock()
+
+	if len(candidates) == 0 {
+		writeJSONError(w, http.StatusNotFound, "code not found")
+		return
+	}
+	// Random order avoids systematically burning the same candidate.
+	randv2.Shuffle(len(candidates), func(i, j int) { candidates[i], candidates[j] = candidates[j], candidates[i] })
+
+	writeJSON(w, http.StatusOK, JoinRoomResponse{
+		Candidates:              candidates,
+		RelayAddr:               s.stunAddrFor(r),
+		RelayForwardingDisabled: s.relayForwardingDisabled(),
+	})
+}
+
+// pairSession claims one waiting candidate for a receiver. It returns the
+// receiver's own ICE credentials/token and wakes the sender's /wait.
+func (s *Server) pairSession(w http.ResponseWriter, r *http.Request) {
+	if !s.clientAllowed(w, r) {
+		return
+	}
+	id := r.PathValue("id")
 	clientIP := s.clientIP(r)
 	rateKey := rateLimitKey(clientIP)
-	// The body is optional: older clients' bodies carry nothing the
-	// server needs, so a missing or malformed one just means no nonce.
 	var req JoinSessionRequest
 	_ = decodeJSON(w, r, &req)
 	if len(req.Nonce) > MaxJoinNonceLen {
 		req.Nonce = ""
 	}
 
-	s.mu.Lock()
-	// Rate-limit symmetrically with createSession: a join is the same
-	// shape of new-session activity from the server's perspective, and
-	// without this an attacker could probe the code space (each guess
-	// submitted as its derived slot) or churn joins against a known
-	// slot at line rate.
-	if !s.allowNewSession(clientIP, time.Now()) {
-		s.mu.Unlock()
+	s.locMu.RLock()
+	roomKey, located := s.loc[id]
+	s.locMu.RUnlock()
+
+	now := time.Now()
+	var recvICE IceCreds
+	var recvTok string
+	var err error
+
+	s.limitMu.Lock()
+	var sh *roomShard
+	var sess *session
+	if located {
+		sh = s.shardFor(roomKey)
+		sh.mu.Lock()
+		sess = sh.sessions[id]
+	}
+	if sess == nil {
+		if sh != nil {
+			sh.mu.Unlock()
+		}
+		s.limitMu.Unlock()
+		writeJSONError(w, http.StatusNotFound, "code not found")
+		return
+	}
+	// Idempotent retry of a lost pair response: same nonce gets the same
+	// answer without burning another join allowance.
+	if sess.State == "paired" && req.Nonce != "" &&
+		subtle.ConstantTimeCompare([]byte(req.Nonce), []byte(sess.ReceiverNonce)) == 1 {
+		resp := s.joinResponse(r, sess)
+		sh.mu.Unlock()
+		s.limitMu.Unlock()
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+
+	if !s.allowNewSessionLocked(clientIP, now) || !s.allowGlobalJoinLocked(now) {
+		sh.mu.Unlock()
+		s.limitMu.Unlock()
 		s.met.rejRate.Add(1)
 		writeJSONError(w, http.StatusTooManyRequests, "rate limit hit")
 		return
 	}
-	if s.isConsumed(slot) {
-		s.mu.Unlock()
-		writeJSONError(w, http.StatusConflict, "code already used")
-		return
-	}
-	sess, ok := s.bySlot[slot]
-	if !ok {
-		s.mu.Unlock()
-		writeJSONError(w, http.StatusNotFound, "code not found")
-		return
-	}
-	if sess.State == "paired" && req.Nonce != "" &&
-		subtle.ConstantTimeCompare([]byte(req.Nonce), []byte(sess.ReceiverNonce)) == 1 {
-		// The same receiver retrying after a lost response.
-		resp := s.joinResponse(r, sess)
-		s.mu.Unlock()
-		writeJSON(w, http.StatusOK, resp)
+	if !s.allowRoomJoinLocked(sh, roomKey, now) {
+		sh.mu.Unlock()
+		s.limitMu.Unlock()
+		s.met.rejRate.Add(1)
+		writeJSONError(w, http.StatusTooManyRequests, "rate limit hit")
 		return
 	}
 	if sess.State != "waiting" {
-		s.mu.Unlock()
+		sh.mu.Unlock()
+		s.limitMu.Unlock()
 		writeJSONError(w, http.StatusConflict, "session already paired")
 		return
 	}
 	if s.cfg.MaxSessionsPerIP > 0 && s.ipCounts[rateKey] >= s.cfg.MaxSessionsPerIP {
-		s.mu.Unlock()
+		sh.mu.Unlock()
+		s.limitMu.Unlock()
 		s.met.rejConcurrency.Add(1)
 		writeJSONError(w, http.StatusTooManyRequests, "too many concurrent sessions for this IP")
 		return
 	}
-	recvICE, err := newIceCreds()
+
+	recvICE, err = newIceCreds()
 	if err != nil {
-		s.mu.Unlock()
-		s.cfg.Logger.Error("session join: ICE credentials", "err", err)
+		sh.mu.Unlock()
+		s.limitMu.Unlock()
+		s.cfg.Logger.Error("session pair: ICE credentials", "err", err)
 		writeJSONError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	recvTok, err := newRoleToken()
+	recvTok, err = newRoleToken()
 	if err != nil {
-		s.mu.Unlock()
-		s.cfg.Logger.Error("session join: role token", "err", err)
+		sh.mu.Unlock()
+		s.limitMu.Unlock()
+		s.cfg.Logger.Error("session pair: role token", "err", err)
 		writeJSONError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
@@ -807,18 +1054,20 @@ func (s *Server) joinSession(w http.ResponseWriter, r *http.Request) {
 	sess.ReceiverToken = recvTok
 	sess.ReceiverNonce = req.Nonce
 	sess.State = "paired"
-	sess.PairedAt = time.Now()
+	sess.PairedAt = now
 	s.ipCounts[rateKey]++
-	s.met.sessionsPaired.Add(1)
+	s.removeWaiterLocked(sh, sess)
 	close(sess.waiters)
+	s.met.sessionsPaired.Add(1)
 	resp := s.joinResponse(r, sess)
-	s.mu.Unlock()
-	s.cfg.Logger.Debug("session paired", "slot", slot, "ip", clientIP)
+	sh.mu.Unlock()
+	s.limitMu.Unlock()
+	s.cfg.Logger.Debug("session paired", "room", roomKey, "ip", clientIP)
 	writeJSON(w, http.StatusOK, resp)
 }
 
 // joinResponse is the receiver's answer for a paired session. Called with
-// s.mu held.
+// the session's shard lock held.
 func (s *Server) joinResponse(r *http.Request, sess *session) JoinSessionResponse {
 	return JoinSessionResponse{
 		SessionID:               sess.ID,
@@ -830,47 +1079,50 @@ func (s *Server) joinResponse(r *http.Request, sess *session) JoinSessionRespons
 	}
 }
 
+// waitSession long-polls until a receiver pairs this session.
 func (s *Server) waitSession(w http.ResponseWriter, r *http.Request) {
-	slot := strings.ToLower(r.PathValue("slot"))
-	s.mu.Lock()
-	sess, ok := s.bySlot[slot]
-	// Only the sender may wait: the answer carries the receiver's address
-	// and ICE credentials. A bad token is a 404 too, so the slot leaks no
-	// existence oracle beyond what join already exposes.
-	if ok {
-		side, authed := sess.sideForToken(bearerToken(r))
-		ok = authed && side == "sender"
-	}
-	if !ok {
-		// Same rate limit as create/join for anything but the session's
-		// own sender. Without it, /wait is an unthrottled existence
-		// oracle over the slot space (404 vs 204 for the same lookup join
-		// performs). The sender's own polls are free: charging them let
-		// a handful of waiting senders behind one address use up the
-		// budget everyone else at that address needs to create and join.
-		limited := !s.allowNewSession(s.clientIP(r), time.Now())
-		s.mu.Unlock()
-		if limited {
+	id := r.PathValue("id")
+	s.locMu.RLock()
+	roomKey, located := s.loc[id]
+	s.locMu.RUnlock()
+
+	// probeReject answers an unknown/unauthorized /wait through the same
+	// per-IP budget as create/join so it can't be used as a free existence
+	// oracle over the session ID space.
+	probeReject := func() {
+		if !s.allowNewSession(s.clientIP(r), time.Now()) {
 			s.met.rejRate.Add(1)
 			writeJSONError(w, http.StatusTooManyRequests, "rate limit hit")
 			return
 		}
 		writeJSONError(w, http.StatusNotFound, "code not found")
+	}
+
+	if !located {
+		probeReject()
+		return
+	}
+	sh := s.shardFor(roomKey)
+	sh.mu.Lock()
+	sess, ok := sh.sessions[id]
+	if ok {
+		side, authed := sess.sideForToken(bearerToken(r))
+		ok = authed && side == "sender"
+	}
+	if !ok {
+		sh.mu.Unlock()
+		probeReject()
 		return
 	}
 	// Each /wait poll doubles as the sender's liveness heartbeat.
 	sess.LastSeen = time.Now()
-	// Snapshot what we need under the lock so concurrent joinSession
-	// writes don't race the reads below.
 	state := sess.State
 	sessID := sess.ID
 	receiverICE := sess.ReceiverICE
 	waiters := sess.waiters
-	s.mu.Unlock()
+	sh.mu.Unlock()
 	if state == "paired" {
-		writeJSON(w, http.StatusOK, WaitResponse{
-			PeerIceCredentials: receiverICE,
-		})
+		writeJSON(w, http.StatusOK, WaitResponse{PeerIceCredentials: receiverICE})
 		return
 	}
 
@@ -882,28 +1134,140 @@ func (s *Server) waitSession(w http.ResponseWriter, r *http.Request) {
 	case <-s.stopping: // shutting down: let the sender re-poll the next process
 		w.WriteHeader(http.StatusNoContent)
 	case <-waiters:
-		// Re-fetch in case janitor evicted between wakeup and now. Compare the
-		// session ID too: the slot may have been reclaimed and reused by a new
-		// session while we were parked, and reporting the new session's peer
-		// address to this sender would pair it with the wrong session.
-		s.mu.Lock()
-		final, ok := s.bySlot[slot]
-		var finalICE IceCreds
-		if ok && final.ID == sessID {
-			finalICE = final.ReceiverICE
-		} else {
-			ok = false
-		}
-		s.mu.Unlock()
-		if !ok {
-			// 404, not 410: clients read 410 as "server retired" (E018).
+		// Re-fetch: the session may have been released (a failed candidate
+		// trial) or evicted while we were parked.
+		sh2, final, ok := s.lockSession(id)
+		if !ok || final.ID != sessID {
 			writeJSONError(w, http.StatusNotFound, "session expired")
 			return
 		}
-		writeJSON(w, http.StatusOK, WaitResponse{
-			PeerIceCredentials: finalICE,
-		})
+		state := final.State
+		ice := final.ReceiverICE
+		sh2.mu.Unlock()
+		if state != "paired" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		writeJSON(w, http.StatusOK, WaitResponse{PeerIceCredentials: ice})
 	}
+}
+
+// sessionState reports whether a sender's session is still paired, and with
+// which receiver. Authenticated by the sender's role token; missing and
+// unauthorized callers get the same rate-limited 404 as /wait so it is not
+// an existence oracle.
+func (s *Server) sessionState(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sh, sess, ok := s.lockSession(id)
+	if ok {
+		side, authed := sess.sideForToken(bearerToken(r))
+		if authed && side == "sender" {
+			resp := SessionStateResponse{State: sess.State}
+			if sess.State == "paired" {
+				resp.PeerUfrag = sess.ReceiverICE.Ufrag
+			}
+			sh.mu.Unlock()
+			writeJSON(w, http.StatusOK, resp)
+			return
+		}
+		sh.mu.Unlock()
+	}
+	if !s.allowNewSession(s.clientIP(r), time.Now()) {
+		s.met.rejRate.Add(1)
+		writeJSONError(w, http.StatusTooManyRequests, "rate limit hit")
+		return
+	}
+	writeJSONError(w, http.StatusNotFound, "session not found")
+}
+
+// releaseSession returns a tentatively paired session to the waiting room.
+// It is called by either peer when a candidate PAKE trial fails (the sender
+// releasing its own session, or the receiver abandoning a candidate).
+func (s *Server) releaseSession(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	tok := bearerToken(r)
+	var req ReleaseRequest
+	_ = decodeJSON(w, r, &req)
+
+	s.locMu.RLock()
+	roomKey, located := s.loc[id]
+	s.locMu.RUnlock()
+	if !located {
+		writeJSONError(w, http.StatusNotFound, "session not found")
+		return
+	}
+	sh := s.shardFor(roomKey)
+
+	s.limitMu.Lock()
+	sh.mu.Lock()
+	sess, ok := sh.sessions[id]
+	if !ok {
+		sh.mu.Unlock()
+		s.limitMu.Unlock()
+		writeJSONError(w, http.StatusNotFound, "session not found")
+		return
+	}
+	side, authed := sess.sideForToken(tok)
+	if !authed {
+		sh.mu.Unlock()
+		s.limitMu.Unlock()
+		writeJSONError(w, http.StatusUnauthorized, "missing or invalid role token")
+		return
+	}
+	if sess.State == "waiting" {
+		// Already waiting (e.g. the other peer released first): idempotent
+		// for the sender, harmless for the receiver.
+		sh.mu.Unlock()
+		s.limitMu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if sess.State != "paired" {
+		sh.mu.Unlock()
+		s.limitMu.Unlock()
+		writeJSONError(w, http.StatusConflict, "session not paired")
+		return
+	}
+	if req.PeerUfrag != "" && sess.ReceiverICE.Ufrag != req.PeerUfrag {
+		// The pairing already moved on to another receiver; this stale
+		// release must not disturb it.
+		sh.mu.Unlock()
+		s.limitMu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	_ = side
+	var victims []releasedSession
+	// If the room filled while this session was paired, evict its oldest
+	// waiter so the candidate list stays bounded. The evicted sender's
+	// /wait gets 404 and its client re-registers the same code.
+	if s.cfg.MaxWaitersPerRoom > 0 {
+		if entry := sh.rooms[roomKey]; entry != nil && len(entry.waiters) >= s.cfg.MaxWaitersPerRoom {
+			v := entry.waiters[0]
+			s.removeWaiterLocked(sh, v)
+			delete(sh.sessions, v.ID)
+			close(v.waiters)
+			victims = append(victims, releasedSession{
+				id: v.ID, senderKey: v.SenderRateKey, receiverKey: v.ReceiverRateKey,
+			})
+		}
+	}
+	if sess.ReceiverRateKey != "" {
+		s.releaseIPLocked(sess.ReceiverRateKey)
+		sess.ReceiverRateKey = ""
+	}
+	sess.ReceiverICE = IceCreds{}
+	sess.ReceiverToken = ""
+	sess.ReceiverNonce = ""
+	sess.State = "waiting"
+	sess.PairedAt = time.Time{}
+	sess.LastSeen = time.Now()
+	sess.waiters = make(chan struct{})
+	s.addWaiterLocked(sh, sess)
+	sh.mu.Unlock()
+	s.limitMu.Unlock()
+	s.finishRelease(victims)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) pushCandidates(w http.ResponseWriter, r *http.Request) {
@@ -914,16 +1278,14 @@ func (s *Server) pushCandidates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tok := bearerToken(r)
-	s.mu.Lock()
-	sess, ok := s.byID[id]
+	sh, sess, ok := s.lockSession(id)
 	if !ok {
-		s.mu.Unlock()
 		writeJSONError(w, http.StatusNotFound, "session not found")
 		return
 	}
 	side, ok := sess.sideForToken(tok)
 	if !ok {
-		s.mu.Unlock()
+		sh.mu.Unlock()
 		writeJSONError(w, http.StatusUnauthorized, "missing or invalid role token")
 		return
 	}
@@ -931,17 +1293,13 @@ func (s *Server) pushCandidates(w http.ResponseWriter, r *http.Request) {
 	if side == "receiver" {
 		target = &sess.ReceiverCandidates
 	}
-	// Cap the accumulated count per side. A legitimate peer never gathers
-	// near maxCandidatesPerSide; a peer that does is either misbehaving
-	// or compromised. Reject the whole batch rather than silently truncating
-	// so the client surfaces the misconfiguration in --debug.
 	if len(*target)+len(body.Candidates) > maxCandidatesPerSide {
-		s.mu.Unlock()
+		sh.mu.Unlock()
 		writeJSONError(w, http.StatusRequestEntityTooLarge, "candidate cap reached")
 		return
 	}
 	*target = append(*target, body.Candidates...)
-	s.mu.Unlock()
+	sh.mu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -949,23 +1307,19 @@ func (s *Server) pullCandidates(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	since := 0
 	if v := r.URL.Query().Get("since"); v != "" {
-		// A non-numeric or negative value means "start from 0" — a negative
-		// index would panic the slice below.
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			since = n
 		}
 	}
 	tok := bearerToken(r)
-	s.mu.Lock()
-	sess, ok := s.byID[id]
+	sh, sess, ok := s.lockSession(id)
 	if !ok {
-		s.mu.Unlock()
 		writeJSONError(w, http.StatusNotFound, "session not found")
 		return
 	}
 	side, ok := sess.sideForToken(tok)
 	if !ok {
-		s.mu.Unlock()
+		sh.mu.Unlock()
 		writeJSONError(w, http.StatusUnauthorized, "missing or invalid role token")
 		return
 	}
@@ -975,12 +1329,17 @@ func (s *Server) pullCandidates(w http.ResponseWriter, r *http.Request) {
 	} else {
 		theirs = sess.SenderCandidates
 	}
-	s.mu.Unlock()
-
+	var out []string
 	if since < len(theirs) {
+		out = append([]string(nil), theirs[since:]...)
+	}
+	next := len(theirs)
+	sh.mu.Unlock()
+
+	if out != nil {
 		writeJSON(w, http.StatusOK, CandidatesPullResponse{
-			Candidates: theirs[since:],
-			NextSince:  len(theirs),
+			Candidates: out,
+			NextSince:  next,
 		})
 		return
 	}
@@ -990,39 +1349,41 @@ func (s *Server) pullCandidates(w http.ResponseWriter, r *http.Request) {
 func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	tok := bearerToken(r)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	sess, ok := s.byID[id]
-	if !ok {
+	s.locMu.RLock()
+	roomKey, located := s.loc[id]
+	s.locMu.RUnlock()
+	if !located {
 		writeJSONError(w, http.StatusNotFound, "session not found")
 		return
 	}
-	// Gate on the role token like every other {id} endpoint: a session ID
-	// alone (it travels over the pairing channel) must not let a third
-	// party tear down someone else's session.
+	sh := s.shardFor(roomKey)
+
+	s.limitMu.Lock()
+	sh.mu.Lock()
+	sess, ok := sh.sessions[id]
+	if !ok {
+		sh.mu.Unlock()
+		s.limitMu.Unlock()
+		writeJSONError(w, http.StatusNotFound, "session not found")
+		return
+	}
 	if _, ok := sess.sideForToken(tok); !ok {
+		sh.mu.Unlock()
+		s.limitMu.Unlock()
 		writeJSONError(w, http.StatusUnauthorized, "missing or invalid role token")
 		return
 	}
-	delete(s.byID, id)
-	delete(s.bySlot, sess.Slot)
-	s.releaseIP(sess.SenderRateKey)
-	s.releaseIP(sess.ReceiverRateKey)
-	if r.URL.Query().Get("consumed") != "" {
-		s.consumed[sess.Slot] = time.Now().Add(consumedTTL)
+	if sess.State == "waiting" {
+		s.removeWaiterLocked(sh, sess)
+		close(sess.waiters)
 	}
-	s.cfg.Logger.Debug("session deleted", "slot", sess.Slot)
+	delete(sh.sessions, id)
+	rel := releasedSession{id: id, senderKey: sess.SenderRateKey, receiverKey: sess.ReceiverRateKey}
+	sh.mu.Unlock()
+	s.limitMu.Unlock()
+	s.finishRelease([]releasedSession{rel})
+	s.cfg.Logger.Debug("session deleted", "room", roomKey)
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// consumedTTL is how long a used code's slot answers 409: long enough for
-// any late second receiver, short enough to hold no lasting state.
-const consumedTTL = 10 * time.Minute
-
-// isConsumed must be called with s.mu held.
-func (s *Server) isConsumed(slot string) bool {
-	exp, ok := s.consumed[slot]
-	return ok && time.Now().Before(exp)
 }
 
 // v6SiteFactor scales the per-minute budget for an IPv6 /48. A /48 is
@@ -1030,23 +1391,57 @@ func (s *Server) isConsumed(slot string) bool {
 // /64 buckets; the headroom spares sites with several busy hosts.
 const v6SiteFactor = 4
 
-// allowNewSession must be called with s.mu held. ip is the raw client IP:
-// it is limited by rateLimitKey (v4 /32, v6 /64), and IPv6 also by its /48.
-func (s *Server) allowNewSession(ip string, now time.Time) bool {
+// allowGlobalJoinLocked charges the global join bucket. Must be called with
+// limitMu held.
+func (s *Server) allowGlobalJoinLocked(now time.Time) bool {
+	limit := s.cfg.MaxJoinsPerMin
+	if limit <= 0 {
+		return true
+	}
+	return s.globalJoins.allow(now, limit, time.Minute)
+}
+
+// allowRoomJoinLocked charges the per-room join bucket. Must be called with
+// the room's shard lock held.
+func (s *Server) allowRoomJoinLocked(sh *roomShard, roomKey uint32, now time.Time) bool {
+	limit := s.cfg.MaxRoomJoinsPerMin
+	if limit <= 0 {
+		return true
+	}
+	b := sh.roomJoins[roomKey]
+	if b == nil {
+		b = &rateBucket{}
+		sh.roomJoins[roomKey] = b
+	}
+	return b.allow(now, limit, time.Minute)
+}
+
+// allowNewSessionLocked must be called with limitMu held. ip is the raw
+// client IP: it is limited by rateLimitKey (v4 /32, v6 /64), and IPv6 also
+// by its /48.
+func (s *Server) allowNewSessionLocked(ip string, now time.Time) bool {
 	limit := s.cfg.MaxNewSessionsPerMin
 	if limit <= 0 {
-		return true // unlimited
+		return true
 	}
-	if !s.bucket(rateLimitKey(ip)).allow(now, limit, time.Minute) {
+	if !s.bucketLocked(rateLimitKey(ip)).allow(now, limit, time.Minute) {
 		return false
 	}
 	if site := v6SiteKey(ip); site != "" {
-		return s.bucket(site).allow(now, limit*v6SiteFactor, time.Minute)
+		return s.bucketLocked(site).allow(now, limit*v6SiteFactor, time.Minute)
 	}
 	return true
 }
 
-func (s *Server) bucket(key string) *rateBucket {
+// allowNewSession is allowNewSessionLocked for callers without limitMu.
+func (s *Server) allowNewSession(ip string, now time.Time) bool {
+	s.limitMu.Lock()
+	defer s.limitMu.Unlock()
+	return s.allowNewSessionLocked(ip, now)
+}
+
+// bucketLocked must be called with limitMu held.
+func (s *Server) bucketLocked(key string) *rateBucket {
 	b := s.ipBucket[key]
 	if b == nil {
 		b = &rateBucket{}
@@ -1065,10 +1460,10 @@ func v6SiteKey(ip string) string {
 	return parsed.Mask(net.CIDRMask(48, 128)).String() + "/48"
 }
 
-// releaseIP must be called with s.mu held. key is the
+// releaseIPLocked must be called with limitMu held. key is the
 // rateLimitKey-collapsed identity used to increment ipCounts at create
-// or join — passing anything else would leak slots.
-func (s *Server) releaseIP(key string) {
+// or join — passing anything else would leak session counts.
+func (s *Server) releaseIPLocked(key string) {
 	if key == "" {
 		return
 	}
