@@ -45,9 +45,9 @@ the relay and the update check; only local discovery remains.
 
 ## Do both sides need fsend?
 
-Yes, and both sides need a compatible release: 1.22 and later use
-protocol 5 (4-letter room split + CPaceOQUAKE), a hard cut that does not
-pair with older peers
+Yes, and both sides need a compatible release: 1.26+ uses protocol 5
+(4-letter room split + CPaceOQUAKE), a hard cut that does not pair with
+older peers
 ([compatibility](compatibility.md)). A receiver
 without fsend can install it and receive in one line:
 
@@ -72,8 +72,9 @@ first.
   room, in which case the PAKE fails and it keeps looking.
 - Guessing is impractical: the 4-letter room (~18 bits) is all the server
   sees, the 6-letter PAKE secret (~27 bits) never leaves the two devices,
-  and the sender stops after 100 failed PAKE attempts (worst-case online
-  chance ~6.7×10⁻⁷ for one code). The code alone is post-quantum
+  and the sender stops after 20 failed PAKE attempts (worst-case online
+  chance ~1.35×10⁻⁷ for one code); the receiver caps candidate trials the
+  same way. The code alone is post-quantum
   authenticated by CPaceOQUAKE; add the generated `--password` for a
   second factor. Details: [Security → Share codes](security.md#share-codes).
 
@@ -174,7 +175,7 @@ doesn't pass through the server, so its size has no limit.
 
 - **Relay:** up to 100 MB per transfer, counted after compression (`E023`
   above that), and 30 GB a day across everyone (`E037`, until 00:00 UTC).
-- **Codes:** 5 open at once and 30 new ones a minute, per IP address.
+- **Codes:** 30 open at once and 60 new sessions or joins a minute, per IP address.
 
 For your own limits, [run your own server](self-hosting.md).
 

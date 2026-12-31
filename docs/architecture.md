@@ -18,13 +18,13 @@ On one network, devices find each other over mDNS. Across the internet
 they can't: NATs hide them. The server is a meeting point where both
 sides get introduced.
 
-They meet in a **room**: the first four letters of the code (`abc` from
-`abc-defg-jkm`, plus the fourth letter — `abcd`). The server keeps a
+They meet in a **room**: the first four letters of the code (`abcd` from
+`abc-defg-jkm`). The server keeps a
 short list of waiting senders per room, and the receiver gets that
 candidate list. The remaining six letters are the **PAKE secret**; they
-never leave the two devices. A receiver pairs candidates one at a time
-and tries the PAKE secret against each until one matches, so a room
-collision does not kill either sender. The server never learns the PAKE
+never leave the two devices. A receiver tries candidates in a shuffled order and
+keeps the first PAKE match, hedging a slow candidate after 1.5s (at most
+four at once), so a room collision does not kill either sender. The server never learns the PAKE
 secret or anything about your files
 ([Security](security.md#what-the-pairing-server-can-see)).
 
@@ -48,8 +48,9 @@ server offline.
 ```
 
 - The sender announces an opaque, memory-hard mDNS name derived from the
-  full room+secret; the receiver queries that name and gets every responder
-  for it. The name reveals neither the room nor the secret.
+  full room+secret; the receiver queries that name. The name reveals
+  neither the room nor the secret (different secrets in one room have
+  different names).
 - The receiver connects over **TCP** first, the fastest route on a
   local link. If TCP doesn't connect within 300 ms, it uses **QUIC**.
 - Both run the same TLS 1.3 and PAKE check; with `--password`, a
@@ -79,7 +80,7 @@ connect.
 ```
 
 The pairing server only carries a room's candidate list, never the PAKE
-secret. The receiver establishes each candidate's data path and runs CPaceOQUAKE with its six-letter secret; a wrong candidate fails PAKE, is released back into the room, and the sender keeps waiting. Pairing is tentative until the sender confirms PAKE succeeded; an unconfirmed pairing expires back into the room after 20 seconds, so a stalled receiver cannot hide a sender. When a pair is confirmed, that sender's room entry is removed. Resumed transfers use a binding-derived room and a full-strength resume secret.
+secret. The receiver establishes each candidate's data path and runs CPaceOQUAKE with its six-letter secret; a wrong candidate fails PAKE, is released back into the room, and the sender keeps waiting. Pairing is tentative until the sender confirms PAKE succeeded; an unconfirmed pairing expires back into the room after 45 seconds, so a stalled receiver cannot hide a sender. A pair removes that sender from the room immediately, and the confirmation keeps it out. Resumed transfers use a binding-derived room and a full-strength resume secret.
 
 - **Direct:** the NATs are hole-punched, and the data goes straight
   between the two devices. The slower connection sets the speed.
@@ -99,13 +100,15 @@ The room has 23^4 = 279,841 values (~18 bits), so two unrelated senders
 occasionally share one. The server's room index holds only rooms that
 currently have a waiting sender (bounded by a per-room waiter cap and a
 global cap), and a receiver is given up to that many candidates. It
-pairs each candidate in a shuffled order and tries its six-letter secret;
-the wrong senders see a failed PAKE (counted against their per-code
+tries candidates in a shuffled order with its six-letter secret, hedging
+slow ones after 1.5s (at most four concurrent; one trial 25s, one pass
+50s); the wrong senders see a failed PAKE (counted against their per-code
 budget), get released back into the room, and keep waiting for their own
 receiver. At 1,000,000 concurrent senders the average is about 1.8
-wrong-candidate attempts per join, far below the sender's 100-attempt
-cap. A sender warns after 8 failures (chosen so benign collisions at that
-scale produce a warning well under 0.1% of the time) and stops at 100.
+wrong-candidate attempts per join, far below the hard cap of 20. A sender
+warns after 8 failures (chosen so benign collisions at that scale produce
+a warning well under 0.1% of the time) and stops at 20; the receiver
+applies the same cap to candidate trials.
 Wrong candidates already tried are not re-paired on join retries, so a
 receiver with a typo cannot repeatedly burn the same sender's budget. A
 longer code would be needed around 10,000,000 concurrent senders; the

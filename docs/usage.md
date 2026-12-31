@@ -130,7 +130,7 @@ enough).
 **Passwords.** Typed at the prompt, you get 3 tries per pairing. Given
 with `-p=`/`--password=` or `FSEND_PASSWORD`, a wrong one fails at once.
 The sender keeps waiting and reports each wrong password; password
-failures count against the code's shared 100-attempt online-guess
+failures count against the code's shared 20-attempt online-guess
 budget, so the code stops with `E046` after enough wrong tries. The early
 8-failure warning is for PAKE failures (collisions or someone testing
 the code), since every password miss already prints its own notice. The code's
@@ -505,8 +505,9 @@ declining a transfer. A prompt that gets no input at all (cron, CI,
 ## Share codes
 
 Codes look like `abc-defg-jkm`: three groups of letters, without `i`,
-`l` or `o`. The first four letters are the rendezvous **room** (sent to
-the server and used for LAN discovery); the remaining six are the PAKE
-**secret** and never leave the two devices. A code works for one receiver
+`l` or `o`. The first four letters are the rendezvous **room** sent to
+the server; the remaining six are the PAKE **secret** and never leave the
+two devices. LAN discovery uses an opaque memory-hard name derived from
+the full room+secret, so the room is not broadcast either. A code works for one receiver
 and dies when the sender exits. For how codes and room collisions are
 handled, see [Security → Share codes](security.md#share-codes).

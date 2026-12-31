@@ -98,16 +98,18 @@ the caps (`FSEND_SERVER_MAX_WAITERS_PER_ROOM`,
 
 ### The server is too old (`E064`)
 
-This client uses the room + PAKE-secret protocol, and the server rejected
-the room field as a malformed old-style slot. Update the server, or
-switch to another server with `fsend --connect <host:port>`.
+This client uses the room + PAKE-secret protocol, but the server still
+speaks the old slot protocol (it rejects the room field or lacks the new
+room-join route). Update the server, or switch to another server with
+`fsend --connect <host:port>`.
 
 ### "Stopped: too many failed attempts to connect with this code" (E046)
 
 Someone tried to connect without the PAKE secret (the last six letters of
 the code), or several senders shared the same 4-letter room. The sender
-warns after 8 failed PAKEs and stops at 100, over the local network or a
-server-paired candidate. Run `fsend` again for a fresh code and share it
+warns after 8 failed PAKEs and stops at 20, over the local network or a
+server-paired candidate; a receiver applies the same cap to candidate
+trials. Run `fsend` again for a fresh code and share it
 only with the receiver. Reconnecting does not reset the count.
 
 ## Passwords

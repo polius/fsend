@@ -49,8 +49,8 @@ default makes that infeasible, and a quantum attacker gains nothing extra
 against it. The sender's bare `-p`/`--password`
 suggests a 32-byte password (43 base64url characters, 256 bits); press
 Enter to use it. Pass the same value on the receiver. The sender allows
-3 attempts per pairing; password failures share the code's 100-attempt
-failure budget, so a code dies after at most 100 wrong password attempts
+3 attempts per pairing; password failures share the code's 20-attempt
+failure budget, so a code dies after at most 20 wrong password attempts
 across pairings. A custom password is only as strong as its entropy.
 
 If the receiver has a password and the sender claims none, the receiver
@@ -74,10 +74,10 @@ attacker-chosen-seed term leaves roughly 104-bit quantum security for
 (23^6 ≈ 1.48×10^8, ~27.1 bits) runs CPaceOQUAKE: CPace over X25519
 composed with OQUAKE over ML-BUA-sKEM-1024. OQUAKE keeps the PAKE
 post-quantum even if X25519 falls, so an active quantum attacker cannot
-test guesses offline against the OQUAKE component. The sender's 100-guess
-cap bounds online guessing to 100 / 23^6 ≈ 6.7×10^-7 per code; the
-four-letter room provides collision-resistant rendezvous space, not
-secret entropy.
+test guesses offline against the OQUAKE component. The sender's and
+receiver's 20-guess caps bound online guessing to 20 / 23^6 ≈ 1.35×10^-7
+per code; the four-letter room provides collision-resistant rendezvous
+space, not secret entropy.
 
 **Authentication with a password.** The generated password is 32 random
 bytes (256 bits). It is used as a symmetric PSK — Argon2id over the
@@ -153,28 +153,36 @@ A code like `abc-defg-jkm` has about **45 bits**: ten letters from a
 - **Room (first 4 letters).** `abcd`: 23^4 = 279,841 rooms (~18.1 bits).
   The room is the rendezvous key sent to the pairing server. The server
   keeps a bounded list of waiting senders per room, only while at least one
-  is waiting; an empty lookup creates nothing. A room entry is removed on
-  a confirmed pairing, cancellation, or expiry (at most one hour).
+  is waiting; an empty lookup creates nothing. A sender leaves the room
+  while tentatively paired and returns on release or expiry; a confirmed
+  pair or cancellation stays out, and rooms/sessions expire within an hour.
 - **PAKE secret (remaining 6 letters).** `efgjkm`: 23^6 ≈ 1.48×10^8
   (~27.1 bits). Only the two devices know it; it is the CPaceOQUAKE
   secret and never reaches the server. The server has no verifier for
-  it, so it cannot mount an offline attack or run the PAKE as a MITM.
+  it, so it cannot mount an offline attack or impersonate a peer without
+  an online PAKE guess. A malicious server can return fake candidates, so
+  the receiver also caps failed candidate PAKE trials.
 - **LAN discovery does not reveal the room.** The mDNS name and LAN port
   are derived from `room + secret` with Argon2id (8 MiB, 5 passes, cached
   once per code). A passive LAN observer sees an opaque `fsend-<hex>.local`
-  name and a port, not the room or secret; brute-forcing the full 45-bit
-  code from that name is memory-hard and out of reach. Different secrets
-  in the same room get different names and ports, so LAN discovery is
-  collision-free across different codes.
+  name and a port, not the room or secret; the name is still an offline
+  verifier for the full code, so brute-forcing it costs ~2^45 memory-hard
+  Argon2id guesses. Different secrets in the same room get different
+  names, so LAN discovery is collision-free across codes by name; the
+  1,000-port range still has a 1-in-1,000 port collision, which falls
+  back to the server path.
 - **Candidate trials handle collisions.** A receiver asks for a room's
   candidate list (bounded by `FSEND_SERVER_MAX_WAITERS_PER_ROOM`, default
-  16, in shuffled order), pairs one candidate at a time, and tries its
-  secret. A wrong candidate fails PAKE, is released back into the room,
-  and its sender keeps waiting; a successful pair removes that sender
-  from the room only after the sender confirms PAKE (a tentative pairing
-  that never confirms expires back into the room after 20 seconds, so a
-  stalled receiver can't hide a sender). At 1,000,000 concurrent senders
-  the average is about 1.8 wrong-candidate attempts per join. The
+  16, shuffled, and capped client-side at 64 per lookup) and tries its
+  secret, hedging a slow candidate after 1.5s (at most four concurrent
+  trials; each trial is capped at 25s and a trial pass at 50s). A wrong
+  candidate fails PAKE, is released back into the room, and its sender
+  keeps waiting; a pair removes that sender from the room tentatively, and
+  the sender confirms PAKE to keep it out. A tentative pairing that never
+  confirms expires back into the room after 45 seconds, so a stalled
+  receiver can't hide a sender. Receiver candidate trials are capped at
+  the same 20 PAKE failures as the sender. At 1,000,000 concurrent
+  senders the average is about 1.8 wrong-candidate attempts per join. The
   4-letter room size supports roughly a million concurrent senders;
   around ten million the collision rate would call for a longer code
   format.
@@ -189,22 +197,24 @@ A code like `abc-defg-jkm` has about **45 bits**: ten letters from a
 - **Time-limited.** Each wait lasts up to an hour. The code dies when the
   sender exits.
 - **Limits are on by default, including on self-hosted servers.** The
-  server allows 30 new sessions/joins per minute per IPv4 address or IPv6
+  server allows 60 new sessions/joins per minute per IPv4 address or IPv6
   /64 (4× per /48), 16 waiting senders per room, 240 joins/pair attempts
   per room per minute, 100,000 joins globally per minute, and 100,000
   active sessions globally. Every limit can be raised or disabled (`0`) by
   the operator. It trusts `X-Forwarded-For` only from proxies in
   `FSEND_SERVER_TRUSTED_PROXIES`.
-- **The failure budget is per code and never resets.** The sender counts
-  every failed PAKE it sees for the code — from the local listener or a
-  candidate paired through the server. After 8 failures it warns and
-  keeps waiting; at 100 failures it stops the pairing round (`E046`) and
-  the code is dead. A reconnect, listener restart, re-announcement, or
-  releasing a wrong candidate does not reset the count; it lives on the
-  send session, keyed by the six-letter secret, not the connection or the
-  client IP. Version and group mismatches are not guesses and are not
-  counted. Worst-case per-code guess probability is
-  100 / 23^6 ≈ 6.7×10^-7.
+- **The sender's failure budget is per code and never resets.** The
+  sender counts every failed PAKE it sees for the code — from the local
+  listener or a candidate paired through the server. After 8 failures it
+  warns and keeps waiting; at 20 failures it stops the pairing round
+  (`E046`) and the code is dead. A reconnect, listener restart,
+  re-announcement, or releasing a wrong candidate does not reset the
+  count; it lives on the send session, keyed by the six-letter secret,
+  not the connection or the client IP. Version and group mismatches are
+  not guesses and are not counted. The receiver separately caps failed
+  candidate PAKEs at 20 per receive attempt. A full budget against one
+  side gives worst-case online guess probability
+  20 / 23^6 ≈ 1.35×10^-7.
 - **Not the encryption key.** The code drives the PAKE; the optional
   password drives the PSK. Neither crosses the network, and neither feeds
   the TLS encryption keys.
@@ -214,12 +224,12 @@ A code like `abc-defg-jkm` has about **45 bits**: ten letters from a
 and someone who knows a room can ask the server for its candidate session
 IDs/ICE credentials (rate-limited) or try to pair candidates. They still lack
 the 6-letter PAKE secret, and each guess is an online PAKE failure
-bounded by the sender's 100-guess cap and the server's per-IP/per-room
-limits. A wrong candidate also burns one of the sender's 100 attempts,
-so an attacker in the same room can burn availability (forcing a new
-code) but cannot buy more guesses or kill the sender before the cap;
-confirmed pairings and the 20-second tentative lease limit how long a
-stalled receiver can hide a sender. The server stores only rooms and
+bounded by the sender's and receiver's 20-guess caps and the server's
+per-IP/per-room limits. A wrong candidate also burns one of the sender's
+20 attempts, so an attacker in the same room can burn availability
+(forcing a new code) but cannot buy more guesses or kill the sender before
+the cap; confirmed pairings and the 45-second tentative lease limit how
+long a stalled receiver can hide a sender. The server stores only rooms and
 sessions in memory; there is no offline verifier for the full code. A
 passive mDNS observer sees an opaque memory-hard name and the sender's
 IP/activity, but neither the room nor the secret; on-link answer

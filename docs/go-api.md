@@ -175,7 +175,8 @@ if errors.Is(err, fsend.ErrServerAuthRequired) {
 ```
 
 Common sentinels include `ErrServerUnreachable`, `ErrServerAuthRequired`,
-`ErrCodeNotFound`, `ErrReceiverDeclined`, `ErrWrongPassword`, `ErrPasswordRequired`,
+`ErrServerBusy`, `ErrServerTooOld`, `ErrCodeNotFound`, `ErrReceiverDeclined`,
+`ErrWrongPassword`, `ErrPasswordRequired`, `ErrTooManyPairingFailures`,
 `ErrTransientFailure`, `ErrConnectFailed`, `ErrTargetExists`, `ErrUsage` and
 `ErrInvalidCodeFormat`. See the package reference for the full list. Cancelling
 `ctx` returns `context.Canceled` or `context.DeadlineExceeded`.

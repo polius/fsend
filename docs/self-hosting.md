@@ -153,8 +153,8 @@ server logs one line for each setting you changed from its default.
 | Variable | Default | What it does |
 |---|---|---|
 | `FSEND_SERVER_MAX_SESSIONS_PER_IP` | `30` | Sessions one IP address can have open at once. |
-| `FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE` | `30` | New sessions and joins one IP address can make per minute (IPv4 or IPv6 /64; 4× per /48). |
-| `FSEND_SERVER_MAX_WAITERS_PER_ROOM` | `16` | Waiting senders in one 4-letter room (candidate-list bound). A 17th gets `E063`. |
+| `FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE` | `60` | New sessions and joins one IP address can make per minute (IPv4 or IPv6 /64; 4× per /48). |
+| `FSEND_SERVER_MAX_WAITERS_PER_ROOM` | `16` | Waiting senders in one 4-letter room (candidate-list bound). A 17th gets `E063`. Keep this at or below 20: clients cap a receive attempt at 20 failed PAKE trials and 64 candidates per lookup. |
 | `FSEND_SERVER_MAX_WAITING_SESSIONS` | `100000` | Active sessions across the whole server. |
 | `FSEND_SERVER_MAX_ROOM_JOINS_PER_MINUTE` | `240` | Join lookups and pair attempts in one room per minute. |
 | `FSEND_SERVER_MAX_JOINS_PER_MINUTE` | `100000` | Join lookups and pair attempts globally per minute. |
@@ -163,11 +163,17 @@ server logs one line for each setting you changed from its default.
 | `FSEND_MIN_CLIENT_VERSION` | none | Refuses older fsend versions, e.g. `1.15.0`. They get `E060`. |
 
 The pairing server keeps rooms and sessions in memory only. A room entry
-exists only while at least one sender is waiting in it; it is removed on a
-confirmed pairing, cancellation, or expiry (at most one hour). Past an
-unconfirmed pairing a sender returns to the room after 20 seconds. Sessions
+exists only while at least one sender is waiting in it; a tentatively
+paired sender leaves and returns on release or expiry, and a confirmed
+pair or cancellation stays out (sessions expire within an hour). Past an
+unconfirmed pairing a sender returns to the room after 45 seconds. Sessions
 are capped globally, so memory is O(active sessions), not O(all possible
 rooms).
+
+**Behind a reverse proxy** without `FSEND_SERVER_TRUSTED_PROXIES`, every
+client shares the proxy's IP bucket and the default per-IP limits apply to
+the whole service. Set the proxy range so each client gets its own bucket;
+the server logs a startup notice when this is unset.
 
 **Access and logging:**
 
