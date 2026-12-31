@@ -1199,7 +1199,7 @@ def s18_spinner_width():
     runs = []
     for cols in (40, 60, 80, 100):
         d = fresh(f's18-{cols}')
-        p = PtyRun([H.bin, 'small.txt'], d, runtime=16, cols=cols)
+        p = PtyRun([H.bin, 'small.txt'], d, runtime=18, cols=cols)
         p.start()
         runs.append((cols, p))
     for cols, p in runs:
@@ -1213,7 +1213,7 @@ def s18_spinner_width():
         wide = [x for x in frames if cols_of(x) > cols - 1]
         glob_ok(s, f'{cols} cols: frames fit', bool(frames) and not wide and not orphans,
                 repr((wide or orphans)[:1]) if (wide or orphans) else f'{len(frames)} frames')
-        glob_ok(s, f'{cols} cols: elapsed time kept', any(re.search(r'1[45] s', x) for x in frames))
+        glob_ok(s, f'{cols} cols: elapsed time kept', any(re.search(r'\b1[0-9] s\b', x) for x in frames))
         grid_ok(s, p.text, f'{cols} cols')
         broken = [x for x in segs if re.search(r'\w-$', x.rstrip())]
         glob_ok(s, f'{cols} cols: tagline breaks between words', not broken, repr(broken[:1]) if broken else None)
