@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/polius/fsend/internal/fserrors"
@@ -142,25 +143,39 @@ func WaitForReceiver(ctx context.Context, client *signaling.Client, sessionID, r
 	}
 }
 
-// LANResult is one completed mDNS discovery query. Results may hold
-// several responders for the same room; the receiver tries each.
+// LANResult is one completed mDNS discovery query.
 type LANResult struct {
-	Results []landisc.QueryResult
-	Err     error
+	Query *landisc.QueryResult
+	Err   error
 }
 
-// CandidateTry attempts one waiting candidate in a room. matched reports
-// whether the PAKE succeeded (the caller typically captured the ready link
-// in a closure); a non-nil err is terminal for the join attempt.
-type CandidateTry func(ctx context.Context, cand server.Candidate) (matched bool, err error)
+// CandidateOutcome reports how a candidate trial ended when it did not
+// match. AuthFailed is set only when the PAKE rejected the receiver's
+// secret: JoinRace remembers that session ID for this pass so it does not
+// burn the sender's budget again. Transient path/stale-session failures
+// leave it false so a later pass can retry the same sender.
+type CandidateOutcome struct {
+	Matched    bool
+	AuthFailed bool
+}
+
+// CandidateTry attempts one waiting candidate in a room. A non-nil err is
+// terminal for the join attempt.
+type CandidateTry func(ctx context.Context, cand server.Candidate) (CandidateOutcome, error)
 
 // JoinOptions tunes JoinRace.
 type JoinOptions struct {
+	// Budget bounds room-lookup retries while waiting for a sender.
 	Budget time.Duration
 	LAN    <-chan LANResult
 	// Try attempts one candidate. When all candidates fail without a
 	// terminal error, JoinRace retries the room lookup within Budget.
 	Try CandidateTry
+	// TrialBudget bounds one candidate-trial pass. Zero reuses Budget.
+	// Kept separate so a slow-but-real data path is not cut off by the
+	// short room-wait budget, while a dead/malicious candidate list still
+	// has a hard upper bound.
+	TrialBudget time.Duration
 	// HedgeDelay, when positive, starts the next untried candidate if the
 	// current one has not finished within this delay. Fast PAKE failures
 	// advance immediately; a dead/stalled candidate can no longer hold the
@@ -176,15 +191,21 @@ type JoinOptions struct {
 // maxHedgedCandidates bounds concurrent candidate trials.
 const maxHedgedCandidates = 4
 
+// maxCandidatesPerLookup bounds how many server-supplied candidates one
+// receiver will process. The server's default room cap is 16; 64 leaves
+// room for operators who raise it while keeping a malicious server from
+// forcing thousands of PAKE/path trials in one response.
+const maxCandidatesPerLookup = 64
+
 type candidateResult struct {
 	id      string
-	matched bool
+	outcome CandidateOutcome
 	err     error
 }
 
 // tryCandidates trials the not-yet-failed candidates, optionally hedging
-// slow attempts with the next candidate. It records failed session IDs in
-// failed so later retry passes skip them.
+// slow attempts with the next candidate. It records PAKE-rejected session
+// IDs in failed so later retry passes skip them.
 func tryCandidates(ctx context.Context, candidates []server.Candidate, failed map[string]bool, opts JoinOptions) (bool, error) {
 	todo := candidates[:0]
 	for _, c := range candidates {
@@ -196,6 +217,7 @@ func tryCandidates(ctx context.Context, candidates []server.Candidate, failed ma
 	active := 0
 	cancels := map[string]context.CancelFunc{}
 	results := make(chan candidateResult, len(todo))
+	var wg sync.WaitGroup
 	start := func() bool {
 		if next >= len(todo) || active >= maxHedgedCandidates {
 			return false
@@ -205,15 +227,26 @@ func tryCandidates(ctx context.Context, candidates []server.Candidate, failed ma
 		actx, acancel := context.WithCancel(ctx)
 		cancels[cand.SessionID] = acancel
 		active++
+		wg.Add(1)
 		go func() {
-			matched, err := opts.Try(actx, cand)
-			results <- candidateResult{id: cand.SessionID, matched: matched, err: err}
+			defer wg.Done()
+			outcome, err := opts.Try(actx, cand)
+			results <- candidateResult{id: cand.SessionID, outcome: outcome, err: err}
 		}()
 		return true
 	}
 	cancelAll := func() {
 		for _, c := range cancels {
 			c()
+		}
+	}
+	// Wait for canceled attempts when the caller is still active, so a
+	// losing trial releases its tentative pairing before JoinRace returns.
+	// On parent-context cancellation the caller wants to leave promptly
+	// and each released trial has its own bounded cleanup context.
+	waitForCanceled := func() {
+		if ctx.Err() == nil {
+			wg.Wait()
 		}
 	}
 	var hedgeTimer *time.Timer
@@ -260,16 +293,20 @@ func tryCandidates(ctx context.Context, candidates []server.Candidate, failed ma
 			active--
 			if res.err != nil {
 				cancelAll()
+				waitForCanceled()
 				if ctx.Err() != nil {
 					return false, ctx.Err()
 				}
 				return false, res.err
 			}
-			if res.matched {
+			if res.outcome.Matched {
 				cancelAll()
+				waitForCanceled()
 				return true, nil
 			}
-			failed[res.id] = true
+			if res.outcome.AuthFailed {
+				failed[res.id] = true
+			}
 			start()
 			armHedge()
 		case <-hedgeC:
@@ -286,27 +323,32 @@ func tryCandidates(ctx context.Context, candidates []server.Candidate, failed ma
 
 // JoinRace looks up the room's candidate list, tries each candidate via
 // opts.Try, and retries empty/no-match lookups within Budget while racing
-// an optional in-flight LAN discovery query. A LAN hit returns its results.
-func JoinRace(ctx context.Context, client *signaling.Client, rendezvous string, opts JoinOptions) ([]landisc.QueryResult, error) {
+// an optional in-flight LAN discovery query. A LAN hit returns its result.
+func JoinRace(ctx context.Context, client *signaling.Client, rendezvous string, opts JoinOptions) (*landisc.QueryResult, error) {
 	if opts.Budget <= 0 {
 		opts.Budget = 6 * time.Second
+	}
+	trialBudget := opts.TrialBudget
+	if trialBudget <= 0 {
+		trialBudget = opts.Budget
 	}
 	deadline := time.Now().Add(opts.Budget)
 	delay := 500 * time.Millisecond
 	var lastRetryable error
 	lan := opts.LAN
 	waited := false
-	// Remember candidates whose PAKE trial failed. Re-pairing the same
-	// wrong sender across retry passes would burn its failure budget and
-	// slow the scan; a sender that registers later gets a new session ID
-	// and is tried normally.
+	trialExhausted := false
+	// Remember candidates whose PAKE failed. Re-pairing the same wrong
+	// sender across retry passes would burn its failure budget and slow
+	// the scan; a sender that registers later gets a new session ID and is
+	// tried normally. Transient path failures are not remembered.
 	failed := map[string]bool{}
-	lanHit := func() []landisc.QueryResult {
+	lanHit := func() *landisc.QueryResult {
 		select {
 		case r := <-lan:
 			lan = nil
-			if r.Err == nil && len(r.Results) > 0 {
-				return r.Results
+			if r.Err == nil && r.Query != nil {
+				return r.Query
 			}
 		default:
 		}
@@ -328,20 +370,35 @@ func JoinRace(ctx context.Context, client *signaling.Client, rendezvous string, 
 				if opts.Try == nil {
 					return nil, errors.New("session: JoinRace called without a candidate trial")
 				}
-				matched, terr := tryCandidates(ctx, candidates, failed, opts)
-				if terr != nil {
-					return nil, terr
+				if len(candidates) > maxCandidatesPerLookup {
+					candidates = candidates[:maxCandidatesPerLookup]
 				}
-				if matched {
+				trialCtx, trialCancel := context.WithTimeout(ctx, trialBudget)
+				matched, terr := tryCandidates(trialCtx, candidates, failed, opts)
+				trialCancel()
+				if terr != nil {
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+					if errors.Is(terr, context.DeadlineExceeded) || errors.Is(terr, context.Canceled) {
+						// The candidate-trial pass spent its own budget; do
+						// not immediately repeat the same dead list.
+						err = fserrors.ErrCodeNotFound
+						trialExhausted = true
+					} else {
+						return nil, terr
+					}
+				} else if matched {
 					if waited && opts.OnJoined != nil {
 						opts.OnJoined()
 					}
 					return nil, nil
+				} else {
+					// No matching candidate yet. Keep polling for a new
+					// sender within the budget, but do not re-pair
+					// candidates whose PAKE failed above.
+					err = fserrors.ErrCodeNotFound
 				}
-				// No matching candidate yet. Keep polling for a new
-				// sender within the budget, but do not re-pair candidates
-				// that already failed above.
-				err = fserrors.ErrCodeNotFound
 			}
 		}
 		throttled := lastRetryable != nil && errors.Is(err, fserrors.ErrRateLimited)
@@ -349,12 +406,12 @@ func JoinRace(ctx context.Context, client *signaling.Client, rendezvous string, 
 			err = lastRetryable
 		}
 		retryable := !throttled && errors.Is(err, fserrors.ErrCodeNotFound)
-		if !retryable || time.Now().After(deadline) {
+		if trialExhausted || !retryable || time.Now().After(deadline) {
 			if lan != nil && ctx.Err() == nil {
 				select {
 				case r := <-lan:
-					if r.Err == nil && len(r.Results) > 0 {
-						return r.Results, nil
+					if r.Err == nil && r.Query != nil {
+						return r.Query, nil
 					}
 				case <-ctx.Done():
 				}
@@ -373,8 +430,8 @@ func JoinRace(ctx context.Context, client *signaling.Client, rendezvous string, 
 			return nil, ctx.Err()
 		case r := <-lan:
 			lan = nil
-			if r.Err == nil && len(r.Results) > 0 {
-				return r.Results, nil
+			if r.Err == nil && r.Query != nil {
+				return r.Query, nil
 			}
 		case <-time.After(delay):
 		}

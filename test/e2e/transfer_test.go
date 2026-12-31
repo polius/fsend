@@ -785,7 +785,8 @@ func TestPassword_NoBarCollisionOnPrompt(t *testing.T) {
 
 // Wrong passwords share the code's failure budget, but the old three-strike
 // kill is gone: a few wrong passwords leave the code alive and the right
-// password still transfers. The hard cap is 100 (tested at transport level).
+// password still transfers. The hard cap is MaxPairAuthFailures (tested at
+// transport level).
 func TestPassword_WrongAttemptsDoNotKillCodeAtThree(t *testing.T) {
 	requireE2E(t)
 	xdg := h.newXDG(t)

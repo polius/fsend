@@ -348,6 +348,42 @@ func TestPair_TentativeExpiresBackToRoomAndConfirmStopsIt(t *testing.T) {
 	}
 }
 
+func TestEvict_TentativeExpiryRequeuesAndReleasesReceiver(t *testing.T) {
+	s := New(Config{
+		ServerVersion:        "0.0.0-test",
+		UnpairedTTL:          time.Hour,
+		PairedTTL:            time.Hour,
+		TentativeTTL:         time.Hour,
+		LongPollTimeout:      100 * time.Millisecond,
+		MaxSessionsPerIP:     10,
+		MaxNewSessionsPerMin: 100,
+	})
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+
+	created := createSession(t, srv.URL, testRoom)
+	if code, _ := pairSession(t, srv.URL, created.SessionID, "n1"); code != 200 {
+		t.Fatalf("pair status = %d", code)
+	}
+	sh, sess, ok := s.lockSession(created.SessionID)
+	if !ok {
+		t.Fatal("session not found")
+	}
+	sess.PairedAt = time.Now().Add(-2 * time.Hour)
+	sh.mu.Unlock()
+
+	s.evict(time.Now())
+
+	st := getJSONReq(t, srv.URL+"/v1/session/"+created.SessionID+"/state", created.RoleToken)
+	if st.State != "waiting" || st.PairID != "" {
+		t.Fatalf("state after janitor expiry = %+v, want waiting", st)
+	}
+	cands := joinRoom(t, srv.URL, testRoom).Candidates
+	if len(cands) != 1 || cands[0].SessionID != created.SessionID {
+		t.Fatalf("candidates after janitor expiry = %+v, want the requeued sender", cands)
+	}
+}
+
 func TestRelease_StalePairIDDoesNotClearNewPairing(t *testing.T) {
 	s := New(Config{ServerVersion: "0.0.0-test", TentativeTTL: time.Hour, MaxNewSessionsPerMin: 100})
 	srv := httptest.NewServer(s.Handler())

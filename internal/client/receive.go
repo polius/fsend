@@ -55,11 +55,16 @@ const (
 	defaultTCPConnectTimeout   = 300 * time.Millisecond
 	defaultJoinRetryBudget     = 6 * time.Second
 	defaultResumeJoinBudget    = 90 * time.Second
-	// defaultCandidateTrialTimeout bounds one candidate's path setup + PAKE.
-	// A live candidate normally finishes in a few seconds (direct ICE or the
-	// sender's relay choice); a dead/stalled candidate would otherwise hold
-	// the receiver for ICE+decision+dial timeouts (~25s) per candidate.
-	defaultCandidateTrialTimeout = 10 * time.Second
+	// defaultCandidateTrialTimeout bounds one candidate's Pair + path setup +
+	// PAKE. Receiver ICE can consume its 10s budget and the QUIC handshake
+	// another 10s, so a 10s whole-trial timeout could cut off a legitimate
+	// slow relay path; hedge starts the next candidate after 1.5s instead.
+	defaultCandidateTrialTimeout = 25 * time.Second
+	// defaultCandidatePhaseBudget bounds one candidate-trial pass, including
+	// hedging across a large/dead room list. The room-wait budget stays short
+	// for the common "no sender yet" case; a real candidate still gets the
+	// full path allowance.
+	defaultCandidatePhaseBudget = 50 * time.Second
 	// defaultCandidateHedgeDelay starts the next untried candidate when the
 	// current one is slow. Fast PAKE failures advance immediately, so normal
 	// collisions stay sequential; a dead candidate cannot block the true
@@ -67,6 +72,23 @@ const (
 	defaultCandidateHedgeDelay = 1500 * time.Millisecond
 	defaultMaxRepairRounds     = 2
 )
+
+// receiverPairBudget caps failed PAKE trials against the receiver. The
+// sender already has the same per-code budget; without a receiver-side cap a
+// malicious pairing server could return endless fake candidates and use the
+// receiver as an online guessing oracle without ever touching the sender.
+type receiverPairBudget struct {
+	mu       sync.Mutex
+	failures int
+}
+
+// chargeFailure records one failed PAKE and reports whether the budget is spent.
+func (b *receiverPairBudget) chargeFailure() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.failures++
+	return b.failures >= session.MaxPairAuthFailures
+}
 
 // RelayProbe identifies a relay allocation for eviction classification.
 type RelayProbe struct {
@@ -200,13 +222,13 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 		window := defaultLANQueryWindow
 		go func() {
 			q, err := landisc.Query(lanCtx, rs.key.Rendezvous, rs.key.Secret, window)
-			lanCh <- session.LANResult{Results: q, Err: err}
+			lanCh <- session.LANResult{Query: q, Err: err}
 		}()
 		if req.PathMode == PathLocal {
 			select {
 			case r := <-lanCh:
-				if r.Err == nil {
-					if link := dialLANCandidates(ctx, req, rs, r.Results); link != nil {
+				if r.Err == nil && r.Query != nil {
+					if link := dialLAN(ctx, req, rs, r.Query); link != nil {
 						cancel()
 						return link, nil
 					}
@@ -224,8 +246,8 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 		select {
 		case r := <-lanCh:
 			race = nil
-			if r.Err == nil {
-				if link := dialLANCandidates(ctx, req, rs, r.Results); link != nil {
+			if r.Err == nil && r.Query != nil {
+				if link := dialLAN(ctx, req, rs, r.Query); link != nil {
 					cancel()
 					return link, nil
 				}
@@ -252,69 +274,76 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 	var trialMu sync.Mutex
 	var matched *Link
 	var lastPathErr error
+	var pairBudget receiverPairBudget
 	notePathErr := func(err error) {
 		trialMu.Lock()
 		lastPathErr = err
 		trialMu.Unlock()
 	}
 	opts := session.JoinOptions{
-		Budget:     budget,
-		LAN:        race,
-		HedgeDelay: defaultCandidateHedgeDelay,
-		Try: func(ctx context.Context, cand server.Candidate) (bool, error) {
+		Budget:      budget,
+		TrialBudget: defaultCandidatePhaseBudget,
+		LAN:         race,
+		HedgeDelay:  defaultCandidateHedgeDelay,
+		Try: func(ctx context.Context, cand server.Candidate) (session.CandidateOutcome, error) {
 			candCtx, cancel := context.WithTimeout(ctx, defaultCandidateTrialTimeout)
 			defer cancel()
 			joined, err := client.Pair(candCtx, cand.SessionID)
 			if err != nil {
 				if ctx.Err() != nil {
-					return false, ctx.Err()
+					return session.CandidateOutcome{}, ctx.Err()
 				}
 				if candCtx.Err() != nil {
 					notePathErr(fmt.Errorf("%w: candidate pairing timed out", fserrors.ErrConnectFailed))
-					return false, nil
+					return session.CandidateOutcome{}, nil
 				}
 				if errors.Is(err, fserrors.ErrCodeAlreadyClaimed) || errors.Is(err, fserrors.ErrCodeNotFound) {
 					// Stale candidate (paired/removed since the lookup): try
 					// the next one, or refresh the room on the retry pass.
-					return false, nil
+					return session.CandidateOutcome{}, nil
 				}
-				return false, err
+				return session.CandidateOutcome{}, err
 			}
 			link, err := linkViaInternet(candCtx, req, client, joined)
 			if err != nil {
 				releaseCandidate(client, joined)
 				if ctx.Err() != nil {
-					return false, ctx.Err()
+					return session.CandidateOutcome{}, ctx.Err()
 				}
 				if candCtx.Err() != nil {
 					notePathErr(fmt.Errorf("%w: candidate path timed out", fserrors.ErrConnectFailed))
-					return false, nil
+					return session.CandidateOutcome{}, nil
 				}
 				notePathErr(err)
-				return false, nil
+				return session.CandidateOutcome{}, nil
 			}
 			res, err := link.Dial(candCtx, rs.key.Secret)
 			if err != nil {
 				link.Close()
 				releaseCandidate(client, joined)
 				if ctx.Err() != nil {
-					return false, ctx.Err()
+					return session.CandidateOutcome{}, ctx.Err()
 				}
 				if candCtx.Err() != nil {
 					notePathErr(fmt.Errorf("%w: candidate handshake timed out", fserrors.ErrConnectFailed))
-					return false, nil
+					return session.CandidateOutcome{}, nil
 				}
 				if errors.Is(err, fserrors.ErrIncompatibleVersion) {
-					return false, err
+					return session.CandidateOutcome{}, err
 				}
 				// A wrong candidate fails PAKE (ErrPeerAuthFailed) or times
-				// out unconfirmed; try the next candidate. The sender keeps
-				// waiting and its shared budget records the wrong guess.
+				// out unconfirmed. Remember it for this pass so we do not
+				// re-pair it, and charge the receiver-side guess budget too:
+				// a malicious server could otherwise use fake candidates to
+				// test secrets against the receiver indefinitely.
 				if errors.Is(err, fserrors.ErrPeerAuthFailed) || errors.Is(err, quicconn.ErrUnconfirmed) {
-					return false, nil
+					if pairBudget.chargeFailure() {
+						return session.CandidateOutcome{}, fserrors.ErrTooManyPairingFailures
+					}
+					return session.CandidateOutcome{AuthFailed: true}, nil
 				}
 				notePathErr(err)
-				return false, nil
+				return session.CandidateOutcome{}, nil
 			}
 			link.First = res
 			link.Leave = func() { leaveSession(client, joined, req) }
@@ -322,14 +351,14 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 			if matched == nil {
 				matched = link
 				trialMu.Unlock()
-				return true, nil
+				return session.CandidateOutcome{Matched: true}, nil
 			}
 			trialMu.Unlock()
 			// Duplicate matching responder: this one lost the race.
 			res.Close()
 			link.Close()
 			releaseCandidate(client, joined)
-			return false, nil
+			return session.CandidateOutcome{}, nil
 		},
 		OnWait: func() {
 			if req.Hooks.OnJoinWait != nil {
@@ -343,10 +372,10 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 		},
 	}
 	for {
-		lanResults, err := session.JoinRace(ctx, client, rs.key.Rendezvous, opts)
-		if lanResults != nil {
+		lanHit, err := session.JoinRace(ctx, client, rs.key.Rendezvous, opts)
+		if lanHit != nil {
 			cancelLAN()
-			if link := dialLANCandidates(ctx, req, rs, lanResults); link != nil {
+			if link := dialLAN(ctx, req, rs, lanHit); link != nil {
 				return link, nil
 			}
 			opts.LAN = nil
@@ -379,18 +408,6 @@ func releaseCandidate(client *signaling.Client, joined *server.JoinSessionRespon
 	ctx, cancel := context.WithTimeout(context.Background(), defaultSessionDeleteTimeout)
 	defer cancel()
 	_ = client.Release(ctx, joined.SessionID, joined.RoleToken)
-}
-
-func dialLANCandidates(ctx context.Context, req ReceiveRequest, rs *recvSessionState, results []landisc.QueryResult) *Link {
-	for i := range results {
-		if ctx.Err() != nil {
-			return nil
-		}
-		if link := dialLAN(ctx, req, rs, &results[i]); link != nil {
-			return link
-		}
-	}
-	return nil
 }
 
 func dialLAN(ctx context.Context, req ReceiveRequest, rs *recvSessionState, q *landisc.QueryResult) *Link {

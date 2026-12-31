@@ -25,11 +25,11 @@ func authFailure() error {
 	return fmt.Errorf("%w: %w", quicconn.ErrHandshakeFailed, fserrors.ErrPeerAuthFailed)
 }
 
-func TestBudget_WarnsAtThresholdAndCapsAt100(t *testing.T) {
+func TestBudget_WarnsAtThresholdAndCaps(t *testing.T) {
 	const secret = "efgjkm"
 	b := NewBudget(secret)
-	if MaxPairAuthFailures != 100 {
-		t.Fatalf("MaxPairAuthFailures = %d, want 100", MaxPairAuthFailures)
+	if MaxPairAuthFailures != 20 {
+		t.Fatalf("MaxPairAuthFailures = %d, want 20", MaxPairAuthFailures)
 	}
 	var warns []int
 	b.SetWarn(func(n int) { warns = append(warns, n) })

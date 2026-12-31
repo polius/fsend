@@ -120,6 +120,12 @@ func runServerWithOptions(requirePasswordFlag bool) error {
 	// Log any overrides first so an operator can confirm their FSEND_*
 	// values took effect before the listener lines scroll past.
 	logServerOverrides(cfg, logger)
+	if len(cfg.trustedProxies) == 0 &&
+		(cfg.maxSessionsPerIP > 0 || cfg.maxNewSessionsPerMin > 0) {
+		logger.Info("per-IP limits key on the direct peer; behind a reverse proxy set "+envTrustedProxies,
+			"max_sessions_per_ip", cfg.maxSessionsPerIP,
+			"max_new_sessions_per_min", cfg.maxNewSessionsPerMin)
+	}
 	for _, name := range unknownServerEnv(os.Environ()) {
 		logger.Warn("ignoring unknown variable (typo?)", "name", name)
 	}
@@ -502,7 +508,7 @@ const (
 	// that cap (the old opt-in unlimited behaviour). Relay byte caps still
 	// default to unlimited; set them to bound bandwidth.
 	defaultMaxSessionsPerIP     = 30
-	defaultMaxNewSessionsPerMin = 30
+	defaultMaxNewSessionsPerMin = 60
 	defaultMaxWaitersPerRoom    = 16
 	defaultMaxWaitingSessions   = 100000
 	defaultMaxRoomJoinsPerMin   = 240
@@ -974,12 +980,13 @@ CONFIGURATION (environment variables — all optional)
                                       0 = unlimited.
     FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE
                                       How many new sessions/joins one IP may
-                                      create per minute (rate cap). Default
-                                      30 = cap (IPv6 /64; /48 gets 4x); 0 =
-                                      unlimited.
+                                      create per minute (rate cap). Default 60 =
+                                      cap (IPv6 /64; /48 gets 4x); 0 = unlimited.
     FSEND_SERVER_MAX_WAITERS_PER_ROOM Max waiting senders in one 4-letter
                                       room (candidate list bound). Default
-                                      16 = cap; 0 = unlimited.
+                                      16 = cap; 0 = unlimited. Keep <= 20:
+                                      receivers cap 20 failed PAKE trials
+                                      and 64 candidates per lookup.
     FSEND_SERVER_MAX_WAITING_SESSIONS Global active session cap. Default
                                       100000 = cap; 0 = unlimited.
     FSEND_SERVER_MAX_ROOM_JOINS_PER_MINUTE

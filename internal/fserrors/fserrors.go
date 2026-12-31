@@ -161,7 +161,7 @@ var (
 	// E043 — `fsend doctor` found at least one degraded check. The checks
 	// themselves already printed the details; this gives scripts an exit code.
 	ErrDoctorFailed = errors.New("doctor checks failed")
-	// E046 — the sender stopped after 100 failed PAKE handshakes on its
+	// E046 — pairing stopped after repeated failed PAKE handshakes on the
 	// code: someone may be guessing it, or many senders collided in its
 	// 4-letter room.
 	ErrTooManyPairingFailures = errors.New("too many failed pairing attempts")
@@ -182,7 +182,8 @@ var (
 	// doesn't tell the user to blame their own network.
 	ErrServerBusy = errors.New("server busy")
 	// E064 — the pairing server speaks an older signaling protocol than
-	// this client (it rejected the room field as a malformed slot).
+	// this client (it rejected the room field as a malformed slot or its
+	// join route has no protocol response header).
 	ErrServerTooOld = errors.New("server too old for client")
 )
 
@@ -521,8 +522,8 @@ var catalog = map[error]Entry{
 	ErrTooManyPairingFailures: {
 		Code: "E046", Exit: 46,
 		Message: "Stopped: too many failed attempts to connect with this code.",
-		Action: "Someone may be guessing it. Run fsend again for a fresh code, and\n" +
-			"  share it only with the receiver.",
+		Action: "Someone may be guessing it, or too many senders shared its room.\n" +
+			"  Run fsend again for a fresh code; on a receiver, ask the sender for one.",
 	},
 	ErrServerCertUntrusted: {
 		Code: "E047", Exit: 47,

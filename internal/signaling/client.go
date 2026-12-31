@@ -168,9 +168,9 @@ func (c *Client) Create(ctx context.Context, codeStr string) (*CreateResult, err
 	}
 }
 
-// JoinRoom fetches the waiting candidates in a room. The receiver pairs
-// with candidates one at a time and tries its PAKE secret against each;
-// the room lookup itself never creates a room entry.
+// JoinRoom fetches the waiting candidates in a room. The receiver trials
+// candidates with its PAKE secret (hedging slow ones); the room lookup
+// itself never creates a room entry.
 func (c *Client) JoinRoom(ctx context.Context, rendezvous string) (*server.JoinRoomResponse, error) {
 	room, err := roomOf(rendezvous)
 	if err != nil {
@@ -458,6 +458,13 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any, opt *
 			return errNoContent
 		}
 		return nil
+	}
+	// A join lookup against an old slot-based server hits the old handler's
+	// 404 and carries no protocol response header. Distinguish that from a
+	// new server's ordinary empty room so receivers get E064, not E002.
+	if resp.StatusCode == http.StatusNotFound && strings.HasSuffix(path, "/join") &&
+		resp.Header.Get(server.ProtocolHeader) == "" {
+		return fserrors.ErrServerTooOld
 	}
 	if err := statusToFsendErr(resp); err != nil {
 		return err

@@ -11,8 +11,8 @@ import (
 )
 
 // Key names one pairing: Rendezvous is the 4-letter room used for server
-// discovery and mDNS, Secret is the PAKE secret. A fresh transfer uses the
-// code's room and its six-letter secret.
+// discovery; the mDNS name/port derive from both Rendezvous and Secret.
+// A fresh transfer uses the code's room and its six-letter secret.
 type Key struct {
 	Rendezvous string
 	Secret     string

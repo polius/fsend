@@ -383,7 +383,7 @@ func TestPairOverInternet_BudgetExhaustionEndsRound(t *testing.T) {
 	var warns int32
 	budget.SetWarn(func(int) { atomic.AddInt32(&warns, 1) })
 	// Pre-charge to one short of the cap so the test exercises the hard
-	// stop without 100 full network handshakes.
+	// stop without MaxPairAuthFailures full network handshakes.
 	for i := 0; i < session.MaxPairAuthFailures-1; i++ {
 		budget.Charge(key.Secret)
 	}

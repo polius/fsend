@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +19,7 @@ import (
 	"github.com/polius/fsend/internal/landisc"
 	"github.com/polius/fsend/internal/server"
 	"github.com/polius/fsend/internal/signaling"
+	"github.com/polius/fsend/internal/wire"
 )
 
 func newSignalingTestServer(t *testing.T) (*server.Server, string) {
@@ -33,7 +37,9 @@ func newSignalingTestServer(t *testing.T) (*server.Server, string) {
 	return s, ts.URL
 }
 
-func matchTrue(context.Context, server.Candidate) (bool, error) { return true, nil }
+func matchTrue(context.Context, server.Candidate) (CandidateOutcome, error) {
+	return CandidateOutcome{Matched: true}, nil
+}
 
 // JoinWithRetry must succeed when the sender Creates after the receiver
 // has already started polling — the race the retry exists to paper over.
@@ -99,6 +105,7 @@ func TestJoinWithRetry_NonRetriableErrorPropagatesImmediately(t *testing.T) {
 func TestJoinWithRetry_RateLimitAfterNotFoundReportsNotFound(t *testing.T) {
 	var calls int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(server.ProtocolHeader, strconv.Itoa(int(wire.ProtocolVersion)))
 		if atomic.AddInt32(&calls, 1) <= 2 {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -148,9 +155,9 @@ func TestJoinWithRetry_WrongCandidateTriedOnceThenNotFound(t *testing.T) {
 	var tries int32
 	err := JoinWithRetry(ctx, signaling.New(baseURL, "test"), "abc-defg-jkm", JoinOptions{
 		Budget: 400 * time.Millisecond,
-		Try: func(context.Context, server.Candidate) (bool, error) {
+		Try: func(context.Context, server.Candidate) (CandidateOutcome, error) {
 			atomic.AddInt32(&tries, 1)
-			return false, nil
+			return CandidateOutcome{AuthFailed: true}, nil
 		},
 	})
 	if !errors.Is(err, fserrors.ErrCodeNotFound) {
@@ -177,11 +184,14 @@ func TestJoinWithRetry_TriesNewCandidateAfterFailedOne(t *testing.T) {
 	go func() {
 		done <- JoinWithRetry(ctx, signaling.New(baseURL, "test"), "abc-defg-jkm", JoinOptions{
 			Budget: 4 * time.Second,
-			Try: func(_ context.Context, c server.Candidate) (bool, error) {
+			Try: func(_ context.Context, c server.Candidate) (CandidateOutcome, error) {
 				if firstID == "" {
 					firstID = c.SessionID
 				}
-				return c.SessionID != createdA.SessionID, nil
+				if c.SessionID == createdA.SessionID {
+					return CandidateOutcome{AuthFailed: true}, nil
+				}
+				return CandidateOutcome{Matched: true}, nil
 			},
 		})
 	}()
@@ -216,13 +226,13 @@ func TestJoinRace_HedgesSlowCandidate(t *testing.T) {
 	err := JoinWithRetry(ctx, signaling.New(ts.URL, "test"), "abc-defg-jkm", JoinOptions{
 		Budget:     2 * time.Second,
 		HedgeDelay: 20 * time.Millisecond,
-		Try: func(ctx context.Context, cand server.Candidate) (bool, error) {
+		Try: func(ctx context.Context, cand server.Candidate) (CandidateOutcome, error) {
 			if cand.SessionID == "slow" {
 				<-ctx.Done()
 				close(firstCanceled)
-				return false, ctx.Err()
+				return CandidateOutcome{}, ctx.Err()
 			}
-			return true, nil
+			return CandidateOutcome{Matched: true}, nil
 		},
 	})
 	if err != nil {
@@ -238,32 +248,122 @@ func TestJoinRace_HedgesSlowCandidate(t *testing.T) {
 	}
 }
 
+// A transient path failure must not blacklist the candidate for the rest of
+// the join: a later room lookup retries the same session ID.
+func TestJoinRace_TransientFailureRetriesSameCandidate(t *testing.T) {
+	_, baseURL := newSignalingTestServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := signaling.New(baseURL, "test").Create(ctx, "abc-defg-jkm"); err != nil {
+		t.Fatal(err)
+	}
+	var tries int32
+	err := JoinWithRetry(ctx, signaling.New(baseURL, "test"), "abc-defg-jkm", JoinOptions{
+		Budget: 3 * time.Second,
+		Try: func(context.Context, server.Candidate) (CandidateOutcome, error) {
+			if atomic.AddInt32(&tries, 1) == 1 {
+				return CandidateOutcome{}, nil // transient path failure
+			}
+			return CandidateOutcome{Matched: true}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("JoinWithRetry: %v", err)
+	}
+	if got := atomic.LoadInt32(&tries); got < 2 {
+		t.Fatalf("candidate tried %d times, want at least 2 (retry after transient failure)", got)
+	}
+}
+
+// A candidate trial pass must stop at TrialBudget even when Try blocks and
+// the room-wait budget is much longer.
+func TestJoinRace_TrialBudgetBoundsBlockedCandidates(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/join") {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(server.JoinRoomResponse{
+				Candidates: []server.Candidate{{SessionID: "a"}, {SessionID: "b"}, {SessionID: "c"}, {SessionID: "d"}},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer ts.Close()
+	start := time.Now()
+	err := JoinWithRetry(context.Background(), signaling.New(ts.URL, "test"), "abc-defg-jkm", JoinOptions{
+		Budget:      5 * time.Second,
+		TrialBudget: 80 * time.Millisecond,
+		Try: func(ctx context.Context, _ server.Candidate) (CandidateOutcome, error) {
+			<-ctx.Done()
+			return CandidateOutcome{}, ctx.Err()
+		},
+	})
+	if !errors.Is(err, fserrors.ErrCodeNotFound) {
+		t.Fatalf("err = %v, want ErrCodeNotFound", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("trial budget not enforced: took %v", elapsed)
+	}
+}
+
+// One server response cannot fan out into an unbounded number of candidate
+// trials.
+func TestJoinRace_CapsCandidatesPerLookup(t *testing.T) {
+	cands := make([]server.Candidate, maxCandidatesPerLookup+10)
+	for i := range cands {
+		cands[i].SessionID = fmt.Sprintf("s%d", i)
+	}
+	var calls int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/join") {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(server.JoinRoomResponse{Candidates: cands})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer ts.Close()
+	err := JoinWithRetry(context.Background(), signaling.New(ts.URL, "test"), "abc-defg-jkm", JoinOptions{
+		Budget: 100 * time.Millisecond,
+		Try: func(context.Context, server.Candidate) (CandidateOutcome, error) {
+			atomic.AddInt32(&calls, 1)
+			return CandidateOutcome{AuthFailed: true}, nil
+		},
+	})
+	if !errors.Is(err, fserrors.ErrCodeNotFound) {
+		t.Fatalf("err = %v, want ErrCodeNotFound", err)
+	}
+	if got := atomic.LoadInt32(&calls); got != maxCandidatesPerLookup {
+		t.Fatalf("tried %d candidates, want cap %d", got, maxCandidatesPerLookup)
+	}
+}
+
 func TestJoinRace_LANAnswerWins(t *testing.T) {
 	_, baseURL := newSignalingTestServer(t)
 	lan := make(chan LANResult, 1)
-	hit := landisc.QueryResult{IP: net.IPv4(127, 0, 0, 1), Port: 50001}
+	hit := &landisc.QueryResult{IP: net.IPv4(127, 0, 0, 1), Port: 50001}
 	go func() {
 		time.Sleep(300 * time.Millisecond)
-		lan <- LANResult{Results: []landisc.QueryResult{hit}}
+		lan <- LANResult{Query: hit}
 	}()
 	got, err := JoinRace(context.Background(), signaling.New(baseURL, "test"), "abc-defg-jkm",
 		JoinOptions{Budget: 5 * time.Second, LAN: lan, Try: matchTrue})
-	if err != nil || len(got) != 1 || !got[0].IP.Equal(hit.IP) || got[0].Port != hit.Port {
-		t.Fatalf("got results=%v err=%v, want the LAN hit", got, err)
+	if err != nil || got == nil || !got.IP.Equal(hit.IP) || got.Port != hit.Port {
+		t.Fatalf("got result=%v err=%v, want the LAN hit", got, err)
 	}
 }
 
 func TestJoinRace_UnreachableServerWaitsForLAN(t *testing.T) {
 	lan := make(chan LANResult, 1)
-	hit := landisc.QueryResult{IP: net.IPv4(127, 0, 0, 1), Port: 50001}
+	hit := &landisc.QueryResult{IP: net.IPv4(127, 0, 0, 1), Port: 50001}
 	go func() {
 		time.Sleep(200 * time.Millisecond)
-		lan <- LANResult{Results: []landisc.QueryResult{hit}}
+		lan <- LANResult{Query: hit}
 	}()
 	got, err := JoinRace(context.Background(), signaling.New("http://127.0.0.1:1", "test"), "abc-defg-jkm",
 		JoinOptions{Budget: 5 * time.Second, LAN: lan, Try: matchTrue})
-	if err != nil || len(got) != 1 || !got[0].IP.Equal(hit.IP) || got[0].Port != hit.Port {
-		t.Fatalf("got results=%v err=%v, want the LAN hit", got, err)
+	if err != nil || got == nil || !got.IP.Equal(hit.IP) || got.Port != hit.Port {
+		t.Fatalf("got result=%v err=%v, want the LAN hit", got, err)
 	}
 }
 

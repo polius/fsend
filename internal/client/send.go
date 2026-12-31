@@ -114,10 +114,11 @@ type SendResult struct {
 }
 
 type senderSession struct {
-	mu      sync.Mutex
-	key     resume.Key
-	resumed bool
-	budget  *session.Budget
+	mu       sync.Mutex
+	key      resume.Key
+	resumed  bool
+	budget   *session.Budget
+	pairWarn chan int
 }
 
 func (s *senderSession) current() (resume.Key, bool) {
@@ -209,10 +210,14 @@ func Send(ctx context.Context, req SendRequest) (*SendResult, error) {
 		hooks.OnCode(shareCode)
 	}
 	key := resume.CodeKey(shareCode)
-	sess := &senderSession{key: key, budget: session.NewBudget(key.Secret)}
+	warnCh := make(chan int, 1)
+	sess := &senderSession{key: key, budget: session.NewBudget(key.Secret), pairWarn: warnCh}
+	// Budget charges happen inside the accept goroutine; queue the notice
+	// so runSendRound can deliver callbacks in sequence on its own goroutine.
 	sess.budget.SetWarn(func(n int) {
-		if hooks.OnNotice != nil {
-			hooks.OnNotice(Notice{Kind: NoticePairFailures, Count: n})
+		select {
+		case warnCh <- n:
+		default:
 		}
 	})
 	var lastPath connpath.Info
@@ -420,6 +425,10 @@ func runSendRound(ctx context.Context, req SendRequest, hooks SendHooks, sess *s
 			}
 			waitKind = WaitReceiver
 			notifyWait()
+		case count := <-sess.pairWarn:
+			if hooks.OnNotice != nil {
+				hooks.OnNotice(Notice{Kind: NoticePairFailures, Count: count})
+			}
 		case err := <-serverDownCh:
 			noticeServerDown(err)
 			if lanDone && lanErr != nil && !errors.Is(lanErr, context.Canceled) {

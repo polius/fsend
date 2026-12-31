@@ -18,12 +18,13 @@ import (
 // then the listener is closed, the code is dead, and the user must start a
 // new transfer. It is not a rate limit and a reconnect cannot reset it.
 //
-// With a six-letter PAKE secret (23^6 ≈ 1.48×10^8, ~27.1 bits), 100 guesses
+// With a six-letter PAKE secret (23^6 ≈ 1.48×10^8, ~27.1 bits), 20 guesses
 // leave the worst-case per-code guess probability at
-// 100 / 23^6 ≈ 6.7×10^-7. Collisions only burn attempts on the wrong
-// sender: at 1,000,000 concurrent senders the average is ~1.8 failed
-// attempts, far below 100.
-const MaxPairAuthFailures = 100
+// 20 / 23^6 ≈ 1.35×10^-7. Twenty is also just above the 15 other waiters a
+// default room (cap 16) can hold, and far above benign collisions: at
+// 1,000,000 concurrent senders the average is ~1.8 failed attempts and the
+// probability of reaching 20 is under 1e-14.
+const MaxPairAuthFailures = 20
 
 // PairWarningThreshold is the failed-attempt count at which the sender
 // starts warning the user that someone (or a room collision) is trying
@@ -31,7 +32,7 @@ const MaxPairAuthFailures = 100
 // Eight is chosen from the collision rate: at 1,000,000 concurrent senders
 // a sender sees ~1.8 wrong-candidate attempts on average, and a threshold
 // of 8 keeps benign warnings under ~0.1%, while still warning long before
-// the 100-attempt cap.
+// the hard cap.
 const PairWarningThreshold = 8
 
 // Budget counts failed PAKEs against the secret that opened the pairing

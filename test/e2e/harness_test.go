@@ -132,7 +132,7 @@ func (hh *harness) startServer() error {
 		// Both peers in this harness come from 127.0.0.1, so a single
 		// pair burns two slots against one bucket. The suite runs
 		// dozens of pairs back-to-back, especially under -count=N;
-		// the production default of 30/min would throttle the harness
+		// the production default of 60/min would throttle the harness
 		// itself. Production sender/receiver come from distinct IPs
 		// and each get their own bucket.
 		"FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE=10000",

@@ -238,6 +238,20 @@ func TestClient_OldServerMapsToServerTooOld(t *testing.T) {
 	}
 }
 
+// An old slot-based server has no new /join handler and returns an ordinary
+// 404 without the protocol response header; a receiver must see E064, not E002.
+func TestClient_OldServerJoinMapsToServerTooOld(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":"code not found"}`))
+	}))
+	t.Cleanup(ts.Close)
+	_, err := New(ts.URL, "test").JoinRoom(context.Background(), "abc-defg-jkm")
+	if !errors.Is(err, fserrors.ErrServerTooOld) {
+		t.Errorf("expected ErrServerTooOld, got %v", err)
+	}
+}
+
 func TestClient_JoinNonexistent_MapsToFserror(t *testing.T) {
 	url, _ := setupServer(t)
 	c := New(url, "test")

@@ -103,3 +103,15 @@ func TestSessions_SwitchToResumeKeyOnce(t *testing.T) {
 		t.Fatal("a later pairing changed the resume key")
 	}
 }
+
+func TestReceiverPairBudgetStopsAtCap(t *testing.T) {
+	var b receiverPairBudget
+	for i := 1; i < session.MaxPairAuthFailures; i++ {
+		if b.chargeFailure() {
+			t.Fatalf("failure %d exhausted the receiver budget", i)
+		}
+	}
+	if !b.chargeFailure() {
+		t.Fatalf("failure %d did not exhaust the receiver budget", session.MaxPairAuthFailures)
+	}
+}

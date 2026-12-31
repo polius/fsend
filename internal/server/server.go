@@ -34,7 +34,7 @@ type Config struct {
 	UnpairedTTL          time.Duration // default 1h
 	AbandonedTTL         time.Duration // default 90s
 	PairedTTL            time.Duration // default 600s
-	TentativeTTL         time.Duration // default 20s; unconfirmed pairs return to the room
+	TentativeTTL         time.Duration // default 45s; unconfirmed pairs return to the room
 	LongPollTimeout      time.Duration // default 25s
 	MaxSessionsPerIP     int           // 0 = unlimited
 	MaxNewSessionsPerMin int           // 0 = unlimited
@@ -89,12 +89,13 @@ func (c *Config) Default() {
 		c.PairedTTL = 600 * time.Second
 	}
 	if c.TentativeTTL == 0 {
-		// A receiver that pairs a candidate gets a short exclusive window to
+		// A receiver that pairs a candidate gets an exclusive window to
 		// establish the path and complete PAKE. If it stalls or vanishes, the
 		// sender returns to the room instead of being hidden for the full
-		// accept timeout. Legitimate ICE + QUIC handshakes usually finish in
-		// a few seconds; 20s leaves headroom for lossy paths.
-		c.TentativeTTL = 20 * time.Second
+		// accept timeout. Receiver ICE can take 10s and the QUIC handshake
+		// another 10s; 45s covers that plus the candidate-trial timeout and
+		// confirmation margin on lossy paths.
+		c.TentativeTTL = 45 * time.Second
 	}
 	if c.LongPollTimeout == 0 {
 		c.LongPollTimeout = 25 * time.Second
@@ -372,8 +373,10 @@ func (b *rateBucket) prune(cutoff time.Time) {
 // Join — the two auth surfaces are independent.
 const AuthHeader = "X-Fsend-Auth"
 
-// ProtocolHeader carries the client's newest wire protocol version
-// (wire.ProtocolVersion, decimal) on every pairing request.
+// ProtocolHeader carries the wire protocol version (wire.ProtocolVersion,
+// decimal) on every pairing request and response. Clients use its absence
+// on a 404 join response to distinguish an old slot-based server from a new
+// server that simply has no waiting sender in that room.
 const ProtocolHeader = "X-Fsend-Protocol"
 
 // clientUpgradeMsg is the 426 body. Old clients without E060 print it raw.
@@ -429,8 +432,19 @@ func (s *Server) Handler() http.Handler {
 	if s.cfg.ServerPassword != "" {
 		h = s.withServerAuth(h)
 	}
+	h = withProtocolHeader(h)
 	h = s.accessLog(m, h)
 	return withSecurityHeaders(h)
+}
+
+// withProtocolHeader stamps the server's wire protocol on every response so
+// a new client can tell a new server's ordinary 404 from an old server that
+// does not speak the room protocol.
+func withProtocolHeader(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(ProtocolHeader, strconv.Itoa(int(wire.ProtocolVersion)))
+		next.ServeHTTP(w, r)
+	})
 }
 
 // withSecurityHeaders sets the low-cost hardening headers on every response.

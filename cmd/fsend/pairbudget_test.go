@@ -11,7 +11,7 @@ import (
 	"github.com/polius/fsend/internal/session"
 )
 
-func TestPairBudget_WarnsAtThresholdAndCapsAt100(t *testing.T) {
+func TestPairBudget_WarnsAtThresholdAndCaps(t *testing.T) {
 	const secret = "efgjkm"
 	b := session.NewBudget(secret)
 	var warns int
@@ -79,7 +79,7 @@ func TestPairBudget_KillsCodeOverQUIC(t *testing.T) {
 	budget := session.NewBudget(secret)
 	// Pre-charge to just short of the cap so the transport-level test can
 	// exercise the final few handshakes without waiting through the
-	// listener's exponential failed-handshake penalty 100 times.
+	// listener's exponential failed-handshake penalty MaxPairAuthFailures times.
 	for i := 0; i < session.MaxPairAuthFailures-3; i++ {
 		budget.Charge(secret)
 	}

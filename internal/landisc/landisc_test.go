@@ -64,18 +64,18 @@ func TestAnnounceQuery_Roundtrip(t *testing.T) {
 	// Give the announcer a beat to join the multicast group before asking.
 	time.Sleep(200 * time.Millisecond)
 
-	var res []QueryResult
-	for attempt := 0; attempt < 3 && len(res) == 0; attempt++ {
+	var res *QueryResult
+	for attempt := 0; attempt < 3 && res == nil; attempt++ {
 		res, err = Query(context.Background(), "rtch", "abcdef", 2*time.Second)
 	}
-	if len(res) == 0 {
+	if res == nil {
 		skipNoMulticast(t, "no mDNS answer after 3 queries (%v) — multicast dropped on this host", err)
 	}
-	if !res[0].IP.Equal(ip) {
-		t.Errorf("Query returned %v, want the announced %v", res[0].IP, ip)
+	if !res.IP.Equal(ip) {
+		t.Errorf("Query returned %v, want the announced %v", res.IP, ip)
 	}
-	if res[0].Port != PortFor("rtch", "abcdef") {
-		t.Errorf("Query port = %d, want %d", res[0].Port, PortFor("rtch", "abcdef"))
+	if res.Port != PortFor("rtch", "abcdef") {
+		t.Errorf("Query port = %d, want %d", res.Port, PortFor("rtch", "abcdef"))
 	}
 }
 
@@ -96,15 +96,15 @@ func TestAnnounceQuery_AnswersWithQueriedInterface(t *testing.T) {
 	defer StopAnnounce(ann)
 	time.Sleep(200 * time.Millisecond)
 
-	var res []QueryResult
-	for attempt := 0; attempt < 3 && len(res) == 0; attempt++ {
+	var res *QueryResult
+	for attempt := 0; attempt < 3 && res == nil; attempt++ {
 		res, err = QueryLoopback(context.Background(), "facd", "abcdef", 2*time.Second)
 	}
-	if len(res) == 0 {
+	if res == nil {
 		skipNoMulticast(t, "no loopback mDNS answer (%v)", err)
 	}
-	if !res[0].IP.IsLoopback() {
-		t.Errorf("loopback query answered with %v, want a loopback address", res[0].IP)
+	if !res.IP.IsLoopback() {
+		t.Errorf("loopback query answered with %v, want a loopback address", res.IP)
 	}
 }
 
@@ -312,50 +312,6 @@ func TestOnLinkSubnet(t *testing.T) {
 	}
 	if onLinkSubnet(nil) {
 		t.Error("onLinkSubnet(nil) = true, want false")
-	}
-}
-
-// Two responders for the same full code (e.g. a duplicate instance) must
-// both be discoverable: the query returns every responder, not just the
-// fastest one.
-func TestQuery_MultipleResponders(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		// Loopback multicast does not answer on Windows (see the same skip
-		// in TestAnnounceQuery_AnswersWithQueriedInterface).
-		t.Skip("loopback mDNS does not work on Windows")
-	}
-	room, secret := "mrsp", "abcdef"
-	a1, err := Announce(room, secret, net.IPv4(127, 0, 0, 1))
-	if err != nil {
-		skipNoMulticast(t, "multicast unavailable on this host: %v", err)
-	}
-	defer StopAnnounce(a1)
-	a2, err := Announce(room, secret, net.IPv4(127, 0, 0, 2))
-	if err != nil {
-		skipNoMulticast(t, "second announcement unavailable: %v", err)
-	}
-	defer StopAnnounce(a2)
-	time.Sleep(200 * time.Millisecond)
-
-	var got []QueryResult
-	for attempt := 0; attempt < 3; attempt++ {
-		got, err = QueryLoopback(context.Background(), room, secret, 2*time.Second)
-		if len(got) >= 2 {
-			break
-		}
-	}
-	if len(got) < 2 {
-		skipNoMulticast(t, "got %d responder(s), want 2 (%v)", len(got), err)
-	}
-	seen := map[string]bool{}
-	for _, r := range got {
-		seen[r.IP.String()] = true
-		if r.Port != PortFor(room, secret) {
-			t.Errorf("port = %d, want %d", r.Port, PortFor(room, secret))
-		}
-	}
-	if !seen["127.0.0.1"] || !seen["127.0.0.2"] {
-		t.Errorf("responders = %v, want 127.0.0.1 and 127.0.0.2", seen)
 	}
 }
 

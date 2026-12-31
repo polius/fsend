@@ -346,11 +346,11 @@ func TestWait_UnknownSlotIsRateLimited(t *testing.T) {
 
 // The sender's legitimate poll cadence must never trip the /wait rate
 // limit: one Create plus a /wait every LongPollTimeout (25s in prod) is
-// ~3 events/min against a 30/min budget — even five concurrent sessions
+// ~3 events/min against a 60/min budget — even five concurrent sessions
 // behind one NAT stay comfortably under. Simulated against the bucket
 // directly so the test covers a full hour without sleeping.
 func TestWaitRateLimit_PollCadenceStaysUnderBudget(t *testing.T) {
-	s := New(Config{MaxNewSessionsPerMin: 30}) // prod default: 30 new sessions/min, 25s long-poll
+	s := New(Config{MaxNewSessionsPerMin: 60}) // prod default: 60 new sessions/min, 25s long-poll
 	const senders = 5                          // MaxSessionsPerIP default — worst legitimate case
 	now := time.Now()
 

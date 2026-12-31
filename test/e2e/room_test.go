@@ -117,17 +117,27 @@ func TestSelfHost_DefaultLimits(t *testing.T) {
 	c := signaling.New("http://"+addr, "test")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	var waiters []*signaling.CreateResult
 	for i := 0; i < 16; i++ {
-		if _, err := c.Create(ctx, "abcd"); err != nil {
+		created, err := c.Create(ctx, "abcd")
+		if err != nil {
 			t.Fatalf("create waiter %d: %v", i+1, err)
 		}
+		waiters = append(waiters, created)
 	}
 	if _, err := c.Create(ctx, "abcd"); !errors.Is(err, fserrors.ErrServerBusy) {
 		t.Fatalf("17th waiter in one room = %v, want ErrServerBusy (room full)", err)
 	}
-	// The rejected 17th waiter also consumed one of the 30/min per-IP
-	// attempts, so 13 more succeeds (16+1+13 = 30); the next is refused.
-	for i := 0; i < 13; i++ {
+	// Free the active-session slots while keeping the per-minute tokens
+	// spent (16 creates + the rejected 17th = 17), then spend the remaining
+	// 43 of the 60/min default. Each distinct session is deleted right away
+	// so the 30-session concurrency cap does not mask the rate cap.
+	for _, w := range waiters {
+		if err := c.Delete(ctx, w.SessionID, w.RoleToken); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newRoom := func() string {
 		room, err := code.Generate()
 		if err != nil {
 			t.Fatal(err)
@@ -136,14 +146,32 @@ func TestSelfHost_DefaultLimits(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.Create(ctx, r); err != nil {
+		return r
+	}
+	for i := 0; i < 43; i++ {
+		created, err := c.Create(ctx, newRoom())
+		if err != nil {
 			t.Fatalf("create distinct room %d: %v", i+1, err)
 		}
+		if err := c.Delete(ctx, created.SessionID, created.RoleToken); err != nil {
+			t.Fatal(err)
+		}
 	}
-	room, _ := code.Generate()
-	r, _ := code.RoomOf(room)
-	if _, err := c.Create(ctx, r); !errors.Is(err, fserrors.ErrRateLimited) {
-		t.Fatalf("31st session from one IP = %v, want ErrRateLimited", err)
+	rateLimited := false
+	// Allow for token-bucket refill if the loop above took over a second.
+	for i := 0; i < 5; i++ {
+		created, err := c.Create(ctx, newRoom())
+		if errors.Is(err, fserrors.ErrRateLimited) {
+			rateLimited = true
+			break
+		}
+		if err != nil {
+			t.Fatalf("post-budget create: %v", err)
+		}
+		_ = c.Delete(ctx, created.SessionID, created.RoleToken)
+	}
+	if !rateLimited {
+		t.Fatal("per-IP rate limit was not enforced after the 60/min default")
 	}
 }
 

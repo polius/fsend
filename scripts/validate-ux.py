@@ -870,7 +870,7 @@ def s4_password():
     ansi_only(s, sp + rv)
     grid_ok(s, sp + rv)
     # R4: wrong-password sessions. The old three-strike kill is gone: a few
-    # wrong passwords leave the code alive (the hard cap is 100), so the
+    # wrong passwords leave the code alive (the hard cap is 20), so the
     # sender keeps waiting and shows the notice at 80 and 40 columns.
     # widths_ok checks the rest of the lines.
     for cols in (80, 40):
