@@ -336,6 +336,12 @@ func TestPairOverInternet_WrongCandidateKeepsSenderWaiting(t *testing.T) {
 		t.Fatalf("wrong secret dial = %v, want ErrPeerAuthFailed", derr)
 	}
 	_ = rc.Release(ctx, joined.SessionID, joined.RoleToken)
+	// The receiver can observe the failed PAKE slightly before the sender's
+	// accept loop finishes charging it, especially on loaded CI machines.
+	deadline := time.Now().Add(5 * time.Second)
+	for budget.Failures() != 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
 	if got := budget.Failures(); got != 1 {
 		t.Fatalf("budget failures = %d, want 1", got)
 	}
