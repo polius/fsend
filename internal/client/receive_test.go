@@ -24,8 +24,8 @@ func TestTCPAnswerIsFinal(t *testing.T) {
 		{"no TCP route", errors.New("quicconn: tcp dial: connection refused"), false},
 		{"wrong code", fmt.Errorf("%w: auth", fserrors.ErrPeerAuthFailed), true},
 		{"other version", fmt.Errorf("%w: v2", fserrors.ErrIncompatibleVersion), true},
-		{"data connection after a good PAKE", fmt.Errorf("%w: %w", quicconn.ErrTCPData, fserrors.ErrPeerAuthFailed), false},
-		{"tag unanswered", fmt.Errorf("%w: %w", quicconn.ErrUnconfirmed, io.EOF), true},
+		{"data after PAKE", fmt.Errorf("%w: %w", quicconn.ErrTCPData, fserrors.ErrPeerAuthFailed), false},
+		{"unconfirmed", fmt.Errorf("%w: %w", quicconn.ErrUnconfirmed, io.EOF), true},
 	}
 	for _, c := range cases {
 		if got := tcpAnswerIsFinal(c.err); got != c.want {
@@ -52,12 +52,12 @@ func TestReceiveOver_FailedRedialRediscovers(t *testing.T) {
 			return nil, timeout
 		}}
 		req := ReceiveRequest{}
-		rs := &recvSessionState{code: "abc-defg-hjk", key: resume.CodeKey("abc-defg-hjk"), resumed: true, req: req}
+		rs := &recvSessionState{code: testCode, key: resume.CodeKey(testCode), resumed: true, req: req}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		err := receiveOver(ctx, req, rs, link, tc.canRediscover)
 		cancel()
 		if !errors.Is(err, fserrors.ErrTransientFailure) {
-			t.Errorf("canRediscover=%v: got %v, want ErrTransientFailure (which re-discovers)", tc.canRediscover, err)
+			t.Errorf("canRediscover=%v: got %v, want ErrTransientFailure", tc.canRediscover, err)
 		}
 		if got := dials; tc.canRediscover && got != tc.wantDials || !tc.canRediscover && got < tc.wantDials {
 			t.Errorf("canRediscover=%v: %d dials, want %d", tc.canRediscover, got, tc.wantDials)
@@ -73,7 +73,7 @@ func TestReceiveOver_UnconfirmedNotRetried(t *testing.T) {
 		return nil, unconfirmed
 	}}
 	req := ReceiveRequest{}
-	rs := &recvSessionState{code: "abc-defg-hjk", key: resume.CodeKey("abc-defg-hjk"), req: req}
+	rs := &recvSessionState{code: testCode, key: resume.CodeKey(testCode), req: req}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	err := receiveOver(ctx, req, rs, link, false)
@@ -81,17 +81,16 @@ func TestReceiveOver_UnconfirmedNotRetried(t *testing.T) {
 		t.Fatalf("err = %v, want ErrUnconfirmed", err)
 	}
 	if dials != 1 {
-		t.Fatalf("dialed %d times, want exactly 1 (no second code guess)", dials)
+		t.Fatalf("dialed %d times, want 1", dials)
 	}
 }
 
 func TestSessions_SwitchToResumeKeyOnce(t *testing.T) {
-	const c = "abc-defg-jkm"
-	s := &senderSession{key: resume.CodeKey(c), budget: session.NewBudget(c)}
-	r := &recvSessionState{code: c, key: resume.CodeKey(c), req: ReceiveRequest{}}
+	s := &senderSession{key: resume.CodeKey(testCode), budget: session.NewPasswordBudget()}
+	r := &recvSessionState{code: testCode, key: resume.CodeKey(testCode), req: ReceiveRequest{}}
 	first := []byte("first-binding")
 	if s.paired(first) != resume.FromBinding(first) {
-		t.Fatal("sender did not switch to the binding-derived key")
+		t.Fatal("sender did not switch to binding key")
 	}
 	r.paired(first)
 	if k, _ := s.current(); k != r.key {
@@ -100,6 +99,6 @@ func TestSessions_SwitchToResumeKeyOnce(t *testing.T) {
 	s.paired([]byte("second-binding"))
 	r.paired([]byte("second-binding"))
 	if k, _ := s.current(); k != resume.FromBinding(first) || r.key != resume.FromBinding(first) {
-		t.Fatal("a later pairing changed the resume key")
+		t.Fatal("later pairing changed resume key")
 	}
 }

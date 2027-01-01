@@ -5,9 +5,10 @@ import (
 	"errors"
 	"time"
 
+	"github.com/polius/fsend/internal/code"
 	"github.com/polius/fsend/internal/fserrors"
 	"github.com/polius/fsend/internal/landisc"
-	"github.com/polius/fsend/internal/server"
+	"github.com/polius/fsend/internal/resume"
 	"github.com/polius/fsend/internal/signaling"
 )
 
@@ -20,19 +21,17 @@ const (
 
 // CreateOptions tunes CreateWithRetry.
 type CreateOptions struct {
-	// RetryTransient keeps retrying server outages with capped backoff.
 	RetryTransient bool
-	// RetryConflict retries ErrCodeAlreadyClaimed while an old session on
-	// the same resume rendezvous is being cleaned up.
-	RetryConflict bool
-	// OnDown runs once per transient failure when RetryTransient is set.
-	OnDown func(error)
-	// MaxDelay caps the transient backoff (default 30s).
-	MaxDelay time.Duration
+	RetryConflict  bool
+	OnDown         func(error)
+	MaxDelay       time.Duration
 }
 
-// CreateWithRetry creates a session, applying the caller's retry policy.
-func CreateWithRetry(ctx context.Context, client *signaling.Client, rendezvous string, opts CreateOptions) (*signaling.CreateResult, error) {
+// CreateWithRetry creates a session for key. Fresh share codes are supplied
+// to the server without regeneration here: a conflict surfaces so the sender
+// can discard the unpublished code and generate a fresh one. Resume keys can
+// wait out an old conflicting session when RetryConflict is set.
+func CreateWithRetry(ctx context.Context, client *signaling.Client, key resume.Key, opts CreateOptions) (*signaling.CreateResult, error) {
 	maxDelay := opts.MaxDelay
 	if maxDelay <= 0 {
 		maxDelay = defaultServerRetryMax
@@ -42,8 +41,24 @@ func CreateWithRetry(ctx context.Context, client *signaling.Client, rendezvous s
 	if opts.RetryConflict && !opts.RetryTransient {
 		wait = 300 * time.Millisecond
 	}
+	var identity *code.Identity
+	if key.IsResume() {
+		var err error
+		identity, err = key.Identity()
+		if err != nil {
+			return nil, err
+		}
+	}
 	for {
-		created, err := client.Create(ctx, rendezvous)
+		var (
+			created *signaling.CreateResult
+			err     error
+		)
+		if key.IsResume() {
+			created, err = client.CreateIdentity(ctx, identity)
+		} else {
+			created, err = client.Create(ctx, key.Code, 0)
+		}
 		if err == nil {
 			return created, nil
 		}
@@ -68,7 +83,8 @@ func CreateWithRetry(ctx context.Context, client *signaling.Client, rendezvous s
 			errors.Is(err, fserrors.ErrServerAuthRequired) ||
 			errors.Is(err, fserrors.ErrServerRetired) ||
 			errors.Is(err, fserrors.ErrClientTooOld) ||
-			errors.Is(err, fserrors.ErrCodeAlreadyClaimed) {
+			errors.Is(err, fserrors.ErrCodeAlreadyClaimed) ||
+			errors.Is(err, fserrors.ErrPeerAuthFailed) {
 			return nil, err
 		}
 		if opts.OnDown != nil {
@@ -93,11 +109,9 @@ type WaitOptions struct {
 	OnDown func(error)
 }
 
-// WaitForReceiver long-polls Wait until the receiver pairs, ctx ends, or the
-// server reaps the session. Periodic nil responses from the server's
-// long-poll timeout simply re-issue Wait. Transient failures retry with
-// capped backoff; ErrCodeNotFound becomes ErrSessionExpired.
-func WaitForReceiver(ctx context.Context, client *signaling.Client, code string, opts WaitOptions) (*server.WaitResponse, error) {
+// WaitForReceiver long-polls until the receiver pairs, ctx ends, or the
+// server reaps the session. Waiting responses simply re-issue Wait.
+func WaitForReceiver(ctx context.Context, client *signaling.Client, sessionID, senderToken string, id *code.Identity, opts WaitOptions) (*signaling.WaitResult, error) {
 	step := opts.RetryStep
 	if step <= 0 {
 		step = defaultWaitRetryStep
@@ -112,11 +126,11 @@ func WaitForReceiver(ctx context.Context, client *signaling.Client, code string,
 	}
 	consecFails := 0
 	for {
-		resp, err := client.Wait(ctx, code)
+		resp, err := client.Wait(ctx, sessionID, senderToken, id)
 		switch {
 		case err == nil:
 			consecFails = 0
-			if resp != nil {
+			if resp.State == "paired" {
 				return resp, nil
 			}
 		case ctx.Err() != nil:
@@ -148,20 +162,20 @@ type LANResult struct {
 
 // JoinOptions tunes JoinRace.
 type JoinOptions struct {
-	Budget       time.Duration
-	RetryClaimed bool
-	LAN          <-chan LANResult
-	// OnWait runs once when the join enters a retry wait.
-	OnWait func()
-	// OnJoined runs when the join succeeds after waiting.
+	Budget   time.Duration
+	LAN      <-chan LANResult
+	OnWait   func()
 	OnJoined func()
 }
 
-// JoinRace calls Join, retrying ErrCodeNotFound (and, with RetryClaimed,
-// ErrCodeAlreadyClaimed) within Budget while racing an optional in-flight
-// LAN discovery query. A LAN hit returns (nil, Query, nil). Other errors
-// propagate immediately unless a LAN answer is still pending.
-func JoinRace(ctx context.Context, client *signaling.Client, rendezvous string, opts JoinOptions) (*server.JoinSessionResponse, *landisc.QueryResult, error) {
+// JoinRace calls Join, retrying not-found, conflict, and lost-Join-outcome
+// errors within Budget while racing an optional in-flight LAN discovery
+// query. A LAN hit returns (nil, Query, nil).
+func JoinRace(ctx context.Context, client *signaling.Client, key resume.Key, opts JoinOptions) (*signaling.JoinResult, *landisc.QueryResult, error) {
+	id, err := key.Identity()
+	if err != nil {
+		return nil, nil, fserrors.ErrInvalidCodeFormat
+	}
 	if opts.Budget <= 0 {
 		opts.Budget = 6 * time.Second
 	}
@@ -185,7 +199,7 @@ func JoinRace(ctx context.Context, client *signaling.Client, rendezvous string, 
 		if q := lanHit(); q != nil {
 			return nil, q, nil
 		}
-		joined, err := client.Join(ctx, rendezvous)
+		joined, err := client.JoinIdentity(ctx, id)
 		if err == nil {
 			if waited && opts.OnJoined != nil {
 				opts.OnJoined()
@@ -197,7 +211,8 @@ func JoinRace(ctx context.Context, client *signaling.Client, rendezvous string, 
 			err = lastRetryable
 		}
 		retryable := !throttled && (errors.Is(err, fserrors.ErrCodeNotFound) ||
-			(opts.RetryClaimed && errors.Is(err, fserrors.ErrCodeAlreadyClaimed)))
+			errors.Is(err, fserrors.ErrCodeAlreadyClaimed) ||
+			errors.Is(err, signaling.ErrJoinOutcomeUnknown))
 		if !retryable || time.Now().After(deadline) {
 			if lan != nil && ctx.Err() == nil {
 				select {
@@ -234,7 +249,7 @@ func JoinRace(ctx context.Context, client *signaling.Client, rendezvous string, 
 }
 
 // JoinWithRetry joins without a LAN race.
-func JoinWithRetry(ctx context.Context, client *signaling.Client, rendezvous string, opts JoinOptions) (*server.JoinSessionResponse, error) {
-	joined, _, err := JoinRace(ctx, client, rendezvous, opts)
+func JoinWithRetry(ctx context.Context, client *signaling.Client, key resume.Key, opts JoinOptions) (*signaling.JoinResult, error) {
+	joined, _, err := JoinRace(ctx, client, key, opts)
 	return joined, err
 }

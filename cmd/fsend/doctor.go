@@ -60,10 +60,11 @@ func doctorCmd() *cobra.Command {
 	return c
 }
 
-// doctorCode drives the self-announce/query roundtrip. It deliberately
-// falls outside the share-code alphabet ('o' is never generated), so the
-// derived mDNS name can't collide with a real transfer's.
-const doctorCode = "doctor-check"
+// doctor codes exercise both supported code lengths during startup checks.
+const (
+	doctorCode16 = "7K3M9Q2X4V8BR5TZ"
+	doctorCode32 = "7K3M9Q2X4V8BR5TZ2W6Y8C4FG3H5J7N9"
+)
 
 // doctorCheck is one report row: a pass (✓), a problem (!, which fails the
 // run), or a note. A note is for what doctor could not find out — a
@@ -259,6 +260,14 @@ func runDoctor(serverFlag string) (failed int) {
 		}
 	}
 
+	id16, err16 := codepkg.Derive(doctorCode16)
+	id32, err32 := codepkg.Derive(doctorCode32)
+	if err16 == nil && err32 == nil && id16.Slot != id32.Slot {
+		sayf(true, "codes", "16- and 32-character derivation ok")
+	} else {
+		sayf(false, "codes", "code derivation failed (%v, %v)", err16, err32)
+	}
+
 	ip := landisc.PreferredLocalIP()
 	if ip.IsLoopback() {
 		sayf(false, "network", "no non-loopback address found — only same-machine transfers will work")
@@ -289,7 +298,11 @@ func runDoctor(serverFlag string) (failed int) {
 	//      devices needs. macOS 15+ (Local Network Privacy) and some Wi-Fi
 	//      APs silently drop multicast there; discovery then falls back to
 	//      the pairing server (transfers still complete).
-	ann, err := landisc.Announce(doctorCode, codepkg.Epoch(time.Now()), ip)
+	var master []byte
+	if id16 != nil {
+		master = id16.Master
+	}
+	ann, err := landisc.Announce(master, ip)
 	if err != nil {
 		sayf(false, "mDNS", "cannot open multicast sockets (%v) — LAN discovery unavailable", err)
 		return failed
@@ -303,7 +316,7 @@ func runDoctor(serverFlag string) (failed int) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	loopStart := time.Now()
-	_, loopErr := landisc.QueryLoopback(ctx, doctorCode, 500*time.Millisecond)
+	_, loopErr := landisc.QueryLoopback(ctx, master, 500*time.Millisecond)
 	loopTook := time.Since(loopStart)
 
 	// The LAN tier runs whatever loopback did: only a query that leaves
@@ -311,7 +324,7 @@ func runDoctor(serverFlag string) (failed int) {
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel2()
 	lanStart := time.Now()
-	_, lanErr := landisc.QueryInterface(ctx2, doctorCode, 500*time.Millisecond, ip)
+	_, lanErr := landisc.QueryInterface(ctx2, master, 500*time.Millisecond, ip)
 	lanTook := time.Since(lanStart)
 
 	for _, c := range mdnsChecks(loopErr, lanErr, loopTook, lanTook, ip) {
@@ -343,10 +356,8 @@ func mdnsChecks(loopErr, lanErr error, loopTook, lanTook time.Duration, ip net.I
 }
 
 // clockCheck compares this device's clock with the server's Date header,
-// read at sentAt. Codes are salted with the UTC day, so a clock that is
-// hours off finds no sender on the local network, and an older fsend on
-// the other side finds none through the server either. ok is false when
-// the server sent no usable Date.
+// read at sentAt. v5 rendezvous is clock-independent, but a large skew can
+// break TLS certificate validation and logs. ok is false without a Date.
 func clockCheck(h http.Header, sentAt time.Time) (doctorCheck, bool) {
 	skew, ok := signaling.ServerSkew(h, sentAt)
 	if !ok {
@@ -354,7 +365,7 @@ func clockCheck(h http.Header, sentAt time.Time) (doctorCheck, bool) {
 	}
 	if skew > signaling.ClockTolerance || skew < -signaling.ClockTolerance {
 		return warnRow("clock", signaling.ClockSkewPhrase(skew)+
-			" the server's — codes may not be found on the local network until the date and time are fixed"), true
+			" the server's — set the date and time to avoid TLS and logging problems"), true
 	}
 	return passRow("clock", "matches the server's"), true
 }

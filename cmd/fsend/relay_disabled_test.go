@@ -20,6 +20,7 @@ import (
 // relay that would only drop its datagrams.
 func TestAllocAndDialRelay_ForwardingDisabled(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(server.ProtocolHeader, "5")
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(server.RelayAllocateResponse{
 			RelayAddr:          "127.0.0.1:1",

@@ -16,7 +16,6 @@ import (
 	"github.com/polius/fsend/internal/quicconn"
 	"github.com/polius/fsend/internal/resume"
 	"github.com/polius/fsend/internal/retry"
-	"github.com/polius/fsend/internal/server"
 	"github.com/polius/fsend/internal/session"
 	"github.com/polius/fsend/internal/signaling"
 )
@@ -128,8 +127,8 @@ func (rs *recvSessionState) paired(binding []byte) {
 
 // Receive runs the complete discovery, repair and in-place retry policy.
 func Receive(ctx context.Context, req ReceiveRequest) error {
-	codeStr := req.Code
-	if err := code.Validate(codeStr); err != nil {
+	codeStr, ok := code.Normalize(req.Code)
+	if !ok {
 		return fserrors.ErrInvalidCodeFormat
 	}
 	req.Code = codeStr
@@ -188,7 +187,7 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 		lanCh := make(chan session.LANResult, 1)
 		window := defaultLANQueryWindow
 		go func() {
-			q, err := landisc.Query(lanCtx, rs.key.Rendezvous, window)
+			q, err := landisc.Query(lanCtx, rs.key.Master(), window)
 			lanCh <- session.LANResult{Query: q, Err: err}
 		}()
 		if req.PathMode == PathLocal {
@@ -239,9 +238,8 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 		budget = defaultResumeJoinBudget
 	}
 	opts := session.JoinOptions{
-		Budget:       budget,
-		RetryClaimed: rs.resumed,
-		LAN:          race,
+		Budget: budget,
+		LAN:    race,
 		OnWait: func() {
 			if req.Hooks.OnJoinWait != nil {
 				req.Hooks.OnJoinWait(rs.resumed)
@@ -254,7 +252,7 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 		},
 	}
 	for {
-		joined, hit, err := session.JoinRace(ctx, client, rs.key.Rendezvous, opts)
+		joined, hit, err := session.JoinRace(ctx, client, rs.key, opts)
 		if hit != nil {
 			if link := dialLAN(ctx, req, rs, hit); link != nil {
 				return link, nil
@@ -284,7 +282,7 @@ func dialLAN(ctx context.Context, req ReceiveRequest, rs *recvSessionState, q *l
 	if req.Hooks.OnPhase != nil {
 		req.Hooks.OnPhase(PhaseLAN)
 	}
-	first, err := dialLANRoute(ctx, req, addr, rs.key.Secret, defaultLANFirstDialTimeout)
+	first, err := dialLANRoute(ctx, req, addr, rs.key.PAKEString(), defaultLANFirstDialTimeout)
 	if err != nil {
 		if req.Hooks.OnNotice != nil {
 			req.Hooks.OnNotice(ReceiveNotice{Kind: NoticeLANFallback, Err: err})
@@ -330,18 +328,19 @@ func tcpAnswerIsFinal(err error) bool {
 	return errors.Is(err, quicconn.ErrUnconfirmed)
 }
 
-func linkViaInternet(ctx context.Context, req ReceiveRequest, client *signaling.Client, joined *server.JoinSessionResponse) (*Link, error) {
-	stun := stunAddrForICE(ctx, client, joined.RelayAddr, joined.SessionID, joined.RoleToken)
+func linkViaInternet(ctx context.Context, req ReceiveRequest, client *signaling.Client, joined *signaling.JoinResult) (*Link, error) {
+	channel := session.NewSignalChannel(client, joined.SessionID, joined.ReceiverToken, joined.Epoch, "receiver", joined.Identity)
+	stun := stunAddrForICE(ctx, client, joined.RelayAddr, joined.SessionID, joined.ReceiverToken)
 	var prep *relayPrep
 	if !joined.RelayForwardingDisabled && req.PathMode != PathDirect {
-		prep = prepareRelay(ctx, client, joined.SessionID, joined.RoleToken)
+		prep = prepareRelay(ctx, client, joined.SessionID, joined.ReceiverToken)
 	}
-	pc, pathInfo, iceErr := session.ICE(ctx, client, joined.SessionID, joined.RoleToken, session.ICEOptions{
+	pc, pathInfo, iceErr := session.ICE(ctx, channel, session.ICEOptions{
 		Connection: iceconn.Options{
-			LocalUfrag:  joined.YourIceCredentials.Ufrag,
-			LocalPwd:    joined.YourIceCredentials.Pwd,
-			RemoteUfrag: joined.PeerIceCredentials.Ufrag,
-			RemotePwd:   joined.PeerIceCredentials.Pwd,
+			LocalUfrag:  joined.LocalICE.Ufrag,
+			LocalPwd:    joined.LocalICE.Pwd,
+			RemoteUfrag: joined.PeerICE.Ufrag,
+			RemotePwd:   joined.PeerICE.Pwd,
 			STUNAddr:    stun,
 		},
 		Controlling: false,
@@ -365,12 +364,12 @@ func linkViaInternet(ctx context.Context, req ReceiveRequest, client *signaling.
 		if prep != nil {
 			pc, pathInfo, err = prep.wait()
 		} else {
-			pc, pathInfo, err = session.AllocateAndDialRelay(ctx, client, joined.SessionID, joined.RoleToken, session.DefaultRelayOptions())
+			pc, pathInfo, err = session.AllocateAndDialRelay(ctx, client, joined.SessionID, joined.ReceiverToken, session.DefaultRelayOptions())
 		}
 		if err != nil {
 			return nil, err
 		}
-		probe = &RelayProbe{Client: client, SessionID: joined.SessionID, RoleToken: joined.RoleToken}
+		probe = &RelayProbe{Client: client, SessionID: joined.SessionID, RoleToken: joined.ReceiverToken}
 	}
 	pc = wrapPC(pc)
 	tr := quicconn.NewTransport(pc)
@@ -387,10 +386,10 @@ func linkViaInternet(ctx context.Context, req ReceiveRequest, client *signaling.
 	}, nil
 }
 
-func leaveSession(client *signaling.Client, joined *server.JoinSessionResponse, req ReceiveRequest) {
+func leaveSession(client *signaling.Client, joined *signaling.JoinResult, req ReceiveRequest) {
 	ctx, cancel := context.WithTimeout(context.Background(), defaultSessionDeleteTimeout)
 	defer cancel()
-	_ = client.Delete(ctx, joined.SessionID, joined.RoleToken)
+	_ = client.Release(ctx, joined.SessionID, joined.ReceiverToken, joined.Epoch)
 }
 
 func receiveOver(ctx context.Context, req ReceiveRequest, rs *recvSessionState, link *Link, canRediscover bool) error {
@@ -409,7 +408,7 @@ func receiveOver(ctx context.Context, req ReceiveRequest, rs *recvSessionState, 
 		link.First = nil
 		if res == nil {
 			var err error
-			res, err = link.Dial(ctx, rs.key.Secret)
+			res, err = link.Dial(ctx, rs.key.PAKEString())
 			if err != nil {
 				if canRediscover && rs.resumed && isTransient(err) {
 					return fmt.Errorf("%w: %w: dialing sender: %v", fserrors.ErrTransientFailure, errRouteGone, err)

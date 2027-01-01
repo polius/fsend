@@ -7,7 +7,8 @@ guarantee). On the same network, fsend doesn't need a server at all.
 The server does two jobs:
 
 - **Pairing.** It helps two devices find each other across the internet.
-  It never learns the code or anything about your files.
+  It never learns the code or your password; it sees the public-key slot,
+  signed signaling payloads, and session metadata.
 - **Relay.** When no direct path exists, it forwards the encrypted data.
   It can't read it.
 
@@ -122,8 +123,11 @@ no password.
   version, set `FSEND_VERSION=1.17.0` before running it. Codes live in
   memory: a restart drops them and waiting senders re-create them
   automatically. `FSEND_STATE_FILE` is no longer used and is ignored.
-- **Logs:** `docker compose logs -f fsend`. By default the server logs no
-  IP addresses or codes. `FSEND_LOG_LEVEL=debug` adds IP addresses.
+- **Logs:** `docker compose logs -f fsend`. Access logs carry route and
+  status metadata only; no IP addresses, paths, codes, slots, tokens,
+  signatures, bodies, or Authorization headers are logged at any level.
+  Do not configure a reverse proxy to log request bodies or the
+  `Authorization` header either.
 - **Backups:** nothing to back up. Keep the `caddy_data` volume, so
   Caddy doesn't have to request a new certificate.
 - **One server per domain.** Don't run two copies behind a load
@@ -139,6 +143,7 @@ no password.
 | `/health` works, but `fsend doctor` fails the UDP check, or transfers between networks are slow or fail with `E042` | Port 443/UDP is closed. |
 | Devices get `E028` | The server has a password. Connect with `fsend --connect host:443,<password>`. |
 | Old clients get `E060` | They're too old for this server. Run `fsend --update` on them. |
+| New clients get `E064` | The client is protocol 5 and the server is older. Update the server. |
 | Behind your own nginx or Traefik, transfers hang | The proxy must allow WebSocket upgrades on `/v1/relay/ws`, with timeouts over 30 s. |
 
 ## Configuration
@@ -152,8 +157,11 @@ commented out):
 
 | Variable | Default | What it does |
 |---|---|---|
-| `FSEND_SERVER_MAX_SESSIONS_PER_IP` | unlimited | Codes one IP address can have open at once. |
-| `FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE` | unlimited | New codes one IP address can open per minute. |
+| `FSEND_SERVER_MAX_SESSIONS_PER_IP` | unlimited | Sessions one IP address can have open at once. |
+| `FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE` | unlimited | New sessions one IP address can create per minute. |
+| `FSEND_SERVER_MAX_JOINS_PER_IP_PER_MINUTE` | unlimited | Join/challenge requests per IP per minute. |
+| `FSEND_SERVER_MAX_JOINS_PER_MINUTE` | unlimited | Join/challenge requests the whole server accepts per minute. |
+| `FSEND_SERVER_MAX_WAITING_SESSIONS` | unlimited | Waiting sessions the whole server may hold. |
 | `FSEND_RELAY_MAX_BYTES_PER_SESSION` | unlimited | Most data one relayed transfer may use, e.g. `50GB`. |
 | `FSEND_RELAY_MAX_BYTES_PER_DAY` | unlimited | Most data the relay forwards per UTC day, e.g. `1TB`. Caps your bandwidth bill. |
 | `FSEND_MIN_CLIENT_VERSION` | none | Refuses older fsend versions, e.g. `1.15.0`. They get `E060`. |

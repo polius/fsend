@@ -38,8 +38,13 @@ func TestRootCmd_RejectsInvalidFlagCombinations(t *testing.T) {
 		},
 		{
 			"send_and_receive_both",
-			[]string{"--send", "--receive", "abc-defg-jkm"},
+			[]string{"--send", "--receive", "7K3M-9Q2X-4V8B-R5TZ"},
 			"--send and --receive are mutually exclusive",
+		},
+		{
+			"invalid_code_length",
+			[]string{"--code-length=10", "file.txt"},
+			"invalid --code-length 10 (expected 16 or 32)",
 		},
 		{
 			"invalid_mode",
@@ -79,8 +84,8 @@ func TestRootCmd_RejectsInvalidFlagCombinations(t *testing.T) {
 		},
 		{
 			"force_receive_two_args",
-			[]string{"--receive", "abc-defg-jkm", "extra"},
-			"--receive takes one code (abc-defg-jkm, or its three words)",
+			[]string{"--receive", "7K3M-9Q2X-4V8B-R5TZ", "extra"},
+			"--receive takes one code (7K3M-9Q2X-4V8B-R5TZ, or its four words)",
 		},
 		{
 			"text_empty_string",
@@ -125,12 +130,12 @@ func TestRootCmd_RejectsInvalidFlagCombinations(t *testing.T) {
 			// Same trap on --connect: the code would be persisted as the
 			// server host.
 			"connect_code_value",
-			[]string{"--connect=abc-defg-jkm"},
-			"to receive: fsend abc-defg-jkm",
+			[]string{"--connect=7K3M-9Q2X-4V8B-R5TZ"},
+			"to receive: fsend 7K3M-9Q2X-4V8B-R5TZ",
 		},
 		{
 			"exclude_on_receive",
-			[]string{"--receive", "abc-defg-jkm", "--exclude=*.log"},
+			[]string{"--receive", "7K3M-9Q2X-4V8B-R5TZ", "--exclude=*.log"},
 			"--exclude only applies when sending a directory",
 		},
 		{
@@ -200,7 +205,7 @@ func TestRootCmd_RejectsInvalidFlagCombinations(t *testing.T) {
 		{
 			// --preview is send-side; rejected when the arg is a code.
 			"preview_on_receive",
-			[]string{"--preview", "abc-defg-jkm"},
+			[]string{"--preview", "7K3M-9Q2X-4V8B-R5TZ"},
 			"--preview is a send-side flag",
 		},
 		{
@@ -212,7 +217,7 @@ func TestRootCmd_RejectsInvalidFlagCombinations(t *testing.T) {
 		{
 			// --manifest records files on disk; --out - writes none.
 			"manifest_with_stdout",
-			[]string{"--manifest=m.csv", "--out", "-", "abc-defg-jkm"},
+			[]string{"--manifest=m.csv", "--out", "-", "7K3M-9Q2X-4V8B-R5TZ"},
 			"--manifest has no effect with --out -",
 		},
 	}
@@ -286,7 +291,7 @@ func TestAskCodeOrPath(t *testing.T) {
 	ask := func(t *testing.T, in string) (send bool, stderr string, err error) {
 		t.Helper()
 		stderr = captureStderr(t, func() {
-			send, err = askCodeOrPath(bufio.NewReader(strings.NewReader(in)), "abc-defg-jkm")
+			send, err = askCodeOrPath(bufio.NewReader(strings.NewReader(in)), "7K3M-9Q2X-4V8B-R5TZ")
 		})
 		return
 	}
@@ -331,7 +336,7 @@ func TestAskCodeOrPath(t *testing.T) {
 // that exact name exists — real paths always win.
 func TestDispatch_TolerantCodes(t *testing.T) {
 	t.Chdir(t.TempDir())
-	for _, arg := range []string{"abc defg jkm", "abc_defg_jkm", "abcdefgjkm", "ABC-DEFG-JKM", "abc-defg-jkm.", " abc-defg-jkm\n"} {
+	for _, arg := range []string{"7K3M 9Q2X 4V8B R5TZ", "7K3M9Q2X4V8BR5TZ", "7k3m-9q2x-4v8b-r5tz", "7K3M-9Q2X-4V8B-R5TZ", " 7K3M-9Q2X-4V8B-R5TZ\n"} {
 		cmd := rootCmd()
 		cmd.SetArgs([]string{"--quiet", arg})
 		cmd.SetOut(io.Discard)
@@ -341,11 +346,11 @@ func TestDispatch_TolerantCodes(t *testing.T) {
 		}
 	}
 	// A real file named like a mangled code is sent, not received.
-	if err := os.WriteFile("abcdefgjkm", []byte("x"), 0o600); err != nil {
+	if err := os.WriteFile("7K3M 9Q2X 4V8B R5TZ", []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cmd := rootCmd()
-	cmd.SetArgs([]string{"--quiet", "--out=x", "abcdefgjkm"})
+	cmd.SetArgs([]string{"--quiet", "--out=x", "7K3M 9Q2X 4V8B R5TZ"})
 	err := cmd.Execute()
 	if err == nil || !strings.Contains(err.Error(), "--out is a receive-side flag") {
 		t.Errorf("existing file: got %v, want the send path", err)
@@ -354,7 +359,7 @@ func TestDispatch_TolerantCodes(t *testing.T) {
 
 // FSEND_CODE receives with no code in argv; bare --receive reads it too.
 func TestDispatch_CodeFromEnv(t *testing.T) {
-	t.Setenv("FSEND_CODE", "ABC DEFG JKM")
+	t.Setenv("FSEND_CODE", "7K3M 9Q2X 4V8B R5TZ")
 	for _, args := range [][]string{{"--quiet"}, {"--quiet", "--receive"}} {
 		cmd := rootCmd()
 		cmd.SetArgs(args)
@@ -611,7 +616,7 @@ func TestHelpTemplate_ListsEveryFlag(t *testing.T) {
 // hits that usage guard (E024) before any network work, so E004-vs-E024
 // distinguishes "rejected by format" from "normalized and accepted".
 func TestStartReceive_NormalizesMangledCodes(t *testing.T) {
-	for _, mangled := range []string{"Abc-Defg-Jkm", "ABC-DEFG-JKM", " abc-defg-jkm\n"} {
+	for _, mangled := range []string{"7k3m-9q2x-4v8b-r5tz", "7K3M-9Q2X-4V8B-R5TZ", " 7K3M 9Q2X 4V8B R5TZ\n"} {
 		err := startReceive(&flags{quiet: true}, mangled)
 		if errors.Is(err, fserrors.ErrInvalidCodeFormat) {
 			t.Errorf("startReceive(%q) rejected a normalizable code: %v", mangled, err)
@@ -630,9 +635,13 @@ func TestStartReceive_NormalizesMangledCodes(t *testing.T) {
 // one of the words exists as a path — real files always win.
 func TestDispatch_CodeAsSeparateWords(t *testing.T) {
 	t.Chdir(t.TempDir())
-	for _, args := range [][]string{{"abc", "defg", "jkm"}, {"ABC", "DEFG", "JKM"}, {"abc-defg", "jkm"}} {
-		if c, ok := splitCode(args); !ok || c != "abc-defg-jkm" {
-			t.Errorf("splitCode(%q) = %q, %v; want abc-defg-jkm", args, c, ok)
+	for _, args := range [][]string{
+		{"7K3M", "9Q2X", "4V8B", "R5TZ"},
+		{"7K3M", "9Q2X", "4V8B", "R5TZ"},
+		{"7K3M-9Q2X", "4V8B-R5TZ"},
+	} {
+		if c, ok := splitCode(args); !ok || c != "7K3M9Q2X4V8BR5TZ" {
+			t.Errorf("splitCode(%q) = %q, %v; want 7K3M9Q2X4V8BR5TZ", args, c, ok)
 		}
 		cmd := rootCmd()
 		cmd.SetArgs(append([]string{"--quiet"}, args...))
@@ -641,15 +650,15 @@ func TestDispatch_CodeAsSeparateWords(t *testing.T) {
 			t.Errorf("fsend %q: got %v, want it received as a code", args, err)
 		}
 	}
-	for _, args := range [][]string{{"a.txt", "b.txt"}, {"abc", "defg"}, {"abc", "defg", "jkm", "xyz"}} {
+	for _, args := range [][]string{{"a.txt", "b.txt"}, {"7K3M", "9Q2X"}, {"7K3M", "9Q2X", "4V8B", "R5TZ", "extra"}} {
 		if _, ok := splitCode(args); ok {
 			t.Errorf("splitCode(%q) took non-code arguments as a code", args)
 		}
 	}
-	if err := os.WriteFile("defg", []byte("x"), 0o600); err != nil {
+	if err := os.WriteFile("9Q2X", []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := splitCode([]string{"abc", "defg", "jkm"}); ok {
+	if _, ok := splitCode([]string{"7K3M", "9Q2X", "4V8B", "R5TZ"}); ok {
 		t.Error("an existing path among the words must win")
 	}
 }
@@ -672,33 +681,33 @@ func TestDispatch_ForceReceiveCodeAsSeparateWords(t *testing.T) {
 		return err != nil && strings.Contains(err.Error(), "--quiet on receive requires --yes")
 	}
 	for _, args := range [][]string{
-		{"abc", "defg", "jkm"},
-		{"ABC", "Defg", "jkm."},
-		{"abc-defg", "jkm"},
-		{"abc", "defg-jkm"},
-		{"abc-defg-jkm"},
+		{"7K3M", "9Q2X", "4V8B", "R5TZ"},
+		{"7k3m", "9q2x", "4v8b", "r5tz"},
+		{"7K3M-9Q2X", "4V8B-R5TZ"},
+		{"7K3M", "9Q2X-4V8B-R5TZ"},
+		{"7K3M-9Q2X-4V8B-R5TZ"},
 	} {
 		if err := run(args...); !received(err) {
 			t.Errorf("fsend --receive %q: got %v, want it received as a code", args, err)
 		}
 	}
-	if err := os.WriteFile("defg", []byte("x"), 0o600); err != nil {
+	if err := os.WriteFile("9Q2X", []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := run("abc", "defg", "jkm"); !received(err) {
+	if err := run("7K3M", "9Q2X", "4V8B", "R5TZ"); !received(err) {
 		t.Errorf("--receive with a file named like one word: got %v, want it received", err)
 	}
 	// Words that do not spell a code stay a usage error (E024, as every
 	// multi-argument --receive was), and say what --receive takes.
 	for _, args := range [][]string{
-		{"abc", "defg"},
-		{"abc", "defg", "jkm", "xyz"},
-		{"abcd", "efg", "jkm"},
+		{"7K3M", "9Q2X"},
+		{"7K3M", "9Q2X", "4V8B", "R5TZ", "extra"},
+		{"7K3M", "9Q2X", "4V8B"},
 		{"report.pdf", "notes.txt"},
 	} {
 		err := run(args...)
 		if !errors.Is(err, fserrors.ErrUsage) ||
-			!strings.HasSuffix(err.Error(), "--receive takes one code (abc-defg-jkm, or its three words)") {
+			!strings.HasSuffix(err.Error(), "--receive takes one code (7K3M-9Q2X-4V8B-R5TZ, or its four words)") {
 			t.Errorf("fsend --receive %q: got %v, want the usage error", args, err)
 		}
 	}

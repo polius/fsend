@@ -74,12 +74,12 @@ func TestJSONCodeEventInstall(t *testing.T) {
 		jsonOut.mu.Unlock()
 	})
 	out := captureStdout(t, func() {
-		jsonEmitCode("abc-defg-hij", installCommand("abc-defg-hij"), installCommandPowerShell("abc-defg-hij"))
-		jsonEmitCode("abc-defg-hij", "", "")
+		jsonEmitCode("7K3M-9Q2X-4V8B-R5TZ", installCommand("7K3M-9Q2X-4V8B-R5TZ"), installCommandPowerShell("7K3M-9Q2X-4V8B-R5TZ"))
+		jsonEmitCode("7K3M-9Q2X-4V8B-R5TZ", "", "")
 	})
 	// encoding/json writes "&" as \u0026; a JSON parser reads it back.
-	want := `{"v":1,"event":"code","code":"abc-defg-hij","install":"curl -fsSL https://getfsend.alzina.dev | sh -s -- abc-defg-hij","install_powershell":"iex \"\u0026 {$(irm https://getfsend.alzina.dev/windows)} -Code abc-defg-hij\""}
-{"v":1,"event":"code","code":"abc-defg-hij"}
+	want := `{"v":1,"event":"code","code":"7K3M-9Q2X-4V8B-R5TZ","code_length":16,"install":"curl -fsSL https://getfsend.alzina.dev | sh -s -- 7K3M-9Q2X-4V8B-R5TZ","install_powershell":"iex \"\u0026 {$(irm https://getfsend.alzina.dev/windows)} -Code 7K3M-9Q2X-4V8B-R5TZ\""}
+{"v":1,"event":"code","code":"7K3M-9Q2X-4V8B-R5TZ","code_length":16}
 `
 	if out != want {
 		t.Errorf("code events =\n%s\nwant\n%s", out, want)
@@ -88,7 +88,7 @@ func TestJSONCodeEventInstall(t *testing.T) {
 	if err := json.Unmarshal([]byte(strings.SplitN(out, "\n", 2)[0]), &ev); err != nil {
 		t.Fatal(err)
 	}
-	if ev.InstallPowerShell != `iex "& {$(irm https://getfsend.alzina.dev/windows)} -Code abc-defg-hij"` {
+	if ev.InstallPowerShell != `iex "& {$(irm https://getfsend.alzina.dev/windows)} -Code 7K3M-9Q2X-4V8B-R5TZ"` {
 		t.Errorf("install_powershell decodes to %q", ev.InstallPowerShell)
 	}
 }

@@ -26,13 +26,15 @@ package wire
 // every later frame carries the negotiated version (see Stamp; the transfer
 // layer marks its control stream Versioned once the hellos are exchanged).
 // v4: CPaceOQUAKE replaces CPace and is the only authentication flow.
+// v5: 16/32-character Crockford codes, code-derived Ed25519 authentication,
+// signed Create/Join/signaling, and password as a separate PSK gate.
 //
 // When raising it, update transfer's
 // TestSend_NewerBuildSettlesOnCurrentVersion.
-const ProtocolVersion byte = 0x04
+const ProtocolVersion byte = 0x05
 
 // MinProtocolVersion is the oldest wire protocol version this build speaks.
-const MinProtocolVersion byte = 0x04
+const MinProtocolVersion byte = 0x05
 
 // Capability is a bit in the HELLO capability bitmap. Optional features
 // within one protocol version are gated on both peers advertising the bit.

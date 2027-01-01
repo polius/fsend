@@ -17,7 +17,6 @@ import (
 	"github.com/polius/fsend/internal/connpath"
 	"github.com/polius/fsend/internal/display"
 	"github.com/polius/fsend/internal/fserrors"
-	"github.com/polius/fsend/internal/signaling"
 	"github.com/polius/fsend/internal/transfer"
 	"github.com/polius/fsend/internal/uxlog"
 	"github.com/polius/fsend/internal/wire"
@@ -1228,9 +1227,9 @@ func TestPrintCancelKeptHint(t *testing.T) {
 	if cancelKept == nil || cancelKept.pct != 25 {
 		t.Fatalf("expected a cancel record at 25%%, got %+v", cancelKept)
 	}
-	errorRole, receiveResume = "receiver", "fsend abc-defg-jkm"
+	errorRole, receiveResume = "receiver", "fsend 7K3M-9Q2X-4V8B-R5TZ"
 	got := captureStderr(t, func() { renderError(fserrors.ErrUserCancelled, false) })
-	for _, want := range []string{"Cancelled at 25%", "Partial data kept in", "Resume while the sender waits: fsend abc-defg-jkm"} {
+	for _, want := range []string{"Cancelled at 25%", "Partial data kept in", "Resume while the sender waits: fsend 7K3M-9Q2X-4V8B-R5TZ"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("cancel block missing %q:\n%s", want, got)
 		}
@@ -1521,16 +1520,5 @@ func TestSummaries_ReportVerifiedFiles(t *testing.T) {
 	})
 	if strings.Contains(old, "verified") {
 		t.Errorf("summary invented a verification line without a count: %q", old)
-	}
-}
-
-// "No sender" from a device with a wrong clock names the clock, keeping
-// E002's exit code.
-func TestRenderError_ClockSkew(t *testing.T) {
-	err := fmt.Errorf("join: %w", &signaling.ClockSkewError{Skew: 30 * time.Hour, Err: fserrors.ErrCodeNotFound})
-	var code int
-	got := captureStderr(t, func() { code = renderError(err, false) })
-	if code != 2 || !strings.Contains(got, "E002") || !strings.Contains(got, "clock is 30 h behind") {
-		t.Fatalf("exit %d, output:\n%s", code, got)
 	}
 }

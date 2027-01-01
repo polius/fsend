@@ -1,146 +1,163 @@
-// Package code handles the short pairing codes users share out of band.
-//
-// Format: xxx-xxxx-xxx (10 lowercase letters from a 23-letter alphabet,
-// excluding i, l, o to avoid confusion with 1 and 0).
-//
-// Entropy: log2(23^10) ≈ 45 bits — comfortably more than enough for a
-// PAKE-protected code, where the only feasible attack is online guessing
-// against a rate-limited pairing server.
+// Package code implements fsend's 16/32-character Crockford Base32 share
+// codes and their code-derived Ed25519 identity.
 package code
 
 import (
 	"crypto/rand"
 	"errors"
-	"math/big"
-	"regexp"
 	"strings"
 )
 
-// Alphabet is the set of letters used in fsend codes.
-//
-// We exclude i, l, o because they look like 1, 1, 0 when read off a screen,
-// dictated over a phone, or written on paper. Filesync uses the full 26-letter
-// alphabet because it shows a QR code alongside; fsend is CLI-first, so users
-// will actually type these — visual disambiguation matters more.
-const Alphabet = "abcdefghjkmnpqrstuvwxyz"
+// Alphabet is Crockford Base32: 32 symbols, five bits each, with I, L, O
+// and U omitted to avoid transcription confusions.
+const Alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
-// Length is the total number of letters in a code (excluding the hyphens).
-const Length = 10
+const (
+	// DefaultLength is the default share-code length in characters (80 bits).
+	DefaultLength = 16
+	// Length16 is the default code length (80 bits).
+	Length16 = 16
+	// Length32 is the optional long code length (160 bits).
+	Length32 = 32
+)
 
-// Layout describes the hyphen positions: 3-4-3.
-var Layout = [3]int{3, 4, 3}
+var (
+	// ErrInvalid is returned when a string is not a valid v5 share code.
+	ErrInvalid = errors.New("invalid code format")
+	// ErrInvalidLength is returned when a requested generation length is unsupported.
+	ErrInvalidLength = errors.New("invalid code length")
+)
 
-// Pattern is the regex used to detect whether a CLI argument is a code.
-//
-// It matches the exact same alphabet and shape we generate. Strict matching
-// is important: a permissive regex would conflict with real filenames.
-var Pattern = regexp.MustCompile(`^[a-hjkmnp-z]{3}-[a-hjkmnp-z]{4}-[a-hjkmnp-z]{3}$`)
+// ValidLength reports whether n is a supported code length.
+func ValidLength(n int) bool { return n == Length16 || n == Length32 }
 
-// ErrInvalid is returned when a string is not a syntactically valid code.
-var ErrInvalid = errors.New("invalid code format")
-
-// Generate returns a fresh random code in canonical format.
-//
-// Uses crypto/rand with rejection sampling (via crypto/rand.Int) so the
-// distribution over the alphabet is uniform with no modulo bias.
-func Generate() (string, error) {
-	letters := make([]byte, Length)
-	max := big.NewInt(int64(len(Alphabet)))
-	for i := range letters {
-		n, err := rand.Int(rand.Reader, max)
-		if err != nil {
-			return "", err
-		}
-		letters[i] = Alphabet[n.Int64()]
+// Generate returns a fresh random code of length (16 or 32) in canonical
+// form: uppercase, no hyphens. Each 5-bit group of crypto/rand bytes maps to
+// one alphabet symbol, so the distribution is uniform without modulo bias.
+func Generate(length int) (string, error) {
+	if !ValidLength(length) {
+		return "", ErrInvalidLength
 	}
-	return format(letters), nil
+	nbytes := length * 5 / 8
+	raw := make([]byte, nbytes)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	out := make([]byte, length)
+	for i := range length {
+		bit := i * 5
+		byteIdx := bit / 8
+		shift := bit % 8
+		v := uint16(raw[byteIdx]) << 8
+		if byteIdx+1 < len(raw) {
+			v |= uint16(raw[byteIdx+1])
+		}
+		idx := (v >> (11 - shift)) & 0x1f
+		out[i] = Alphabet[idx]
+	}
+	return string(out), nil
 }
 
-// Validate returns nil if s is a syntactically valid code, ErrInvalid otherwise.
+// Normalize parses user input into the canonical uppercase, no-hyphen form.
+// Leading/trailing whitespace is trimmed; ASCII spaces and hyphens are
+// removed; letters are uppercased. Any other character is rejected. Only
+// exact 16- or 32-character results are accepted.
+func Normalize(s string) (string, bool) {
+	s = strings.TrimSpace(s)
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '-' || c == ' ':
+			continue
+		case c >= 'a' && c <= 'z':
+			c -= 'a' - 'A'
+		}
+		if !isAlphabet(c) {
+			return "", false
+		}
+		b.WriteByte(c)
+	}
+	canonical := b.String()
+	if !ValidLength(len(canonical)) {
+		return "", false
+	}
+	return canonical, true
+}
+
+func isAlphabet(c byte) bool {
+	for i := 0; i < len(Alphabet); i++ {
+		if Alphabet[i] == c {
+			return true
+		}
+	}
+	return false
+}
+
+// Validate returns nil when s normalizes to a valid 16- or 32-character code.
 func Validate(s string) error {
-	if !Pattern.MatchString(s) {
+	if _, ok := Normalize(s); !ok {
 		return ErrInvalid
 	}
 	return nil
 }
 
-// IsCode reports whether s looks like a code (suitable for CLI dispatch
-// where we decide whether an argument is a code or a path).
+// IsCode reports whether s is exactly a canonical or 4-character-grouped
+// display code (case-insensitive). It is strict enough for CLI dispatch:
+// paths and phrases never match.
 func IsCode(s string) bool {
-	return Pattern.MatchString(s)
-}
-
-// Normalize maps the ways a code survives dictation and chat apps back to
-// canonical form: surrounding whitespace, quotes and trailing punctuation
-// ("abc-defg-jkm."), any case, spaces/underscores/dots instead of hyphens,
-// or no separators at all ("abcdefgjkm"). Separators, when present, must
-// sit at the 3-4-3 boundaries, so "abcd-efg-jkm" stays rejected. ok is
-// false when s is not a code under any of these readings.
-//
-// Callers that also accept file paths must check the path first: Normalize
-// knows nothing about the filesystem.
-func Normalize(s string) (string, bool) {
-	s = strings.TrimSpace(s)
-	s = strings.Trim(s, "\"'`")
-	s = strings.TrimRight(s, ".,;:!?")
-	s = strings.ToLower(strings.TrimSpace(s))
-	groups := strings.FieldsFunc(s, func(r rune) bool {
-		return r == '-' || r == '_' || r == '.' || r == ' ' || r == '\t'
-	})
-	var letters string
-	switch {
-	case len(groups) == 1 && len(groups[0]) == Length:
-		letters = groups[0]
-	case len(groups) == len(Layout):
-		for i, g := range groups {
-			if len(g) != Layout[i] {
-				return "", false
-			}
-		}
-		letters = strings.Join(groups, "")
-	default:
-		return "", false
-	}
-	c := format([]byte(letters))
-	if !IsCode(c) {
-		return "", false
-	}
-	return c, true
-}
-
-// looksLikeCodePattern is deliberately looser than Pattern: any-case
-// alphanumeric groups joined by hyphens. Digits are included because the
-// alphabet excludes i/l/o precisely for their 1/1/0 lookalikes — typing
-// the digit is the expected transcription mistake.
-var looksLikeCodePattern = regexp.MustCompile(`^[a-zA-Z0-9]+(-[a-zA-Z0-9]+)+$`)
-
-// LooksLikeCode reports whether s is shaped enough like a code that a
-// mistyped code is the plausible explanation: hyphen-joined groups with
-// roughly the right number of characters, even if the strict Pattern
-// rejects it (wrong group sizes, dropped/extra letter, digit for letter).
-// Used to attach a "was this a receive code?" hint to errors — false
-// positives only cost a harmless extra hint line, so close is good enough.
-func LooksLikeCode(s string) bool {
-	if !looksLikeCodePattern.MatchString(s) {
+	canonical, ok := Normalize(s)
+	if !ok {
 		return false
 	}
-	n := len(s) - strings.Count(s, "-")
-	// The lower bound covers a whole dropped 3-letter group ("abc-defg"),
-	// a plausible loss when codes are relayed verbally.
-	return n >= Length-4 && n <= Length+2
+	if s == canonical {
+		return true
+	}
+	return strings.EqualFold(s, Format(canonical))
 }
 
-// format takes a 10-byte buffer of code letters and inserts hyphens.
-func format(letters []byte) string {
+// Format renders canonical code with hyphens every four characters:
+// XXXX-XXXX-XXXX-XXXX or XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX.
+func Format(c string) string {
+	canonical, ok := Normalize(c)
+	if !ok {
+		canonical = c
+	}
+	if len(canonical) == 0 || len(canonical)%4 != 0 {
+		return canonical
+	}
 	var b strings.Builder
-	b.Grow(Length + len(Layout) - 1)
-	pos := 0
-	for i, group := range Layout {
+	b.Grow(len(canonical) + len(canonical)/4 - 1)
+	for i := 0; i < len(canonical); i += 4 {
 		if i > 0 {
 			b.WriteByte('-')
 		}
-		b.Write(letters[pos : pos+group])
-		pos += group
+		b.WriteString(canonical[i : i+4])
 	}
 	return b.String()
+}
+
+// LooksLikeCode reports whether s has a code-like hyphenated shape close
+// enough to a 16- or 32-character code that a mistyped code is a plausible
+// explanation. It only drives a hint, never parsing.
+func LooksLikeCode(s string) bool {
+	parts := strings.Split(s, "-")
+	if len(parts) < 2 {
+		return false
+	}
+	n := 0
+	for _, p := range parts {
+		if p == "" {
+			return false
+		}
+		for i := 0; i < len(p); i++ {
+			c := p[i]
+			if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') {
+				return false
+			}
+			n++
+		}
+	}
+	return n >= 10 && n <= 34
 }

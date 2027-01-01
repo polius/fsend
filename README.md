@@ -49,7 +49,7 @@ Then send your first file:
 
 ```bash
 fsend backup.zip        # prints a code to share
-fsend abc-defg-jkm      # run this on the other computer
+fsend 7K3M-9Q2X-4V8B-R5TZ  # run this on the other computer
 ```
 
 <details>
@@ -101,8 +101,9 @@ scripts in `completions/` and the pages in `manpages/`.
 - **Direct.** The bytes go straight from sender to receiver, on one network
   or across the internet. An encrypted relay is only the fallback.
 - **Private.** End-to-end encrypted and post-quantum authenticated: the
-  share code runs CPaceOQUAKE, a hybrid PAKE. Add `--password` for a second
-  factor. The server never learns the code, password, file names or contents.
+  share code runs CPaceOQUAKE, a hybrid PAKE, and signs all rendezvous and
+  signaling. Add `--password` for a second factor. The server never learns
+  the code, password, file names or contents.
 - **Fast.** Parallel connections and compression fill your link: 10,939 small
   files cross a lossy 100 Mbit/s path in 5.3 s ([benchmarks](#how-it-compares)).
 - **Resumable.** A dropped transfer continues where it stopped. Re-sending a
@@ -116,7 +117,7 @@ scripts in `completions/` and the pages in `manpages/`.
 
 ## Usage
 
-**Send.** fsend prints a short code to share:
+**Send.** fsend prints a share code to share:
 
 ```bash
 fsend backup.zip                   # a single file
@@ -125,15 +126,16 @@ fsend a.txt b.txt c.txt            # several files at once
 pg_dump mydb | fsend               # a stream from stdin
 fsend --text "wifi: hunter2"       # a line of text
 fsend backup.zip --password        # gated behind a password
+fsend backup.zip --code-length=32  # 160-bit code instead of the default 80-bit
 ```
 
 **Receive.** Run fsend with that code on the other computer:
 
 ```bash
-fsend abc-defg-jkm                    # save to the current folder
-fsend --yes abc-defg-jkm              # skip the confirmation prompt
-fsend --out ~/Downloads abc-defg-jkm  # save to a specific folder
-fsend --out - abc-defg-jkm | tar x    # stream to stdout (a folder arrives as tar)
+fsend 7K3M-9Q2X-4V8B-R5TZ                    # save to the current folder
+fsend --yes 7K3M-9Q2X-4V8B-R5TZ              # skip the confirmation prompt
+fsend --out ~/Downloads 7K3M-9Q2X-4V8B-R5TZ  # save to a specific folder
+fsend --out - 7K3M-9Q2X-4V8B-R5TZ | tar x    # stream to stdout (a folder arrives as tar)
 ```
 
 Install fsend on the other computer first, then run the code. See
@@ -148,7 +150,7 @@ Install fsend on the other computer first, then run the code. See
 | Works with only port 443 open | ✓ | ✗ | ✗ | ✓ | — |
 | Post-quantum encryption | ✓ | ~¹ | ✗ | ✗ | ✗ |
 | No part of the code reaches a server | ✓ | ✗ | ✗ | — | — |
-| Strength of the default code | ~45 bits | ~38 bits¹ | 16 bits | — | — |
+| Strength of the default code | 80 bits (32 chars: 160) | ~38 bits¹ | 16 bits | — | — |
 | Stdin and stdout streaming | ✓ | ✓ | ✗ | ✗ | ✗ |
 | Headless / embeddable API | ✓ | ✓² | ~² | ✗² | ~² |
 

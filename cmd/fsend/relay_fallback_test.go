@@ -31,7 +31,7 @@ type relayFixture struct {
 	client   *signaling.Client
 	realUDP  string // the relay's actual UDP address
 	sender   *signaling.CreateResult
-	receiver *server.JoinSessionResponse
+	receiver *signaling.JoinResult
 	wsOpens  *atomic.Int32 // WebSocket upgrades the server saw
 	wsFirst  *atomic.Int64 // when the first one arrived, UnixNano
 	opts     session.RelayOptions
@@ -82,7 +82,7 @@ func newRelayFixture(t *testing.T, withWS bool) *relayFixture {
 	})
 
 	client := signaling.New(ts.URL, "test")
-	created, err := client.Create(context.Background(), "")
+	created, err := client.Create(context.Background(), "", 0)
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -122,12 +122,12 @@ func TestDialRelay_UDPBlockedFallsBackToTCP(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newRelayFixture(t, true)
-			spc, spath, err := f.dial(t, f.sender.SessionID, f.sender.RoleToken, tc.senderHasUDP)
+			spc, spath, err := f.dial(t, f.sender.SessionID, f.sender.SenderToken, tc.senderHasUDP)
 			if err != nil {
 				t.Fatalf("sender dialRelay: %v", err)
 			}
 			defer spc.Close()
-			rpc, rpath, err := f.dial(t, f.receiver.SessionID, f.receiver.RoleToken, false)
+			rpc, rpath, err := f.dial(t, f.receiver.SessionID, f.receiver.ReceiverToken, false)
 			if err != nil {
 				t.Fatalf("receiver dialRelay: %v", err)
 			}
@@ -152,7 +152,7 @@ func TestDialRelay_TCPFallbackOpensDuringTheUDPWait(t *testing.T) {
 	f.opts.TCPHeadStart = 50 * time.Millisecond
 
 	start := time.Now()
-	pc, path, err := f.dial(t, f.sender.SessionID, f.sender.RoleToken, false)
+	pc, path, err := f.dial(t, f.sender.SessionID, f.sender.SenderToken, false)
 	if err != nil {
 		t.Fatalf("dialRelay: %v", err)
 	}
@@ -175,7 +175,7 @@ func TestDialRelay_TCPFallbackOpensDuringTheUDPWait(t *testing.T) {
 // longer than a round trip.
 func TestDialRelay_UDPAnswersWithoutOpeningTheFallback(t *testing.T) {
 	f := newRelayFixture(t, true)
-	pc, path, err := f.dial(t, f.sender.SessionID, f.sender.RoleToken, true)
+	pc, path, err := f.dial(t, f.sender.SessionID, f.sender.SenderToken, true)
 	if err != nil {
 		t.Fatalf("dialRelay: %v", err)
 	}
@@ -191,7 +191,7 @@ func TestDialRelay_UDPAnswersWithoutOpeningTheFallback(t *testing.T) {
 
 func TestDialRelay_UDPBlockedNoFallbackIsE042(t *testing.T) {
 	f := newRelayFixture(t, false)
-	_, _, err := f.dial(t, f.sender.SessionID, f.sender.RoleToken, false)
+	_, _, err := f.dial(t, f.sender.SessionID, f.sender.SenderToken, false)
 	if !errors.Is(err, fserrors.ErrUDPBlocked) {
 		t.Fatalf("err = %v, want ErrUDPBlocked", err)
 	}
@@ -267,7 +267,7 @@ func quicTransfer(t *testing.T, listenPC, dialPC net.PacketConn, n int) {
 func TestDialRelay_PrefersTCP(t *testing.T) {
 	f := newRelayFixture(t, true)
 	t.Setenv("FSEND_RELAY_TRANSPORT", "auto")
-	pc, info, err := f.dial(t, f.sender.SessionID, f.sender.RoleToken, true)
+	pc, info, err := f.dial(t, f.sender.SessionID, f.sender.SenderToken, true)
 	if err != nil {
 		t.Fatalf("dialRelay: %v", err)
 	}

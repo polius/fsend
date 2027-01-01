@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/polius/fsend/internal/code"
 	"github.com/polius/fsend/internal/connpath"
 	"github.com/polius/fsend/internal/fserrors"
 )
@@ -61,9 +62,10 @@ func jsonEvent(v any) {
 }
 
 type jsonCodeEvent struct {
-	V     int    `json:"v"`
-	Event string `json:"event"`
-	Code  string `json:"code"`
+	V          int    `json:"v"`
+	Event      string `json:"event"`
+	Code       string `json:"code"`
+	CodeLength int    `json:"code_length"`
 	// Install is the one-liner that installs fsend and receives with the
 	// code; omitted when the send uses a server of its own.
 	Install string `json:"install,omitempty"`
@@ -177,8 +179,12 @@ type jsonDoneEvent struct {
 	Text          string `json:"text,omitempty"` // receiver: --text payload (replaces raw stdout)
 }
 
-func jsonEmitCode(code, install, installPowerShell string) {
-	jsonEmit(jsonCodeEvent{V: 1, Event: "code", Code: code, Install: install, InstallPowerShell: installPowerShell})
+func jsonEmitCode(codeStr, install, installPowerShell string) {
+	length := 0
+	if canonical, ok := code.Normalize(codeStr); ok {
+		length = len(canonical)
+	}
+	jsonEmit(jsonCodeEvent{V: 1, Event: "code", Code: codeStr, CodeLength: length, Install: install, InstallPowerShell: installPowerShell})
 }
 
 // jsonEmitDone emits the done event once; later calls are no-ops.

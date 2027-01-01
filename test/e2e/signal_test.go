@@ -475,7 +475,7 @@ func TestSignal_ReceiverKilledCodeStaysLive(t *testing.T) {
 		t.Fatalf("receiver never paired\n--- sender stderr ---\n%s", s.stderr.String())
 	}
 	// The sender logs the pairing before the receiver saves its resume key;
-	// a kill in between leaves the rerun only the spent code (E003).
+	// a kill in between leaves the rerun only the spent code (E002).
 	if !waitForResumeKey(xdg, 5*time.Second) {
 		t.Fatalf("receiver never saved a resume key\n%s", r1Err.String())
 	}

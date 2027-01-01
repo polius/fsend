@@ -216,7 +216,7 @@ func TestServer_PasswordGate(t *testing.T) {
 	if _, _, code := h.runFsend(t, xdgNoPw, "--connect", addr); code != 0 {
 		t.Fatalf("--connect (no pw) exit %d", code)
 	}
-	_, _, code := h.runFsend(t, xdgNoPw, "--receive", "abc-defg-jkm")
+	_, _, code := h.runFsend(t, xdgNoPw, "--receive", "7K3M-9Q2X-4V8B-R5TZ")
 	if code != 28 {
 		t.Errorf("receiver without password: exit %d, want 28 (E028)", code)
 	}

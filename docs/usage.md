@@ -12,8 +12,8 @@ rest, the environment variables and the exit codes.
 | Send several files | `fsend a.txt b.txt c.txt` |
 | Send from a pipe | `cat file.bin \| fsend` |
 | Send text | `fsend --text "hello world"` |
-| Receive | `fsend abc-defg-jkm` |
-| Receive without a prompt | `fsend --yes abc-defg-jkm` |
+| Receive | `fsend 7K3M-9Q2X-4V8B-R5TZ` |
+| Receive without a prompt | `fsend --yes 7K3M-9Q2X-4V8B-R5TZ` |
 | Use your own server | `fsend --connect fs.example.com:443` |
 | Back to the public server | `fsend --connect default` |
 
@@ -36,7 +36,7 @@ $ fsend report.pdf
 
   On the other machine, run
 
-      fsend abc-defg-jkm
+      fsend 7K3M-9Q2X-4V8B-R5TZ
 
   One receiver · valid for 1 hour
 
@@ -51,7 +51,7 @@ lasts an hour; in its last ten minutes the waiting line counts down
 **On the receiver:**
 
 ```console
-~/Downloads $ fsend abc-defg-jkm
+~/Downloads $ fsend 7K3M-9Q2X-4V8B-R5TZ
 
 ← Incoming report.pdf from macbook
   1 file · 2.4 MB · local network
@@ -85,6 +85,7 @@ fsend [file|dir]... [flags]
 | `-p, --password[=<pw>]` | Requires a password. Bare `-p`/`--password` suggests a 256-bit default; press Enter to use it. The receiver uses the same value. Also `FSEND_PASSWORD`. |
 | `--exclude <glob,…>` | Skips matching entries in a folder: `--exclude 'node_modules,*.log'`. |
 | `--as <name>` | Name for a piped stream: `pg_dump db \| fsend --as db.sql`. |
+| `--code-length <16\|32>` | Share-code length to generate: 16 Crockford characters (default, 80 bits) or 32 (160 bits). The receiver accepts either length. |
 | `--preview` | Lists what would be sent (CSV: `path,size`) and exits. Cells starting with spreadsheet formula characters get a leading apostrophe, like `--manifest`. |
 
 **Files that can't be sent:**
@@ -107,11 +108,12 @@ fsend <code> [flags]
 ```
 
 The receiver sees who is sending what, then confirms. Codes are
-forgiving: any case, spaces or dots instead of hyphens, or no hyphens at
-all. `fsend abc defg jkm` works too.
+forgiving about case, spaces or hyphens, or no hyphens at all — for
+example `fsend 7k3m 9q2x 4v8b r5tz` works. Other characters and the old
+10-letter format are rejected.
 
 To keep the code out of the process list, use
-`FSEND_CODE=abc-defg-jkm fsend`, or `fsend --receive` to be asked for it.
+`FSEND_CODE=7K3M-9Q2X-4V8B-R5TZ fsend`, or `fsend --receive` to be asked for it.
 
 | Flag | What it does |
 |---|---|
@@ -183,7 +185,7 @@ move next time, and short network drops are retried on their own.
 
 - **Sender still running:** run the same `fsend <code>` again on the
   same device. The code works only for that device now; anyone else gets
-  `E003`.
+  `E002`.
 - **Sender has exited:** the sender runs its command again and gets a
   new code. The receiver runs the new code **in the same folder**.
 
@@ -209,7 +211,7 @@ FSEND_PASSWORD=swordfish fsend "$(cat code.txt)" --quiet --yes --out ~/incoming
 stderr, and exit codes don't change.
 
 ```json
-{"v":1,"event":"code","code":"abc-defg-jkm"}
+{"v":1,"event":"code","code":"7K3M-9Q2X-4V8B-R5TZ","code_length":16}
 {"v":1,"event":"peer","name":"mbp","route":"local"}
 {"v":1,"event":"accepted"}
 {"v":1,"event":"progress","bytes":1048576,"total":2100000}
@@ -218,7 +220,7 @@ stderr, and exit codes don't change.
 
 | Event | When | Fields |
 |---|---|---|
-| `code` | Sender: the code is ready | `code`, and `install` / `install_powershell` (the install-and-receive lines; only with the default server) |
+| `code` | Sender: the code is ready | `code`, `code_length` (16 or 32), and `install` / `install_powershell` (the install-and-receive lines; only with the default server) |
 | `peer` | The other side connected | `name`, `route` |
 | `accepted` | The receiver said yes | — |
 | `retry` | A dropped connection is retried | `attempt`, `of`, `wait_ms` |
@@ -345,6 +347,7 @@ fsend doctor — checking what a transfer depends on
 ✓ config   server fsend.alzina.dev:443 (default)
 ✓ server   reachable in 152 ms
 ✓ clock    matches the server's
+✓ codes    16- and 32-character derivation ok
 ✓ UDP      relay fsend.alzina.dev:443 answered in 54 ms
 ✓ TCP      relay fallback over TCP works (echo in 61 ms)
 ✓ NAT      behind NAT, public address 203.0.113.7 — direct paths need hole
@@ -358,7 +361,7 @@ fsend doctor — checking what a transfer depends on
 ✓ mDNS     local roundtrip ok in 3 ms
 ✓ mDNS     answered on the LAN in 30 ms
 
-✓ All 12 checks passed. Transfers will try your local network first.
+✓ All 13 checks passed. Transfers will try your local network first.
 ```
 
 `✓` passed, `!` is a problem. A row with no mark is something doctor
@@ -369,7 +372,8 @@ count as a failure.
 |---|---|
 | `config` | Which server is set. |
 | `server` | The server answers. If not, transfers between networks fail; local ones still work. |
-| `clock` | Your clock against the server's. A wrong clock breaks local discovery. |
+| `clock` | Your clock against the server's. Rendezvous no longer depends on the clock; large skew can break TLS and logs. |
+| `codes` | Both 16- and 32-character code derivation works. |
 | `UDP` | The relay answers over UDP. If not, the relay falls back to TCP. |
 | `TCP` | The relay's TCP fallback works, for networks that block UDP. |
 | `NAT` | Whether you're behind NAT. Information only. |
@@ -447,7 +451,7 @@ declining a transfer. A prompt that gets no input at all (cron, CI,
 |---|---|
 | `1` | `E001` Server unreachable. |
 | `2` | `E002` Code not found. |
-| `3` | `E003` Code already used by another receiver. |
+| `3` | `E003` Code conflict, or another fsend on this device is already receiving it. |
 | `4` | `E004` Invalid code. |
 | `6` | `E006` The receiver declined (sender side). |
 | `7` | `E007` No receiver within an hour. |
@@ -484,20 +488,23 @@ declining a transfer. A prompt that gets no input at all (cron, CI,
 | `41` | `E041` `--update` from a development build. |
 | `42` | `E042` UDP is blocked and the TCP fallback failed. |
 | `43` | `E043` `fsend doctor` found a problem. |
-| `46` | `E046` Too many failed attempts to connect with this code; start a new transfer. |
+| `46` | `E046` Too many wrong password attempts; start a new transfer. |
 | `47` | `E047` The server's certificate isn't trusted (captive portal or proxy). |
 | `50` | `E050` Done, but some files were skipped. |
 | `51` | `E051` More than 4,000,000 files and folders. |
 | `60` | `E060` This fsend is too old for the server. |
 | `61` | `E061` `fsend server` stopped: its relay socket failed. |
 | `62` | `E062` Could not save the config file. |
+| `64` | `E064` The pairing server is too old; update it or switch servers. |
 | `99` | `E099` Unexpected error. Run with `--debug` and open an issue. |
 | `130` | `E026` Cancelled (Ctrl-C). |
 | `141` | The output pipe closed early (e.g. `\| head`). |
 
 ## Share codes
 
-Codes look like `abc-defg-jkm`: three groups of letters, without `i`,
-`l` or `o`. A code works for one receiver and dies when the sender
-exits. For how codes are protected, see
+Codes are 16 Crockford Base32 characters shown as
+`7K3M-9Q2X-4V8B-R5TZ` (80 bits), or 32 characters with `--code-length=32`
+(160 bits hyphenated in groups of four). The alphabet omits `I`, `L`,
+`O` and `U`. A code works for one receiver at a time and dies when the
+sender exits. For how codes are protected, see
 [Security → Share codes](security.md#share-codes).

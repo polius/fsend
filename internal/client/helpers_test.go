@@ -13,15 +13,18 @@ import (
 	"github.com/polius/fsend/internal/signaling"
 )
 
+const testCode = "7K3M9Q2X4V8BR5TZ"
+
 func newSignalingTestServer(t *testing.T) (*server.Server, string) {
 	t.Helper()
 	s := server.New(server.Config{
 		ServerVersion:        "0.0.0-test",
-		UnpairedTTL:          5 * time.Second,
-		PairedTTL:            5 * time.Second,
-		LongPollTimeout:      500 * time.Millisecond,
-		MaxSessionsPerIP:     10,
-		MaxNewSessionsPerMin: 100,
+		UnpairedTTL:          10 * time.Second,
+		PairedTTL:            10 * time.Second,
+		TentativeTTL:         5 * time.Second,
+		LongPollTimeout:      100 * time.Millisecond,
+		MaxSessionsPerIP:     20,
+		MaxNewSessionsPerMin: 200,
 	})
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
@@ -58,17 +61,7 @@ func proxyTo(t *testing.T, base string, w http.ResponseWriter, r *http.Request) 
 	}
 }
 
-type statusWriter struct {
-	http.ResponseWriter
-	status int
-}
-
-func (w *statusWriter) WriteHeader(code int) {
-	w.status = code
-	w.ResponseWriter.WriteHeader(code)
-}
-
-func joinUntil(ctx context.Context, t *testing.T, c *signaling.Client, code string) *server.JoinSessionResponse {
+func joinUntil(ctx context.Context, t *testing.T, c *signaling.Client, code string) *signaling.JoinResult {
 	t.Helper()
 	for {
 		joined, err := c.Join(ctx, code)
@@ -81,7 +74,11 @@ func joinUntil(ctx context.Context, t *testing.T, c *signaling.Client, code stri
 		if !errors.Is(err, fserrors.ErrCodeNotFound) && !errors.Is(err, fserrors.ErrCodeAlreadyClaimed) {
 			t.Fatalf("join: %v", err)
 		}
-		time.Sleep(250 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			t.Fatalf("join: %v", ctx.Err())
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 }
 

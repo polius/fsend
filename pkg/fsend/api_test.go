@@ -27,7 +27,7 @@ func TestHeadlessOptionValidation(t *testing.T) {
 		t.Fatalf("Send with Paths and Stream = %v, want ErrUsage", err)
 	}
 	_, err = fsend.Receive(context.Background(), fsend.ReceiveOptions{
-		Code:      "abc-defg-jkm",
+		Code:      "7K3M-9Q2X-4V8B-R5TZ",
 		TargetDir: t.TempDir(),
 		Sink:      &bytes.Buffer{},
 	})

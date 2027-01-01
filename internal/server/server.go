@@ -3,8 +3,9 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/base32"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,7 +22,7 @@ import (
 
 	"github.com/oklog/ulid/v2"
 
-	"github.com/polius/fsend/internal/code"
+	"github.com/polius/fsend/internal/protocol"
 	"github.com/polius/fsend/internal/relay"
 	"github.com/polius/fsend/internal/update"
 	"github.com/polius/fsend/internal/wire"
@@ -31,137 +32,91 @@ import (
 type Config struct {
 	ServerVersion        string
 	UnpairedTTL          time.Duration // default 1h
-	AbandonedTTL         time.Duration // default 5m
+	AbandonedTTL         time.Duration // default 90s
 	PairedTTL            time.Duration // default 600s
+	TentativeTTL         time.Duration // default 45s
 	LongPollTimeout      time.Duration // default 25s
-	MaxSessionsPerIP     int           // 0 = unlimited (the default; the caps are opt-in)
-	MaxNewSessionsPerMin int           // 0 = unlimited (the default; the caps are opt-in)
+	MaxSessionsPerIP     int           // 0 = unlimited (opt-in caps)
+	MaxNewSessionsPerMin int           // 0 = unlimited
+	MaxJoinsPerIPPerMin  int           // 0 = unlimited
+	MaxJoinsPerMin       int           // 0 = unlimited
+	MaxWaitingSessions   int           // 0 = unlimited
 	Logger               *slog.Logger
 
-	// ServerPassword, when non-empty, gates every endpoint except
-	// /health behind a constant-time match on the X-Fsend-Auth
-	// header. Empty leaves the server open (the default for the public
-	// fsend.alzina.dev pairing server and for the canonical Docker stack).
+	// ServerPassword gates every endpoint except probes behind X-Fsend-Auth.
 	ServerPassword string
 
-	// MinClientVersion, when set, makes create/join answer 426 to fsend
-	// releases below it (by the User-Agent semver). Dev builds pass.
+	// MinClientVersion makes create/join answer 426 to older releases.
 	MinClientVersion string
 
-	// RelayPublicAddr, when set, is the host:port advertised for STUN and
-	// the relay instead of host(request.Host):relayUDPPort — for a CDN-
-	// proxied or split signaling hostname.
+	// RelayPublicAddr overrides the advertised STUN/relay host:port.
 	RelayPublicAddr string
 
-	// TrustedProxies lists the reverse proxies whose X-Forwarded-For the
-	// server believes. A request whose direct peer is in the list is
-	// keyed on the rightmost address in that header that is not itself a
-	// trusted proxy; every other request on its direct peer. Empty (the
-	// default) ignores forwarded headers entirely: behind a proxy, every
-	// client then shares the proxy's per-IP limits.
+	// TrustedProxies lists reverse proxies whose X-Forwarded-For is trusted.
 	TrustedProxies []netip.Prefix
 }
 
 // Default fills in zero values with sensible defaults.
 func (c *Config) Default() {
 	if c.UnpairedTTL == 0 {
-		// One hour. The sender is expected to hold the terminal open for
-		// as long as they're waiting for a receiver; a tight cap here
-		// would surface as a confusing "code expired" failure even when
-		// the sender's process is still alive.
 		c.UnpairedTTL = time.Hour
 	}
 	if c.AbandonedTTL == 0 {
-		// Live senders touch their session every /wait long-poll
-		// (≤LongPollTimeout apart). A session not seen for 5 minutes
-		// has a dead client — reclaim it so a crashed or killed fsend
-		// doesn't hold one of the MaxSessionsPerIP slots for the full
-		// UnpairedTTL hour.
-		c.AbandonedTTL = 5 * time.Minute
+		c.AbandonedTTL = 90 * time.Second
 	}
 	if c.PairedTTL == 0 {
 		c.PairedTTL = 600 * time.Second
 	}
+	if c.TentativeTTL == 0 {
+		c.TentativeTTL = 45 * time.Second
+	}
 	if c.LongPollTimeout == 0 {
 		c.LongPollTimeout = 25 * time.Second
 	}
-	// MaxSessionsPerIP / MaxNewSessionsPerMin are not defaulted here: 0
-	// means unlimited, which is also what the env layer passes for an
-	// unset var — the caps are opt-in (see docs/self-hosting.md). Mapping
-	// 0→a positive default here would make "unlimited" unreachable.
 	if c.Logger == nil {
 		c.Logger = slog.Default()
 	}
 }
 
-// Resource limits on signaling requests. Constants rather than Config
-// fields because no operator should ever need to tune them — they exist
-// to keep one buggy or malicious peer from exhausting server memory,
-// not to express a product knob.
+// Resource limits on signaling requests.
 const (
-	// MaxHeaderBytes is the HTTP header limit the server command applies.
-	// It also bounds the server-password header, so auth comparison can use
-	// a fixed-width buffer without an unbounded allocation.
-	MaxHeaderBytes = 16 << 10
-
-	// maxRequestBodyBytes caps any inbound JSON body. Every legitimate
-	// request payload (CreateSessionRequest, JoinSessionRequest,
-	// CandidatesPushRequest, RelayAllocateRequest, WaitRequest) is well
-	// under 1 KiB; 16 KiB leaves several orders of magnitude of headroom
-	// for ICE candidate batches without admitting a multi-MB push.
-	maxRequestBodyBytes = 16 * 1024
-
-	// maxCandidatesPerSide bounds how many ICE candidates one peer can
-	// accumulate on the pairing server before further pushes are rejected.
-	// pion typically gathers fewer than 10 (host + srflx pairs across
-	// interfaces); 64 is generous and still cheap to keep in memory.
-	maxCandidatesPerSide = 64
+	MaxHeaderBytes                    = 16 << 10
+	maxRequestBodyBytes               = 32 << 10
+	maxSignalingBlobBytes             = 12 << 10
+	maxSignalEnvelopesPerRolePerEpoch = 128
+	maxSignalKindBytes                = 64
+	maxSessionIDBytes                 = 26
 )
 
-// Server implements the HTTP signaling layer.
-//
-// Concurrency model: a single sync.Mutex guards the session table. The
-// table is small (one entry per active pairing, sessions live <60s
-// typically), so contention is negligible. A janitor goroutine sweeps
-// expired entries every 10 seconds.
+// Server implements the HTTP signaling layer. A single mutex guards the
+// in-memory session table.
 type Server struct {
 	cfg      Config
 	started  time.Time
 	mu       sync.Mutex
 	bySlot   map[string]*session
 	byID     map[string]*session
-	ipCounts map[string]int         // active sessions per source IP
-	ipBucket map[string]*rateBucket // new-session rate limiter per source IP
-	// consumed tombstones slots whose code was used (slot → expiry), so a
-	// late second receiver hears 409 "already claimed", not 404.
-	consumed map[string]time.Time
+	ipCounts map[string]int
+	ipBucket map[string]*rateBucket
 
-	// Relay-fallback wiring (optional). When non-nil, the server exposes
-	// POST /v1/relay/allocate and returns "host(request.Host):relayUDPPort"
-	// — the same hostname the client used to reach signaling, paired with
-	// the configured UDP port. No operator config needed for stock setups.
 	relayAllocator RelayAllocator
 	relayUDPPort   int
 
 	met serverMetrics
 
-	stopping chan struct{} // closed by ReleaseWaiters
+	stopping chan struct{}
 	stopOnce sync.Once
 }
 
-// serverMetrics holds aggregate counters for /metrics (cumulative
-// since boot). sessions_active is read from the live map at scrape time.
 type serverMetrics struct {
 	sessionsCreated atomic.Uint64
-	sessionsPaired  atomic.Uint64 // sessions a receiver successfully joined
-	rejRate         atomic.Uint64 // rate-limit rejections
-	rejConcurrency  atomic.Uint64 // concurrency-cap rejections
-	rejAuth         atomic.Uint64 // wrong/missing server password
+	sessionsPaired  atomic.Uint64
+	rejRate         atomic.Uint64
+	rejConcurrency  atomic.Uint64
+	rejAuth         atomic.Uint64
 }
 
-// RelayAllocator is the minimal interface internal/relay.Server exposes
-// for our purposes — abstracting it lets us test the signaling layer
-// without standing up real UDP sockets.
+// RelayAllocator is the minimal interface internal/relay.Server exposes.
 type RelayAllocator interface {
 	Allocate() (relay.Token, error)
 	Status(relay.Token) string
@@ -171,17 +126,12 @@ type RelayAllocator interface {
 }
 
 // WithRelay wires a relay allocator into the signaling layer.
-// udpPort is the UDP port the relay listens on; the public address
-// advertised to clients is host(request.Host):udpPort.
 func (s *Server) WithRelay(allocator RelayAllocator, udpPort int) *Server {
 	s.relayAllocator = allocator
 	s.relayUDPPort = udpPort
 	return s
 }
 
-// relayAddrFor builds the host:port to advertise to a client by pairing
-// the request's Host header (what the client used to reach signaling)
-// with the relay's UDP port.
 func (s *Server) relayAddrFor(r *http.Request) string {
 	if s.cfg.RelayPublicAddr != "" {
 		return s.cfg.RelayPublicAddr
@@ -193,8 +143,6 @@ func (s *Server) relayAddrFor(r *http.Request) string {
 	return net.JoinHostPort(host, strconv.Itoa(s.relayUDPPort))
 }
 
-// stunAddrFor returns the STUN/relay address to advertise, or "" when no
-// relay is wired (nothing to offer for srflx gathering).
 func (s *Server) stunAddrFor(r *http.Request) string {
 	if s.relayAllocator == nil {
 		return ""
@@ -202,8 +150,6 @@ func (s *Server) stunAddrFor(r *http.Request) string {
 	return s.relayAddrFor(r)
 }
 
-// relayForwardingDisabled reports whether a relay is wired but STUN-only, so
-// clients whose ICE fails can fail fast instead of attempting a doomed alloc.
 func (s *Server) relayForwardingDisabled() bool {
 	return s.relayAllocator != nil && !s.relayAllocator.Forwarding()
 }
@@ -219,11 +165,9 @@ func New(cfg Config) *Server {
 		ipCounts: make(map[string]int),
 		ipBucket: make(map[string]*rateBucket),
 		stopping: make(chan struct{}),
-		consumed: make(map[string]time.Time),
 	}
 }
 
-// rateBucket is a tiny token bucket: at most N events per window.
 type rateBucket struct {
 	stamps []time.Time
 }
@@ -244,24 +188,17 @@ func (b *rateBucket) allow(now time.Time, limit int, window time.Duration) bool 
 	return true
 }
 
-// AuthHeader is the HTTP header clients use to present a self-hosted
-// server's shared password. Distinct from the Authorization: Bearer
-// scheme, which carries the per-session role token issued by Create /
-// Join — the two auth surfaces are independent.
+// AuthHeader is the shared-secret self-hosted server password header.
 const AuthHeader = "X-Fsend-Auth"
 
-// ProtocolHeader carries the client's newest wire protocol version
-// (wire.ProtocolVersion, decimal) on every pairing request.
+// ProtocolHeader carries the client's wire protocol version on every pairing
+// request.
 const ProtocolHeader = "X-Fsend-Protocol"
 
-// clientUpgradeMsg is the 426 body. Old clients without E060 print it raw.
 const clientUpgradeMsg = "fsend client too old for this server; run `fsend --update` " +
 	"or reinstall: https://github.com/polius/fsend#install"
 
-// clientAllowed answers 426 Upgrade Required for a client that cannot pair
-// through this server: one speaking a wire protocol older than this build
-// supports (its peer would fail the HELLO anyway), or a release below
-// Config.MinClientVersion. Checked at create/join, where every flow starts.
+// clientAllowed answers 426 when a client speaks an older protocol or release.
 func (s *Server) clientAllowed(w http.ResponseWriter, r *http.Request) bool {
 	p, err := strconv.Atoi(r.Header.Get(ProtocolHeader))
 	ok := err == nil && p >= int(wire.MinProtocolVersion)
@@ -275,41 +212,55 @@ func (s *Server) clientAllowed(w http.ResponseWriter, r *http.Request) bool {
 	return ok
 }
 
-// Handler returns the HTTP handler the server should expose. When
-// Config.ServerPassword is set, every endpoint except /health is
-// wrapped in a constant-time password check; /health stays open so
-// Docker HEALTHCHECK and monitoring don't need to share the secret.
+// Handler returns the HTTP handler the server exposes.
 func (s *Server) Handler() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("POST /v1/session", s.createSession)
-	m.HandleFunc("POST /v1/session/{slot}/join", s.joinSession)
-	m.HandleFunc("POST /v1/session/{slot}/wait", s.waitSession)
-	m.HandleFunc("POST /v1/session/{id}/candidates", s.pushCandidates)
-	m.HandleFunc("GET /v1/session/{id}/candidates", s.pullCandidates)
+	m.HandleFunc("POST /v1/session/join/challenge", s.joinChallenge)
+	m.HandleFunc("POST /v1/session/join", s.joinSession)
+	m.HandleFunc("POST /v1/session/{slot}/join", s.legacyJoin)
+	m.HandleFunc("POST /v1/session/{id}/wait", s.waitSession)
+	m.HandleFunc("POST /v1/session/{id}/confirm", s.confirmSession)
+	m.HandleFunc("POST /v1/session/{id}/release", s.releaseSession)
+	m.HandleFunc("POST /v1/session/{id}/signal", s.pushSignal)
+	m.HandleFunc("GET /v1/session/{id}/signal", s.pullSignals)
 	m.HandleFunc("DELETE /v1/session/{id}", s.deleteSession)
 	m.HandleFunc("POST /v1/relay/allocate", s.allocateRelay)
 	m.HandleFunc("GET /v1/relay/status", s.relayStatus)
 	m.HandleFunc("GET /v1/relay/ws", s.relayWebSocket)
-	// /health is the legacy combined probe (kept for existing monitors and
-	// the documented Docker HEALTHCHECK); /healthz is pure liveness (always
-	// 200 — the process is up); /readyz is readiness (503 while a wired
-	// relay's read loop is dead, so an orchestrator stops routing here).
 	m.HandleFunc("GET /health", s.health)
 	m.HandleFunc("GET /healthz", s.liveness)
 	m.HandleFunc("GET /readyz", s.readiness)
-	// {$} matches exactly "/" so unknown paths still 404.
 	m.HandleFunc("GET /{$}", s.root)
 	var h http.Handler = m
 	if s.cfg.ServerPassword != "" {
 		h = s.withServerAuth(h)
 	}
+	h = withProtocolHeader(h)
 	h = s.accessLog(m, h)
 	return withSecurityHeaders(h)
 }
 
-// withSecurityHeaders sets the low-cost hardening headers on every response.
-// HSTS is only acted on over HTTPS (the TLS terminator sits in front); on
-// plaintext it is ignored by browsers, so one unconditional set is safe.
+// withProtocolHeader stamps the server's wire protocol on /v1 responses so
+// a current client can distinguish a current server's ordinary 404 from an
+// old server (which never sends this header). Probes stay version-free.
+func withProtocolHeader(next http.Handler) http.Handler {
+	ver := strconv.Itoa(int(wire.ProtocolVersion))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/v1/") {
+			w.Header().Set(ProtocolHeader, ver)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// legacyJoin is the old protocol-4 join path. Current clients never use it;
+// old clients get the same 426/E060 upgrade response as old senders rather
+// than a mux 404.
+func (s *Server) legacyJoin(w http.ResponseWriter, r *http.Request) {
+	s.clientAllowed(w, r)
+}
+
 func withSecurityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -320,12 +271,9 @@ func withSecurityHeaders(next http.Handler) http.Handler {
 	})
 }
 
-// accessLog emits one structured line per request. Failures (4xx/5xx) log at
-// info so an operator gets an audit trail out of the box; successes log at
-// debug so a busy public server isn't drowned at the default level.
-//
-// Privacy: the default level records only the route pattern. The raw path
-// (it carries the slot or session ID) and the client IP are debug-only.
+// accessLog emits one structured line per request with only route-pattern
+// and non-identifying request metadata. Paths, IPs, headers, and bodies are
+// never logged.
 func (s *Server) accessLog(mux *http.ServeMux, inner http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -340,29 +288,21 @@ func (s *Server) accessLog(mux *http.ServeMux, inner http.Handler) http.Handler 
 			return
 		}
 		route := r.Pattern
-		if route == "" { // a gate answered before the mux ran
+		if route == "" {
 			_, route = mux.Handler(r)
 		}
-		attrs := []any{"method", r.Method, "route", route, "status", rec.status,
-			"bytes", rec.written, "duration_ms", time.Since(start).Milliseconds()}
-		if s.cfg.Logger.Enabled(ctx, slog.LevelDebug) {
-			attrs = append(attrs, "path", r.URL.Path, "ip", s.clientIP(r))
-		}
-		s.cfg.Logger.Log(ctx, level, "http request", attrs...)
+		s.cfg.Logger.Log(ctx, level, "http request",
+			"method", r.Method, "route", route, "status", rec.status,
+			"bytes", rec.written, "duration_ms", time.Since(start).Milliseconds())
 	})
 }
 
-// statusRecorder captures the status and byte count of a response for the
-// access log. Unwrap exposes the underlying writer's optional interfaces
-// (the relay's WebSocket upgrade needs Hijacker).
 type statusRecorder struct {
 	http.ResponseWriter
 	status  int
 	written int
 }
 
-// Unwrap lets http.ResponseController reach the underlying writer
-// (Flush, Hijack) through the recorder.
 func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 func (r *statusRecorder) WriteHeader(code int) {
@@ -381,10 +321,6 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 	return n, err
 }
 
-// withServerAuth wraps inner with a header check that constant-time
-// compares X-Fsend-Auth against the configured password. The probe
-// endpoints (/health, /healthz, /readyz) and / pass through so Docker
-// HEALTHCHECK and monitoring don't need to share the secret.
 func (s *Server) withServerAuth(inner http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -403,11 +339,6 @@ func (s *Server) withServerAuth(inner http.Handler) http.Handler {
 	})
 }
 
-// authTokenEqual compares the configured server password with a request
-// header using fixed-width, length-independent work. Padding both sides to
-// MaxHeaderBytes avoids ConstantTimeCompare's unequal-length short-circuit
-// (which would reveal the password length) without hashing the secret with
-// a fast hash; the HTTP header ceiling bounds both inputs.
 func authTokenEqual(want, got string) bool {
 	if want == "" || got == "" || len(want) > MaxHeaderBytes || len(got) > MaxHeaderBytes {
 		return false
@@ -418,9 +349,6 @@ func authTokenEqual(want, got string) bool {
 	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
 }
 
-// relayStatus reports the eviction reason for a relay allocation,
-// keyed by the session's token. Used by the CLI to translate an opaque
-// "relay path dropped" into an actionable message (cap hit, idle).
 func (s *Server) relayStatus(w http.ResponseWriter, r *http.Request) {
 	if s.relayAllocator == nil {
 		writeJSONError(w, http.StatusServiceUnavailable, "relay not enabled")
@@ -433,16 +361,12 @@ func (s *Server) relayStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	sess, ok := s.byID[id]
-	// Bearer-gate the probe with the session's role token, matching
-	// allocateRelay. A missing session and an unauthorized caller both
-	// return "unknown" so this leaks no existence oracle to a third party
-	// who only sniffed the session_id.
 	if !ok || !sess.relayTokenSet {
 		s.mu.Unlock()
 		writeJSON(w, http.StatusOK, RelayStatusResponse{State: "unknown"})
 		return
 	}
-	if _, authed := sess.sideForToken(bearerToken(r)); !authed {
+	if _, authed := s.sideForToken(sess, bearerToken(r)); !authed {
 		s.mu.Unlock()
 		writeJSON(w, http.StatusOK, RelayStatusResponse{State: "unknown"})
 		return
@@ -468,7 +392,7 @@ func (s *Server) allocateRelay(w http.ResponseWriter, r *http.Request) {
 	}
 	var body RelayAllocateRequest
 	if err := decodeJSON(w, r, &body); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "bad json")
+		writeDecodeError(w, err)
 		return
 	}
 	if body.SessionID == "" {
@@ -483,34 +407,20 @@ func (s *Server) allocateRelay(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "session not found")
 		return
 	}
-	// Bearer-gate the alloc: a session_id is a ULID and effectively
-	// unguessable, but defense-in-depth — without this check, a leaked
-	// or sniffed session_id alone would let a third party mint the relay
-	// token and race the legitimate peer to register as peerA on the
-	// relay's UDP demux.
-	if _, ok := sess.sideForToken(tok); !ok {
+	if _, ok := s.sideForToken(sess, tok); !ok {
 		s.mu.Unlock()
 		writeJSONError(w, http.StatusUnauthorized, "missing or invalid role token")
 		return
 	}
-	// One token per session: both peers must end up with the same value
-	// so the relay's source-addr de-mux pairs them. Allocate lazily on
-	// first call; subsequent calls reuse. So only the first caller sees a
-	// budget-exhausted refusal here; if the budget is spent between the two
-	// calls, the second peer gets the cached token and instead converges on
-	// the same reason via the in-flight breaker (handle → status probe).
 	if !sess.relayTokenSet {
 		t, err := s.relayAllocator.Allocate()
 		if err != nil {
 			s.mu.Unlock()
-			// Budget spent: answer 200 with a flag (like ForwardingDisabled)
-			// so the client fails fast with a specific reason rather than
-			// treating an opaque 5xx as a generic connectivity failure.
 			if errors.Is(err, relay.ErrBudgetExhausted) {
 				writeJSON(w, http.StatusOK, RelayAllocateResponse{BudgetExhausted: true})
 				return
 			}
-			if errors.Is(err, relay.ErrDraining) { // restarting: retry shortly
+			if errors.Is(err, relay.ErrDraining) {
 				w.Header().Set("Retry-After", "5")
 				writeJSONError(w, http.StatusServiceUnavailable, "server restarting")
 				return
@@ -532,8 +442,7 @@ func (s *Server) allocateRelay(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// StartJanitor launches the background eviction loop. It exits when ctx
-// is cancelled.
+// StartJanitor launches the background eviction loop.
 func (s *Server) StartJanitor(ctx context.Context) {
 	t := time.NewTicker(10 * time.Second)
 	defer t.Stop()
@@ -547,8 +456,6 @@ func (s *Server) StartJanitor(ctx context.Context) {
 	}
 }
 
-// evictSafe runs one eviction sweep with panic recovery, so a bug in evict
-// can't silently kill the janitor and let the session maps grow unbounded.
 func (s *Server) evictSafe(now time.Time) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -561,40 +468,31 @@ func (s *Server) evictSafe(now time.Time) {
 func (s *Server) evict(now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for id, sess := range s.byID {
+	for _, sess := range s.byID {
 		switch sess.State {
 		case "waiting":
 			expired := now.Sub(sess.CreatedAt) > s.cfg.UnpairedTTL
 			abandoned := now.Sub(sess.LastSeen) > s.cfg.AbandonedTTL
 			if expired || abandoned {
-				delete(s.byID, id)
-				delete(s.bySlot, sess.Slot)
-				s.releaseIP(sess.SenderRateKey)
-				close(sess.waiters)
-				reason := "expired"
-				if abandoned && !expired {
-					reason = "abandoned"
+				s.removeSessionLocked(sess)
+			}
+		case "paired_unconfirmed":
+			if now.Sub(sess.PairedAt) > s.cfg.TentativeTTL {
+				if now.Sub(sess.CreatedAt) > s.cfg.UnpairedTTL {
+					s.removeSessionLocked(sess)
+					continue
 				}
-				s.cfg.Logger.Debug("session evicted", "slot", sess.Slot, "reason", reason)
+				if err := s.requeueLocked(sess); err != nil {
+					s.cfg.Logger.Error("session requeue failed", "err", err)
+					s.removeSessionLocked(sess)
+				}
 			}
-		case "paired":
-			if now.Sub(sess.PairedAt) > s.cfg.PairedTTL {
-				delete(s.byID, id)
-				delete(s.bySlot, sess.Slot)
-				s.releaseIP(sess.SenderRateKey)
-				s.releaseIP(sess.ReceiverRateKey)
-				s.cfg.Logger.Debug("session evicted", "slot", sess.Slot, "reason", "paired_ttl")
+		case "confirmed":
+			if now.Sub(sess.ConfirmedAt) > s.cfg.PairedTTL {
+				s.removeSessionLocked(sess)
 			}
 		}
 	}
-	for slot, exp := range s.consumed {
-		if now.After(exp) {
-			delete(s.consumed, slot)
-		}
-	}
-	// Drop rate-limit buckets whose stamps have all aged out. Without
-	// this, every IP that ever connected lives in ipBucket forever — the
-	// allowNewSession write path only creates entries.
 	cutoff := now.Add(-time.Minute)
 	for key, b := range s.ipBucket {
 		keep := b.stamps[:0]
@@ -610,27 +508,71 @@ func (s *Server) evict(now time.Time) {
 	}
 }
 
-// root is a human-friendly liveness banner for browsers hitting "/".
-// Machine clients use /health; this stays plain text and version-free.
+func (s *Server) removeSessionLocked(sess *session) {
+	delete(s.byID, sess.ID)
+	if s.bySlot[sess.Slot] == sess {
+		delete(s.bySlot, sess.Slot)
+	}
+	if sess.SenderRateKey != "" {
+		s.releaseIP(sess.SenderRateKey)
+		sess.SenderRateKey = ""
+	}
+	if sess.ReceiverRateKey != "" {
+		s.releaseIP(sess.ReceiverRateKey)
+		sess.ReceiverRateKey = ""
+	}
+	closeWaiters(sess)
+}
+
+func closeWaiters(sess *session) {
+	if sess.waiters != nil {
+		close(sess.waiters)
+		sess.waiters = nil
+	}
+}
+
+func wakeWaiters(sess *session) {
+	if sess.waiters != nil {
+		close(sess.waiters)
+	}
+	sess.waiters = make(chan struct{})
+}
+
+// requeueLocked returns a paired_unconfirmed session to waiting with a fresh
+// epoch and challenge. Must be called with s.mu held.
+func (s *Server) requeueLocked(sess *session) error {
+	challenge, err := newChallenge()
+	if err != nil {
+		return err
+	}
+	if sess.ReceiverRateKey != "" {
+		s.releaseIP(sess.ReceiverRateKey)
+		sess.ReceiverRateKey = ""
+	}
+	sess.receiverTokenSet = false
+	sess.receiverTokenHash = [32]byte{}
+	sess.ReceiverBlob = nil
+	sess.State = "waiting"
+	sess.Epoch++
+	sess.Challenge = challenge
+	sess.PairedAt = time.Time{}
+	sess.signals = map[string][]SignalEnvelope{}
+	sess.maxSeq = map[string]uint64{}
+	wakeWaiters(sess)
+	return nil
+}
+
 func (s *Server) root(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	_, _ = io.WriteString(w, "fsend server is up and running\n")
 }
 
-// health is the legacy combined probe: same semantics as readiness, kept so
-// existing monitors and the documented Docker HEALTHCHECK keep working.
 func (s *Server) health(w http.ResponseWriter, r *http.Request) { s.readiness(w, r) }
 
-// liveness reports only that the process is up, so an orchestrator can
-// distinguish "restart me" from "don't route to me yet".
 func (s *Server) liveness(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, HealthResponse{Status: "ok"})
 }
 
-// readiness reports whether the server is ready to take traffic. If a relay is
-// wired and its read loop has died, report the degradation so an orchestrator
-// restarts the container instead of trusting a zombie that still hands out
-// relay tokens for a relay that forwards nothing.
 func (s *Server) readiness(w http.ResponseWriter, _ *http.Request) {
 	status, code := "ok", http.StatusOK
 	if h, ok := s.relayAllocator.(interface{ Healthy() bool }); ok && !h.Healthy() {
@@ -639,31 +581,101 @@ func (s *Server) readiness(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, code, HealthResponse{Status: status})
 }
 
+func newChallenge() (string, error) {
+	b, err := protocol.Random32()
+	if err != nil {
+		return "", err
+	}
+	return protocol.Hex(b), nil
+}
+
+func newRoleToken() (string, [32]byte, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", [32]byte{}, fmt.Errorf("server: role token entropy: %w", err)
+	}
+	return hex.EncodeToString(raw[:]), sha256.Sum256(raw[:]), nil
+}
+
+func tokenHash(token string) ([32]byte, bool) {
+	if len(token) != 64 || token != strings.ToLower(token) {
+		return [32]byte{}, false
+	}
+	raw, err := hex.DecodeString(token)
+	if err != nil || len(raw) != 32 {
+		return [32]byte{}, false
+	}
+	return sha256.Sum256(raw), true
+}
+
+func tokenHashEqual(want [32]byte, set bool, token string) bool {
+	if !set {
+		return false
+	}
+	got, ok := tokenHash(token)
+	if !ok {
+		return false
+	}
+	return subtle.ConstantTimeCompare(want[:], got[:]) == 1
+}
+
 func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	if !s.clientAllowed(w, r) {
 		return
 	}
-	clientIP := s.clientIP(r)
-	rateKey := rateLimitKey(clientIP)
-
-	// The slot is required and client-derived: the client generates the
-	// code locally and sends only its argon2id stretch (internal/code.Slot).
-	// The server never sees the code, so it can't run the PAKE against
-	// either peer. Validate the shape so the session table only ever
-	// holds well-formed slots.
 	var body CreateSessionRequest
 	if err := decodeJSON(w, r, &body); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "bad json")
+		writeDecodeError(w, err)
 		return
 	}
-	slot := strings.ToLower(strings.TrimSpace(body.Slot))
-	if code.ValidateSlot(slot) != nil {
+	pk, err := protocol.ParseSlot(body.Slot)
+	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "missing or malformed slot")
+		return
+	}
+	nonce, err := protocol.ParseNonce(body.SenderNonce)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "missing or malformed sender_nonce")
+		return
+	}
+	signaling, err := protocol.DecodeBlob(body.SenderSignaling)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "malformed sender_signaling")
+		return
+	}
+	if len(signaling) > maxSignalingBlobBytes {
+		writeJSONError(w, http.StatusRequestEntityTooLarge, "sender_signaling too large")
+		return
+	}
+	sig, err := protocol.ParseSignature(body.Signature)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "malformed signature")
+		return
+	}
+	if !protocol.Verify(pk, protocol.CreateInput(pk, nonce, signaling), sig) {
+		writeJSONError(w, http.StatusForbidden, "invalid signature")
+		return
+	}
+
+	clientIP := s.clientIP(r)
+	rateKey := rateLimitKey(clientIP)
+	now := time.Now()
+	sid := ulid.MustNew(ulid.Now(), rand.Reader).String()
+	challenge, err := newChallenge()
+	if err != nil {
+		s.cfg.Logger.Error("session create: challenge", "err", err)
+		writeJSONError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	senderToken, senderHash, err := newRoleToken()
+	if err != nil {
+		s.cfg.Logger.Error("session create: role token", "err", err)
+		writeJSONError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 
 	s.mu.Lock()
-	if !s.allowNewSession(clientIP, time.Now()) {
+	if !s.allowNewSession(clientIP, now) {
 		s.mu.Unlock()
 		s.met.rejRate.Add(1)
 		writeJSONError(w, http.StatusTooManyRequests, "rate limit hit")
@@ -675,111 +687,171 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusTooManyRequests, "too many concurrent sessions for this IP")
 		return
 	}
-
-	// Taken slot → 409; the client owns code generation, so it retries
-	// with a fresh code+slot. With ~2^45 codes an honest collision is
-	// effectively impossible, so this is bounded-retry insurance, not a
-	// hot path.
-	if _, taken := s.bySlot[slot]; taken || s.isConsumed(slot) {
+	if s.cfg.MaxWaitingSessions > 0 && s.waitingCountLocked() >= s.cfg.MaxWaitingSessions {
+		s.mu.Unlock()
+		s.met.rejRate.Add(1)
+		writeJSONError(w, http.StatusTooManyRequests, "waiting session limit reached")
+		return
+	}
+	if _, taken := s.bySlot[body.Slot]; taken {
 		s.mu.Unlock()
 		writeJSONError(w, http.StatusConflict, "slot already in use")
 		return
 	}
-
-	// crypto/rand entropy: session IDs must be unguessable, not just unique.
-	sid := ulid.MustNew(ulid.Now(), rand.Reader).String()
-	senderTok, err := newRoleToken()
-	if err != nil {
-		s.mu.Unlock()
-		s.cfg.Logger.Error("session create: role token", "err", err)
-		writeJSONError(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	senderICE, err := newIceCreds()
-	if err != nil {
-		s.mu.Unlock()
-		s.cfg.Logger.Error("session create: ICE credentials", "err", err)
-		writeJSONError(w, http.StatusInternalServerError, "internal error")
-		return
-	}
 	sess := &session{
 		ID:            sid,
-		Slot:          slot,
+		Slot:          body.Slot,
+		PublicKey:     append([]byte(nil), pk...),
 		SenderRateKey: rateKey,
-		SenderICE:     senderICE,
-		SenderToken:   senderTok,
-		State:         "waiting",
-		CreatedAt:     time.Now(),
-		LastSeen:      time.Now(),
-		waiters:       make(chan struct{}),
+		SenderBlob: SenderBlob{
+			Slot:            body.Slot,
+			SenderNonce:     body.SenderNonce,
+			SenderSignaling: body.SenderSignaling,
+			Signature:       body.Signature,
+		},
+		senderTokenHash: senderHash,
+		State:           "waiting",
+		Epoch:           1,
+		Challenge:       challenge,
+		CreatedAt:       now,
+		LastSeen:        now,
+		signals:         map[string][]SignalEnvelope{},
+		maxSeq:          map[string]uint64{},
+		waiters:         make(chan struct{}),
 	}
-	s.bySlot[slot] = sess
+	s.bySlot[sess.Slot] = sess
 	s.byID[sid] = sess
 	s.ipCounts[rateKey]++
 	s.mu.Unlock()
 	s.met.sessionsCreated.Add(1)
-	s.cfg.Logger.Debug("session created", "slot", slot, "ip", clientIP)
 
 	writeJSON(w, http.StatusOK, CreateSessionResponse{
 		SessionID:               sid,
-		IceCredentials:          sess.SenderICE,
+		SenderToken:             senderToken,
 		TTLSeconds:              int(s.cfg.UnpairedTTL.Seconds()),
 		ServerVersion:           s.cfg.ServerVersion,
-		RoleToken:               senderTok,
 		RelayAddr:               s.stunAddrFor(r),
 		RelayForwardingDisabled: s.relayForwardingDisabled(),
 	})
+}
+
+func (s *Server) waitingCountLocked() int {
+	n := 0
+	for _, sess := range s.byID {
+		if sess.State == "waiting" {
+			n++
+		}
+	}
+	return n
+}
+
+func (s *Server) joinChallenge(w http.ResponseWriter, r *http.Request) {
+	if !s.clientAllowed(w, r) {
+		return
+	}
+	var body JoinChallengeRequest
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	slot, err := protocol.ParseSlot(body.Slot)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "missing or malformed slot")
+		return
+	}
+	slotHex := hex.EncodeToString(slot)
+	clientIP := s.clientIP(r)
+	s.mu.Lock()
+	if !s.allowJoin(clientIP, time.Now()) {
+		s.mu.Unlock()
+		s.met.rejRate.Add(1)
+		writeJSONError(w, http.StatusTooManyRequests, "rate limit hit")
+		return
+	}
+	sess, ok := s.bySlot[slotHex]
+	if !ok || sess.State != "waiting" {
+		s.mu.Unlock()
+		writeJSONError(w, http.StatusNotFound, "code not found")
+		return
+	}
+	resp := JoinChallengeResponse{SessionID: sess.ID, Challenge: sess.Challenge, Epoch: sess.Epoch}
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) joinSession(w http.ResponseWriter, r *http.Request) {
 	if !s.clientAllowed(w, r) {
 		return
 	}
-	slot := strings.ToLower(r.PathValue("slot"))
+	var body JoinSessionRequest
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	pk, err := protocol.ParseSlot(body.Slot)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "missing or malformed slot")
+		return
+	}
+	challenge, err := protocol.ParseNonce(body.Challenge)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "missing or malformed challenge")
+		return
+	}
+	nonce, err := protocol.ParseNonce(body.ReceiverNonce)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "missing or malformed receiver_nonce")
+		return
+	}
+	signaling, err := protocol.DecodeBlob(body.ReceiverSignaling)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "malformed receiver_signaling")
+		return
+	}
+	if len(signaling) > maxSignalingBlobBytes {
+		writeJSONError(w, http.StatusRequestEntityTooLarge, "receiver_signaling too large")
+		return
+	}
+	sig, err := protocol.ParseSignature(body.Signature)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "malformed signature")
+		return
+	}
+	if !validSessionID(body.SessionID) {
+		writeJSONError(w, http.StatusBadRequest, "malformed session_id")
+		return
+	}
+	if !protocol.Verify(pk, protocol.JoinInput(pk, body.SessionID, body.Epoch, challenge, nonce, signaling), sig) {
+		writeJSONError(w, http.StatusForbidden, "invalid signature")
+		return
+	}
+	slotHex := hex.EncodeToString(pk)
 	clientIP := s.clientIP(r)
 	rateKey := rateLimitKey(clientIP)
-	// The body is optional: older clients' bodies carry nothing the
-	// server needs, so a missing or malformed one just means no nonce.
-	var req JoinSessionRequest
-	_ = decodeJSON(w, r, &req)
-	if len(req.Nonce) > MaxJoinNonceLen {
-		req.Nonce = ""
+
+	receiverToken, receiverHash, err := newRoleToken()
+	if err != nil {
+		s.cfg.Logger.Error("session join: role token", "err", err)
+		writeJSONError(w, http.StatusInternalServerError, "internal error")
+		return
 	}
 
 	s.mu.Lock()
-	// Rate-limit symmetrically with createSession: a join is the same
-	// shape of new-session activity from the server's perspective, and
-	// without this an attacker could probe the code space (each guess
-	// submitted as its derived slot) or churn joins against a known
-	// slot at line rate.
-	if !s.allowNewSession(clientIP, time.Now()) {
+	if !s.allowJoin(clientIP, time.Now()) {
 		s.mu.Unlock()
 		s.met.rejRate.Add(1)
 		writeJSONError(w, http.StatusTooManyRequests, "rate limit hit")
 		return
 	}
-	if s.isConsumed(slot) {
+	sess, ok := s.byID[body.SessionID]
+	if !ok || sess.Slot != slotHex {
 		s.mu.Unlock()
-		writeJSONError(w, http.StatusConflict, "code already used")
+		writeJSONError(w, http.StatusNotFound, "session not found")
 		return
 	}
-	sess, ok := s.bySlot[slot]
-	if !ok {
+	if sess.State != "waiting" || sess.Epoch != body.Epoch || sess.Challenge != body.Challenge {
 		s.mu.Unlock()
-		writeJSONError(w, http.StatusNotFound, "code not found")
-		return
-	}
-	if sess.State == "paired" && req.Nonce != "" &&
-		subtle.ConstantTimeCompare([]byte(req.Nonce), []byte(sess.ReceiverNonce)) == 1 {
-		// The same receiver retrying after a lost response.
-		resp := s.joinResponse(r, sess)
-		s.mu.Unlock()
-		writeJSON(w, http.StatusOK, resp)
-		return
-	}
-	if sess.State != "waiting" {
-		s.mu.Unlock()
-		writeJSONError(w, http.StatusConflict, "session already paired")
+		writeJSONError(w, http.StatusConflict, "session is not joinable")
 		return
 	}
 	if s.cfg.MaxSessionsPerIP > 0 && s.ipCounts[rateKey] >= s.cfg.MaxSessionsPerIP {
@@ -788,129 +860,124 @@ func (s *Server) joinSession(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusTooManyRequests, "too many concurrent sessions for this IP")
 		return
 	}
-	recvICE, err := newIceCreds()
-	if err != nil {
-		s.mu.Unlock()
-		s.cfg.Logger.Error("session join: ICE credentials", "err", err)
-		writeJSONError(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	recvTok, err := newRoleToken()
-	if err != nil {
-		s.mu.Unlock()
-		s.cfg.Logger.Error("session join: role token", "err", err)
-		writeJSONError(w, http.StatusInternalServerError, "internal error")
-		return
+	blob := &ReceiverBlob{
+		Slot:              body.Slot,
+		SessionID:         body.SessionID,
+		Epoch:             body.Epoch,
+		Challenge:         body.Challenge,
+		ReceiverNonce:     body.ReceiverNonce,
+		ReceiverSignaling: body.ReceiverSignaling,
+		Signature:         body.Signature,
 	}
 	sess.ReceiverRateKey = rateKey
-	sess.ReceiverICE = recvICE
-	sess.ReceiverToken = recvTok
-	sess.ReceiverNonce = req.Nonce
-	sess.State = "paired"
+	sess.receiverTokenHash = receiverHash
+	sess.receiverTokenSet = true
+	sess.ReceiverBlob = blob
+	sess.State = "paired_unconfirmed"
 	sess.PairedAt = time.Now()
 	s.ipCounts[rateKey]++
 	s.met.sessionsPaired.Add(1)
-	close(sess.waiters)
-	resp := s.joinResponse(r, sess)
-	s.mu.Unlock()
-	s.cfg.Logger.Debug("session paired", "slot", slot, "ip", clientIP)
-	writeJSON(w, http.StatusOK, resp)
-}
-
-// joinResponse is the receiver's answer for a paired session. Called with
-// s.mu held.
-func (s *Server) joinResponse(r *http.Request, sess *session) JoinSessionResponse {
-	return JoinSessionResponse{
+	wakeWaiters(sess)
+	resp := JoinSessionResponse{
 		SessionID:               sess.ID,
-		PeerIceCredentials:      sess.SenderICE,
-		YourIceCredentials:      sess.ReceiverICE,
-		RoleToken:               sess.ReceiverToken,
+		Epoch:                   sess.Epoch,
+		Challenge:               sess.Challenge,
+		SenderBlob:              sess.SenderBlob,
+		ReceiverToken:           receiverToken,
 		RelayAddr:               s.stunAddrFor(r),
 		RelayForwardingDisabled: s.relayForwardingDisabled(),
 	}
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func validSessionID(id string) bool {
+	if len(id) != maxSessionIDBytes {
+		return false
+	}
+	u, err := ulid.ParseStrict(id)
+	return err == nil && u.String() == id
 }
 
 func (s *Server) waitSession(w http.ResponseWriter, r *http.Request) {
-	slot := strings.ToLower(r.PathValue("slot"))
+	if !s.clientAllowed(w, r) {
+		return
+	}
+	id := r.PathValue("id")
+	tok := bearerToken(r)
 	s.mu.Lock()
-	sess, ok := s.bySlot[slot]
-	// Only the sender may wait: the answer carries the receiver's address
-	// and ICE credentials. A bad token is a 404 too, so the slot leaks no
-	// existence oracle beyond what join already exposes.
-	if ok {
-		side, authed := sess.sideForToken(bearerToken(r))
-		ok = authed && side == "sender"
-	}
+	sess, ok := s.byID[id]
 	if !ok {
-		// Same rate limit as create/join for anything but the session's
-		// own sender. Without it, /wait is an unthrottled existence
-		// oracle over the slot space (404 vs 204 for the same lookup join
-		// performs). The sender's own polls are free: charging them let
-		// a handful of waiting senders behind one address use up the
-		// budget everyone else at that address needs to create and join.
-		limited := !s.allowNewSession(s.clientIP(r), time.Now())
 		s.mu.Unlock()
-		if limited {
-			s.met.rejRate.Add(1)
-			writeJSONError(w, http.StatusTooManyRequests, "rate limit hit")
-			return
-		}
-		writeJSONError(w, http.StatusNotFound, "code not found")
+		writeJSONError(w, http.StatusNotFound, "session not found")
 		return
 	}
-	// Each /wait poll doubles as the sender's liveness heartbeat.
+	side, authed := s.sideForToken(sess, tok)
+	if !authed {
+		s.mu.Unlock()
+		writeJSONError(w, http.StatusUnauthorized, "missing or invalid role token")
+		return
+	}
+	if side != "sender" {
+		s.mu.Unlock()
+		writeJSONError(w, http.StatusForbidden, "sender token required")
+		return
+	}
 	sess.LastSeen = time.Now()
-	// Snapshot what we need under the lock so concurrent joinSession
-	// writes don't race the reads below.
-	state := sess.State
-	sessID := sess.ID
-	receiverICE := sess.ReceiverICE
-	waiters := sess.waiters
-	s.mu.Unlock()
-	if state == "paired" {
-		writeJSON(w, http.StatusOK, WaitResponse{
-			PeerIceCredentials: receiverICE,
-		})
+	if resp, done := waitResponseLocked(sess); done {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusOK, resp)
 		return
 	}
+	waiters := sess.waiters
+	timeout := s.cfg.LongPollTimeout
+	s.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.LongPollTimeout)
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	select {
 	case <-ctx.Done():
-		w.WriteHeader(http.StatusNoContent)
-	case <-s.stopping: // shutting down: let the sender re-poll the next process
-		w.WriteHeader(http.StatusNoContent)
+		writeJSON(w, http.StatusOK, WaitResponse{State: "waiting"})
+	case <-s.stopping:
+		writeJSON(w, http.StatusOK, WaitResponse{State: "waiting"})
 	case <-waiters:
-		// Re-fetch in case janitor evicted between wakeup and now. Compare the
-		// session ID too: the slot may have been reclaimed and reused by a new
-		// session while we were parked, and reporting the new session's peer
-		// address to this sender would pair it with the wrong session.
 		s.mu.Lock()
-		final, ok := s.bySlot[slot]
-		var finalICE IceCreds
-		if ok && final.ID == sessID {
-			finalICE = final.ReceiverICE
-		} else {
-			ok = false
-		}
-		s.mu.Unlock()
+		final, ok := s.byID[id]
 		if !ok {
-			// 404, not 410: clients read 410 as "server retired" (E018).
+			s.mu.Unlock()
 			writeJSONError(w, http.StatusNotFound, "session expired")
 			return
 		}
-		writeJSON(w, http.StatusOK, WaitResponse{
-			PeerIceCredentials: finalICE,
-		})
+		resp, done := waitResponseLocked(final)
+		s.mu.Unlock()
+		if !done {
+			resp = WaitResponse{State: "waiting"}
+		}
+		writeJSON(w, http.StatusOK, resp)
 	}
 }
 
-func (s *Server) pushCandidates(w http.ResponseWriter, r *http.Request) {
+func waitResponseLocked(sess *session) (WaitResponse, bool) {
+	if (sess.State == "paired_unconfirmed" || sess.State == "confirmed") && sess.ReceiverBlob != nil {
+		blob := *sess.ReceiverBlob
+		return WaitResponse{
+			State:        "paired",
+			Epoch:        sess.Epoch,
+			Challenge:    sess.Challenge,
+			ReceiverBlob: &blob,
+		}, true
+	}
+	return WaitResponse{State: "waiting"}, false
+}
+
+func (s *Server) confirmSession(w http.ResponseWriter, r *http.Request) {
+	if !s.clientAllowed(w, r) {
+		return
+	}
 	id := r.PathValue("id")
-	var body CandidatesPushRequest
+	var body ConfirmRequest
 	if err := decodeJSON(w, r, &body); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "bad json")
+		writeDecodeError(w, err)
 		return
 	}
 	tok := bearerToken(r)
@@ -921,39 +988,37 @@ func (s *Server) pushCandidates(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "session not found")
 		return
 	}
-	side, ok := sess.sideForToken(tok)
-	if !ok {
+	side, authed := s.sideForToken(sess, tok)
+	if !authed {
 		s.mu.Unlock()
 		writeJSONError(w, http.StatusUnauthorized, "missing or invalid role token")
 		return
 	}
-	target := &sess.SenderCandidates
-	if side == "receiver" {
-		target = &sess.ReceiverCandidates
-	}
-	// Cap the accumulated count per side. A legitimate peer never gathers
-	// near maxCandidatesPerSide; a peer that does is either misbehaving
-	// or compromised. Reject the whole batch rather than silently truncating
-	// so the client surfaces the misconfiguration in --debug.
-	if len(*target)+len(body.Candidates) > maxCandidatesPerSide {
+	if side != "sender" {
 		s.mu.Unlock()
-		writeJSONError(w, http.StatusRequestEntityTooLarge, "candidate cap reached")
+		writeJSONError(w, http.StatusForbidden, "sender token required")
 		return
 	}
-	*target = append(*target, body.Candidates...)
+	if sess.State != "paired_unconfirmed" || sess.Epoch != body.Epoch {
+		s.mu.Unlock()
+		writeJSONError(w, http.StatusConflict, "session is not confirmable at this epoch")
+		return
+	}
+	sess.State = "confirmed"
+	sess.ConfirmedAt = time.Now()
 	s.mu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) pullCandidates(w http.ResponseWriter, r *http.Request) {
+func (s *Server) releaseSession(w http.ResponseWriter, r *http.Request) {
+	if !s.clientAllowed(w, r) {
+		return
+	}
 	id := r.PathValue("id")
-	since := 0
-	if v := r.URL.Query().Get("since"); v != "" {
-		// A non-numeric or negative value means "start from 0" — a negative
-		// index would panic the slice below.
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			since = n
-		}
+	var body ReleaseRequest
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeDecodeError(w, err)
+		return
 	}
 	tok := bearerToken(r)
 	s.mu.Lock()
@@ -963,31 +1028,30 @@ func (s *Server) pullCandidates(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "session not found")
 		return
 	}
-	side, ok := sess.sideForToken(tok)
-	if !ok {
+	if _, authed := s.sideForToken(sess, tok); !authed {
 		s.mu.Unlock()
 		writeJSONError(w, http.StatusUnauthorized, "missing or invalid role token")
 		return
 	}
-	var theirs []string
-	if side == "sender" {
-		theirs = sess.ReceiverCandidates
-	} else {
-		theirs = sess.SenderCandidates
-	}
-	s.mu.Unlock()
-
-	if since < len(theirs) {
-		writeJSON(w, http.StatusOK, CandidatesPullResponse{
-			Candidates: theirs[since:],
-			NextSince:  len(theirs),
-		})
+	if sess.State != "paired_unconfirmed" || sess.Epoch != body.Epoch {
+		s.mu.Unlock()
+		writeJSONError(w, http.StatusConflict, "session is not releasable at this epoch")
 		return
 	}
+	if err := s.requeueLocked(sess); err != nil {
+		s.mu.Unlock()
+		s.cfg.Logger.Error("session release failed", "err", err)
+		writeJSONError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	s.mu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
+	if !s.clientAllowed(w, r) {
+		return
+	}
 	id := r.PathValue("id")
 	tok := bearerToken(r)
 	s.mu.Lock()
@@ -997,51 +1061,185 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "session not found")
 		return
 	}
-	// Gate on the role token like every other {id} endpoint: a session ID
-	// alone (it travels over the pairing channel) must not let a third
-	// party tear down someone else's session.
-	if _, ok := sess.sideForToken(tok); !ok {
+	side, authed := s.sideForToken(sess, tok)
+	if !authed {
 		writeJSONError(w, http.StatusUnauthorized, "missing or invalid role token")
 		return
 	}
-	delete(s.byID, id)
-	delete(s.bySlot, sess.Slot)
-	s.releaseIP(sess.SenderRateKey)
-	s.releaseIP(sess.ReceiverRateKey)
-	if r.URL.Query().Get("consumed") != "" {
-		s.consumed[sess.Slot] = time.Now().Add(consumedTTL)
+	if side != "sender" {
+		writeJSONError(w, http.StatusForbidden, "sender token required")
+		return
 	}
-	s.cfg.Logger.Debug("session deleted", "slot", sess.Slot)
+	s.removeSessionLocked(sess)
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// consumedTTL is how long a used code's slot answers 409: long enough for
-// any late second receiver, short enough to hold no lasting state.
-const consumedTTL = 10 * time.Minute
-
-// isConsumed must be called with s.mu held.
-func (s *Server) isConsumed(slot string) bool {
-	exp, ok := s.consumed[slot]
-	return ok && time.Now().Before(exp)
+func (s *Server) pushSignal(w http.ResponseWriter, r *http.Request) {
+	if !s.clientAllowed(w, r) {
+		return
+	}
+	id := r.PathValue("id")
+	var env SignalEnvelope
+	if err := decodeJSON(w, r, &env); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	if env.SessionID != id {
+		writeJSONError(w, http.StatusBadRequest, "session_id mismatch")
+		return
+	}
+	if env.Epoch == 0 || env.Seq == 0 || env.Kind == "" || len(env.Kind) > maxSignalKindBytes {
+		writeJSONError(w, http.StatusBadRequest, "malformed signal envelope")
+		return
+	}
+	if env.Role != "sender" && env.Role != "receiver" {
+		writeJSONError(w, http.StatusBadRequest, "malformed role")
+		return
+	}
+	if !validSessionID(env.SessionID) {
+		writeJSONError(w, http.StatusBadRequest, "malformed session_id")
+		return
+	}
+	pk, err := protocol.ParseSlot(env.Slot)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "malformed slot")
+		return
+	}
+	body, err := protocol.DecodeBlob(env.Body)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "malformed body")
+		return
+	}
+	if len(body) > maxSignalingBlobBytes {
+		writeJSONError(w, http.StatusRequestEntityTooLarge, "signal body too large")
+		return
+	}
+	sig, err := protocol.ParseSignature(env.Signature)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "malformed signature")
+		return
+	}
+	tok := bearerToken(r)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.byID[id]
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "session not found")
+		return
+	}
+	side, authed := s.sideForToken(sess, tok)
+	if !authed {
+		writeJSONError(w, http.StatusUnauthorized, "missing or invalid role token")
+		return
+	}
+	if side != env.Role {
+		writeJSONError(w, http.StatusForbidden, "token role mismatch")
+		return
+	}
+	if sess.Slot != env.Slot || sess.Epoch != env.Epoch ||
+		(sess.State != "paired_unconfirmed" && sess.State != "confirmed") {
+		writeJSONError(w, http.StatusConflict, "signal epoch or state mismatch")
+		return
+	}
+	if !protocol.Verify(pk, protocol.SignalInput(pk, env.SessionID, env.Epoch, env.Role, env.Seq, env.Kind, body), sig) {
+		writeJSONError(w, http.StatusForbidden, "invalid signature")
+		return
+	}
+	if maxSeq := sess.maxSeq[env.Role]; env.Seq > maxSeq {
+		if len(sess.signals[env.Role]) >= maxSignalEnvelopesPerRolePerEpoch {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "signal envelope limit reached")
+			return
+		}
+		sess.signals[env.Role] = append(sess.signals[env.Role], env)
+		sess.maxSeq[env.Role] = env.Seq
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	for _, existing := range sess.signals[env.Role] {
+		if existing.Seq == env.Seq {
+			if existing == env {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			writeJSONError(w, http.StatusConflict, "signal sequence conflict")
+			return
+		}
+	}
+	writeJSONError(w, http.StatusConflict, "stale signal sequence")
 }
 
-// v6SiteFactor scales the per-minute budget for an IPv6 /48. A /48 is
-// typically one site (RFC 6177), so an abuser holding one can't mint 65k
-// /64 buckets; the headroom spares sites with several busy hosts.
+func (s *Server) pullSignals(w http.ResponseWriter, r *http.Request) {
+	if !s.clientAllowed(w, r) {
+		return
+	}
+	id := r.PathValue("id")
+	var after uint64
+	if v := r.URL.Query().Get("after_seq"); v != "" {
+		if n, err := strconv.ParseUint(v, 10, 64); err == nil {
+			after = n
+		}
+	}
+	tok := bearerToken(r)
+	s.mu.Lock()
+	sess, ok := s.byID[id]
+	if !ok {
+		s.mu.Unlock()
+		writeJSONError(w, http.StatusNotFound, "session not found")
+		return
+	}
+	side, authed := s.sideForToken(sess, tok)
+	if !authed {
+		s.mu.Unlock()
+		writeJSONError(w, http.StatusUnauthorized, "missing or invalid role token")
+		return
+	}
+	other := "receiver"
+	if side == "receiver" {
+		other = "sender"
+	}
+	envelopes := make([]SignalEnvelope, 0)
+	for _, env := range sess.signals[other] {
+		if env.Seq > after {
+			envelopes = append(envelopes, env)
+		}
+	}
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, SignalPullResponse{Envelopes: envelopes})
+}
+
+// v6SiteFactor scales the per-minute budget for an IPv6 /48.
 const v6SiteFactor = 4
 
-// allowNewSession must be called with s.mu held. ip is the raw client IP:
-// it is limited by rateLimitKey (v4 /32, v6 /64), and IPv6 also by its /48.
 func (s *Server) allowNewSession(ip string, now time.Time) bool {
 	limit := s.cfg.MaxNewSessionsPerMin
 	if limit <= 0 {
-		return true // unlimited
+		return true
 	}
 	if !s.bucket(rateLimitKey(ip)).allow(now, limit, time.Minute) {
 		return false
 	}
 	if site := v6SiteKey(ip); site != "" {
 		return s.bucket(site).allow(now, limit*v6SiteFactor, time.Minute)
+	}
+	return true
+}
+
+func (s *Server) allowJoin(ip string, now time.Time) bool {
+	if s.cfg.MaxJoinsPerMin > 0 {
+		if !s.bucket("join:global").allow(now, s.cfg.MaxJoinsPerMin, time.Minute) {
+			return false
+		}
+	}
+	limit := s.cfg.MaxJoinsPerIPPerMin
+	if limit <= 0 {
+		return true
+	}
+	key := rateLimitKey(ip)
+	if !s.bucket("join:"+key).allow(now, limit, time.Minute) {
+		return false
+	}
+	if site := v6SiteKey(ip); site != "" {
+		return s.bucket("join:"+site).allow(now, limit*v6SiteFactor, time.Minute)
 	}
 	return true
 }
@@ -1055,8 +1253,6 @@ func (s *Server) bucket(key string) *rateBucket {
 	return b
 }
 
-// v6SiteKey returns the /48 bucket key for an IPv6 address, or "" for IPv4
-// and unparseable input.
 func v6SiteKey(ip string) string {
 	parsed := net.ParseIP(ip)
 	if parsed == nil || parsed.To4() != nil {
@@ -1065,9 +1261,6 @@ func v6SiteKey(ip string) string {
 	return parsed.Mask(net.CIDRMask(48, 128)).String() + "/48"
 }
 
-// releaseIP must be called with s.mu held. key is the
-// rateLimitKey-collapsed identity used to increment ipCounts at create
-// or join — passing anything else would leak slots.
 func (s *Server) releaseIP(key string) {
 	if key == "" {
 		return
@@ -1078,27 +1271,6 @@ func (s *Server) releaseIP(key string) {
 	}
 }
 
-// iceCredEnc is Crockford-style base32 (no padding) used for ICE
-// credential strings.
-var iceCredEnc = base32.NewEncoding("ABCDEFGHJKMNPQRSTVWXYZ0123456789").
-	WithPadding(base32.NoPadding)
-
-// newRoleToken returns an opaque 128-bit bearer credential used to
-// identify which side (sender/receiver) is making a candidate call.
-// Replaces the older source-IP heuristic that broke whenever both
-// peers shared a public IP (same NAT, corporate network, VPN exit).
-// Fails closed on a CSPRNG error rather than minting an all-zero token.
-func newRoleToken() (string, error) {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", fmt.Errorf("server: role token entropy: %w", err)
-	}
-	return iceCredEnc.EncodeToString(b[:]), nil
-}
-
-// bearerToken extracts the bearer token from the Authorization header.
-// Returns "" if the header is missing or malformed; callers treat that
-// as "no token supplied" and respond with 401.
 func bearerToken(r *http.Request) string {
 	h := r.Header.Get("Authorization")
 	if h == "" {
@@ -1111,44 +1283,21 @@ func bearerToken(r *http.Request) string {
 	return h[len(prefix):]
 }
 
-// sideForToken identifies which peer a bearer token belongs to.
-// crypto/subtle.ConstantTimeCompare keeps the auth check from leaking
-// timing — it also handles the length-mismatch short-circuit safely.
-func (s *session) sideForToken(tok string) (string, bool) {
+// sideForToken identifies which peer a bearer token belongs to. The caller
+// must hold s.mu.
+func (s *Server) sideForToken(sess *session, tok string) (string, bool) {
 	if tok == "" {
 		return "", false
 	}
-	if s.SenderToken != "" && subtle.ConstantTimeCompare([]byte(s.SenderToken), []byte(tok)) == 1 {
+	if tokenHashEqual(sess.senderTokenHash, true, tok) {
 		return "sender", true
 	}
-	if s.ReceiverToken != "" && subtle.ConstantTimeCompare([]byte(s.ReceiverToken), []byte(tok)) == 1 {
+	if tokenHashEqual(sess.receiverTokenHash, sess.receiverTokenSet, tok) {
 		return "receiver", true
 	}
 	return "", false
 }
 
-// newIceCreds returns a fresh ICE ufrag+pwd pair. ICE expects ufrag at
-// least 4 chars and pwd at least 22 chars (RFC 5245 §15.4). Fails closed
-// on a CSPRNG error rather than issuing predictable credentials.
-func newIceCreds() (IceCreds, error) {
-	var u [4]byte
-	var p [16]byte
-	if _, err := rand.Read(u[:]); err != nil {
-		return IceCreds{}, fmt.Errorf("server: ICE ufrag entropy: %w", err)
-	}
-	if _, err := rand.Read(p[:]); err != nil {
-		return IceCreds{}, fmt.Errorf("server: ICE password entropy: %w", err)
-	}
-	return IceCreds{
-		Ufrag: iceCredEnc.EncodeToString(u[:]),
-		Pwd:   iceCredEnc.EncodeToString(p[:]),
-	}, nil
-}
-
-// clientIP returns the address the per-IP limits apply to: the
-// connection's source, or, when that is a trusted proxy, the client it
-// forwarded for (see Config.TrustedProxies). Forwarded headers from
-// anyone else are attacker-controlled and ignored.
 func (s *Server) clientIP(r *http.Request) string {
 	direct := r.RemoteAddr
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
@@ -1158,12 +1307,10 @@ func (s *Server) clientIP(r *http.Request) string {
 		return direct
 	}
 	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
-	// Walk from the nearest hop outwards: entries left of the first
-	// untrusted one were written by the client and prove nothing.
 	for i := len(hops) - 1; i >= 0; i-- {
 		addr, ok := parseHop(hops[i])
 		if !ok {
-			return direct // garbled header: the proxy's own key, never a forged one
+			return direct
 		}
 		if !s.trustedProxy(addr.String()) {
 			return addr.String()
@@ -1172,7 +1319,6 @@ func (s *Server) clientIP(r *http.Request) string {
 	return direct
 }
 
-// trustedProxy reports whether ip is in Config.TrustedProxies.
 func (s *Server) trustedProxy(ip string) bool {
 	addr, err := netip.ParseAddr(ip)
 	if err != nil {
@@ -1187,8 +1333,6 @@ func (s *Server) trustedProxy(ip string) bool {
 	return false
 }
 
-// parseHop parses one X-Forwarded-For entry: an address, optionally with
-// a port.
 func parseHop(h string) (netip.Addr, bool) {
 	h = strings.TrimSpace(h)
 	if a, err := netip.ParseAddr(h); err == nil {
@@ -1200,19 +1344,6 @@ func parseHop(h string) (netip.Addr, bool) {
 	return netip.Addr{}, false
 }
 
-// rateLimitKey collapses a client IP into the unit we want to throttle.
-// IPv4 → the full /32. IPv6 → the /64 prefix.
-//
-// Why /64 for v6: every end host gets at least a /64 from its ISP (RFC
-// 6177) and can rotate /128 addresses inside that prefix freely. Keying
-// on the raw /128 lets a single hostile peer mint sessions without
-// bound, while penalising no one legitimate; keying on the /64 matches
-// the smallest prefix a normal network ever assigns to one customer.
-//
-// On unparseable input we return the original string — that keeps the
-// existing behaviour for tests that pass arbitrary tokens as the "IP",
-// and means a malformed source address is still rate-limited (just on
-// whatever raw bytes arrived).
 func rateLimitKey(ip string) string {
 	parsed := net.ParseIP(ip)
 	if parsed == nil {
@@ -1235,12 +1366,19 @@ func writeJSONError(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, ErrorResponse{Error: msg})
 }
 
-// decodeJSON reads at most maxRequestBodyBytes from r.Body and decodes
-// it into v. The ResponseWriter is handed to MaxBytesReader so an oversize
-// body trips the reader's Close (and the deferred 400) instead of silently
-// streaming a truncated document. Callers handle the error as a 400 — we
-// don't try to distinguish "malformed JSON" from "body too large" because
-// either way the right response is the same.
 func decodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
-	return json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)).Decode(v)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBodyBytes))
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(body, v)
+}
+
+func writeDecodeError(w http.ResponseWriter, err error) {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		writeJSONError(w, http.StatusRequestEntityTooLarge, "request body too large")
+		return
+	}
+	writeJSONError(w, http.StatusBadRequest, "bad json")
 }

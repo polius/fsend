@@ -27,13 +27,15 @@ type flags struct {
 	forceReceive bool
 
 	// Send-side
-	textArg  string
-	passArg  string // shared with receive-side: sender requires, receiver supplies
-	hostname string
-	excludes []string // glob patterns; applied when bundling a directory archive
-	links    string   // symlink policy: preserve (default) | follow | skip
-	preview  bool     // list what would be sent (CSV), then exit — no transfer
-	as       string   // file name for a piped stream on the receiver's disk
+	codeLength    int
+	codeLengthSet bool
+	textArg       string
+	passArg       string // shared with receive-side: sender requires, receiver supplies
+	hostname      string
+	excludes      []string // glob patterns; applied when bundling a directory archive
+	links         string   // symlink policy: preserve (default) | follow | skip
+	preview       bool     // list what would be sent (CSV), then exit — no transfer
+	as            string   // file name for a piped stream on the receiver's disk
 
 	// Per-run server override (--server; FSEND_SERVER), never persisted.
 	server string
@@ -74,7 +76,7 @@ const rootLong = `fsend transfers files directly between two computers.
 
 Examples:
   Send:      fsend report.pdf
-  Receive:   fsend abc-defg-jkm
+  Receive:   fsend 7K3M-9Q2X-4V8B-R5TZ
   Folder:    fsend ./myproject
   Stdin:     cat file | fsend
   Text:      fsend --text "hello world"`
@@ -99,6 +101,7 @@ func rootCmd() *cobra.Command {
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			f.posArgs = args
+			f.codeLengthSet = cmd.Flags().Changed("code-length")
 			return dispatch(cmd, f)
 		},
 	}
@@ -141,6 +144,7 @@ func rootCmd() *cobra.Command {
 
 	// Transfer behavior
 	c.Flags().StringVar(&f.textArg, "text", "", "send a literal string instead of a file")
+	c.Flags().IntVar(&f.codeLength, "code-length", code.DefaultLength, "share-code length: 16 (default) or 32 characters")
 	c.Flags().StringVar(&f.as, "as", "", "file name the receiver saves a piped stream as")
 	c.Flags().StringVarP(&f.passArg, "password", "p", "",
 		"password gate. Bare -p/--password prompts (sender: suggests a 256-bit default); inline: -p=SECRET or --password=SECRET. Env: FSEND_PASSWORD (or FSEND_PASSWORD_FILE)")
@@ -291,7 +295,7 @@ const helpTemplate = `fsend — peer-to-peer file transfer
 
 USAGE
   fsend <file|dir>...          Send (prints a code for the other side)
-  fsend <code>                 Receive (a code like abc-defg-jkm)
+  fsend <code>                 Receive (a code like 7K3M-9Q2X-4V8B-R5TZ)
   cat file.txt | fsend         Send from a pipe (or: fsend < file)
   fsend --text "hello world"   Send a literal string (the receiver prints it)
 
@@ -330,6 +334,7 @@ LEARN MORE
 const advancedHelpTemplate = `fsend — advanced options
 
 MORE FLAGS
+  --code-length <16|32>  Share-code length: 16 (default, 80 bits) or 32 (160 bits)
   --checksum             Decide identical files by content hash, not
                          size+mtime (like rsync -c)
   --links <mode>         Symlinks in a folder: preserve (default: send
@@ -503,7 +508,7 @@ func startHere() {
 		paint(uxlog.Bold, "Send a file"),
 		"report.pdf",
 		paint(uxlog.Bold, "Then, on the other machine"),
-		paint(uxlog.Code, "xqp-wjyc-zxk"),
+		paint(uxlog.Code, "7K3M-9Q2X-4V8B-R5TZ"),
 		paint(uxlog.Accent, "--help"),
 		paint(uxlog.Accent, "doctor"),
 	)
@@ -594,7 +599,7 @@ const connectShowSentinel = ":show:"
 // line would silently not run. allowYes exempts --yes, which --uninstall
 // documents as skipping its confirmation prompt.
 func maintenanceGuard(cmd *cobra.Command, f *flags, name string, allowYes bool) error {
-	for _, conflict := range []string{"send", "receive", "text", "password", "yes", "out", "overwrite", "rename", "device-name", "exclude", "mode", "local", "checksum", "manifest", "preview", "json", "server", "as"} {
+	for _, conflict := range []string{"send", "receive", "text", "password", "yes", "out", "overwrite", "rename", "device-name", "exclude", "mode", "local", "checksum", "manifest", "preview", "json", "server", "as", "code-length"} {
 		if conflict == "yes" && allowYes {
 			continue
 		}
@@ -619,7 +624,7 @@ func dispatch(cmd *cobra.Command, f *flags) error {
 	// surprised by "I asked for both --connect and --send and only the
 	// first ran."
 	if cmd.Flags().Changed("connect") {
-		for _, conflict := range []string{"send", "receive", "text", "password", "yes", "out", "overwrite", "rename", "device-name", "exclude", "mode", "local", "update", "check", "uninstall", "checksum", "manifest", "preview", "json", "server", "as"} {
+		for _, conflict := range []string{"send", "receive", "text", "password", "yes", "out", "overwrite", "rename", "device-name", "exclude", "mode", "local", "update", "check", "uninstall", "checksum", "manifest", "preview", "json", "server", "as", "code-length"} {
 			if cmd.Flags().Changed(conflict) {
 				return fmt.Errorf("%w: --connect cannot be combined with --%s", fserrors.ErrUsage, conflict)
 			}
@@ -632,7 +637,7 @@ func dispatch(cmd *cobra.Command, f *flags) error {
 				"to set a server password use --connect host:port,password",
 				fserrors.ErrUsage, f.posArgs[0])
 		}
-		// `fsend --connect abc-defg-jkm`: the code rides with the flag and
+		// `fsend --connect 7K3M-9Q2X-4V8B-R5TZ`: the code rides with the flag and
 		// would be persisted as the server host. Strict IsCode only —
 		// LooksLikeCode would reject legitimate hyphenated hostnames.
 		if len(f.connectArgsRaw) == 1 && code.IsCode(f.connectArgsRaw[0]) {
@@ -666,6 +671,9 @@ func dispatch(cmd *cobra.Command, f *flags) error {
 		return runUninstall(f)
 	}
 
+	if !code.ValidLength(f.codeLength) {
+		return fmt.Errorf("%w: invalid --code-length %d (expected 16 or 32)", fserrors.ErrUsage, f.codeLength)
+	}
 	if !validMode(f.mode) {
 		return fmt.Errorf("%w: invalid --mode %q (expected: local, direct, or relay)", fserrors.ErrUsage, f.mode)
 	}
@@ -768,7 +776,7 @@ func dispatch(cmd *cobra.Command, f *flags) error {
 		case 1:
 			return startReceive(f, f.posArgs[0])
 		}
-		// The code typed the way it is heard ("--receive abc defg jkm").
+		// The code typed the way it is heard ("--receive 7K3M 9Q2X 4V8B R5TZ").
 		// --receive has already said these are not paths, so — unlike the
 		// auto-detect below — a file that happens to share a word's name
 		// does not turn this into a send.
@@ -778,7 +786,7 @@ func dispatch(cmd *cobra.Command, f *flags) error {
 		// Says what is accepted and no more: counting the arguments back
 		// ("not 3 arguments") would puzzle someone who typed three words
 		// with a typo in one. One line at 80 columns.
-		return fmt.Errorf("%w: --receive takes one code (abc-defg-jkm, or its three words)", fserrors.ErrUsage)
+		return fmt.Errorf("%w: --receive takes one code (7K3M-9Q2X-4V8B-R5TZ, or its four words)", fserrors.ErrUsage)
 	}
 
 	// --text is unambiguously send mode. An explicitly empty value
@@ -819,7 +827,7 @@ func dispatch(cmd *cobra.Command, f *flags) error {
 	}
 
 	// Several args mean send — unless together they spell a code typed
-	// the way it is heard ("fsend abc defg jkm") and none of them is a
+	// the way it is heard ("fsend 7K3M 9Q2X 4V8B R5TZ") and none of them is a
 	// path. An existing path wins, as for a single argument.
 	if len(f.posArgs) > 1 {
 		if c, ok := splitCode(f.posArgs); ok {
@@ -893,7 +901,7 @@ func askForCode() (string, error) {
 			return c, nil
 		}
 		if line != "" {
-			uxlog.Line("That isn't a code — codes look like " + uxlog.Code("abc-defg-jkm") + ".")
+			uxlog.Line("That isn't a code — codes look like " + uxlog.Code("7K3M-9Q2X-4V8B-R5TZ") + ".")
 		}
 	}
 	return "", fserrors.ErrInvalidCodeFormat
@@ -953,12 +961,12 @@ func startReceive(f *flags, c string) error {
 	if n, ok := code.Normalize(c); ok {
 		c = n
 	}
-	receiveResume = resumeCommand(f, c)
+	receiveResume = resumeCommand(f, code.Format(c))
 	return runReceive(f, c)
 }
 
 // receiveResume is the command that resumes this receive, for messages
-// that tell the user how ("resume with: fsend abc-defg-jkm").
+// that tell the user how ("resume with: fsend 7K3M-9Q2X-4V8B-R5TZ").
 var receiveResume string
 
 // promptCodeOrPath handles the rare collision case where a CLI arg both
@@ -1099,11 +1107,8 @@ func flagOnLine(args []string, name string) bool {
 }
 
 // joinCode joins arguments that spell one share code across several words
-// ("abc defg jkm", or "abc-defg jkm") and returns it in canonical form.
+// ("7K3M 9Q2X 4V8B R5TZ", or "7K3M-9Q2X 4V8B-R5TZ") and returns it in canonical form.
 func joinCode(args []string) (string, bool) {
-	if len(args) > 3 {
-		return "", false
-	}
 	return code.Normalize(strings.Join(args, " "))
 }
 

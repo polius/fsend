@@ -161,6 +161,9 @@ func clearServerEnv(t *testing.T) {
 		"FSEND_LOG_LEVEL",
 		"FSEND_SERVER_MAX_SESSIONS_PER_IP",
 		"FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE",
+		"FSEND_SERVER_MAX_JOINS_PER_IP_PER_MINUTE",
+		"FSEND_SERVER_MAX_JOINS_PER_MINUTE",
+		"FSEND_SERVER_MAX_WAITING_SESSIONS",
 		"FSEND_RELAY_MAX_BYTES_PER_SESSION",
 		"FSEND_RELAY_MAX_BYTES_PER_DAY",
 		"FSEND_MIN_CLIENT_VERSION",
@@ -314,6 +317,9 @@ func TestServerLoadConfigOverrides(t *testing.T) {
 	t.Setenv("FSEND_RELAY_ADDR", ":29999")
 	t.Setenv("FSEND_SERVER_MAX_SESSIONS_PER_IP", "12")
 	t.Setenv("FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE", "120")
+	t.Setenv("FSEND_SERVER_MAX_JOINS_PER_IP_PER_MINUTE", "240")
+	t.Setenv("FSEND_SERVER_MAX_JOINS_PER_MINUTE", "1000")
+	t.Setenv("FSEND_SERVER_MAX_WAITING_SESSIONS", "500")
 	t.Setenv("FSEND_RELAY_MAX_BYTES_PER_SESSION", "2MB")
 	t.Setenv("FSEND_RELAY_MAX_BYTES_PER_DAY", "10MB")
 	cfg, err := loadServerConfig(false)
@@ -331,6 +337,10 @@ func TestServerLoadConfigOverrides(t *testing.T) {
 	}
 	if cfg.maxNewSessionsPerMin != 120 {
 		t.Errorf("maxNewSessionsPerMin: got %d", cfg.maxNewSessionsPerMin)
+	}
+	if cfg.maxJoinsPerIPPerMin != 240 || cfg.maxJoinsPerMin != 1000 || cfg.maxWaitingSessions != 500 {
+		t.Errorf("join/waiting caps: got %d/%d/%d, want 240/1000/500",
+			cfg.maxJoinsPerIPPerMin, cfg.maxJoinsPerMin, cfg.maxWaitingSessions)
 	}
 	if cfg.maxBytesPerSession != 2*srvMB {
 		t.Errorf("maxBytesPerSession: got %d", cfg.maxBytesPerSession)
@@ -397,6 +407,9 @@ func defaultServerConfig() serverRuntimeConfig {
 		logLevel:             slog.LevelInfo,
 		maxSessionsPerIP:     defaultMaxSessionsPerIP,
 		maxNewSessionsPerMin: defaultMaxNewSessionsPerMin,
+		maxJoinsPerIPPerMin:  defaultMaxJoinsPerIPPerMin,
+		maxJoinsPerMin:       defaultMaxJoinsPerMin,
+		maxWaitingSessions:   defaultMaxWaitingSessions,
 		maxBytesPerSession:   defaultMaxBytesPerSession,
 		enableRelay:          defaultRelayEnabled,
 	}

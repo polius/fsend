@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/polius/fsend/internal/client"
+	"github.com/polius/fsend/internal/code"
 	"github.com/polius/fsend/internal/config"
 	"github.com/polius/fsend/internal/connpath"
 	"github.com/polius/fsend/internal/conv"
@@ -57,9 +58,10 @@ func newCLISendAdapter(f *flags, plan *sendPlan, cfg *config.Config) *cliSendAda
 	return &cliSendAdapter{f: f, plan: plan, cfg: cfg}
 }
 
-func (a *cliSendAdapter) onCode(code string) {
-	a.code = code
-	a.waitSpin = printSendArtifact(a.f, code, a.plan, withServerOverride(a.cfg).IsDefault())
+func (a *cliSendAdapter) onCode(canonical string) {
+	display := code.Format(canonical)
+	a.code = display
+	a.waitSpin = printSendArtifact(a.f, display, a.plan, withServerOverride(a.cfg).IsDefault())
 }
 
 func (a *cliSendAdapter) onWaiting(kind client.WaitKind, remaining time.Duration) {
@@ -307,6 +309,13 @@ func (a *cliSendAdapter) finishSummary() error {
 }
 
 func runSendEngine(ctx context.Context, f *flags, plan *sendPlan, cfg *config.Config) error {
+	codeLength := f.codeLength
+	if !f.codeLengthSet && cfg.CodeLength != 0 {
+		codeLength = cfg.CodeLength
+	}
+	if !code.ValidLength(codeLength) {
+		return fmt.Errorf("%w: invalid code_length %d in config (expected 16 or 32)", fserrors.ErrUsage, codeLength)
+	}
 	a := newCLISendAdapter(f, plan, cfg)
 	defer a.stopWait()
 	hooks := client.SendHooks{
@@ -328,6 +337,7 @@ func runSendEngine(ctx context.Context, f *flags, plan *sendPlan, cfg *config.Co
 		PathMode:     clientPathMode(f),
 		NewSignaling: func() (*signaling.Client, error) { c, _, err := signalingClient(cfg); return c, err },
 		Timing:       client.SendTiming{PairTTL: pairTTL, ExpiryWarn: expiryWarn},
+		CodeLength:   codeLength,
 		Debugf:       debugf,
 		Hooks:        hooks,
 	})

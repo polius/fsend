@@ -7,7 +7,7 @@ they work, what a server learns, and how fast they are
 > Behaviour checked against source code on 24 October 2026 (fsend PAKE
 > rows updated 12 December 2026); speed and memory measured on
 > 14 December 2026 against the latest releases: fsend (CPaceOQUAKE, wire
-> protocol 4), croc v11.7.2, magic-wormhole 0.25.0, sendme v0.37.3,
+> protocol 5), croc v11.7.2, magic-wormhole 0.25.0, sendme v0.37.3,
 > LocalSend CLI v1.19.1. Out of date?
 > [Open an issue](https://github.com/polius/fsend/issues).
 
@@ -18,7 +18,7 @@ they work, what a server learns, and how fast they are
 | **Security** | | | | | |
 | Peer authenticated by a shared secret | ✓ | ✓ | ✓ | Sender only¹ | ✗⁵ |
 | No part of the code reaches a server | ✓ | ✗ | ✗ | n/a¹ | n/a |
-| Default code strength | **~45 bits** | ~38 bits² | 16 bits | n/a¹ | n/a |
+| Default code strength | **80 bits** (32 chars: 160) | ~38 bits² | 16 bits | n/a¹ | n/a |
 | Post-quantum encryption | ✓ | ~⁸ | ✗ | ✗ | ✗ |
 | Post-quantum authentication | ✓ | ~⁸ | ✗ | ✗ | ✗ |
 | Optional end-to-end password | ✓ | ✗ | ✗ | ✗ | PIN only⁶ |
@@ -75,7 +75,7 @@ the PAKE is bound.
 | PQ TLS group enforced on control and data | ✓ | ✗¹⁰ |
 | PAKE bound to the TLS session | ✓ | ~¹¹ |
 | Relay/server never learns a code word | ✓ | ✗ |
-| Default code strength | **45 bits** | 38 bits |
+| Default code strength | **80 bits** (32 chars: 160) | 38 bits |
 | Optional end-to-end password factor | ✓ | ✗¹² |
 | Peer confirmation part of the handshake | ✓ | ~¹³ |
 | Per-file BLAKE3 + resume | ✓ | ✗ |
@@ -113,7 +113,7 @@ an unpublished path dependency inside the LocalSend repository.
 **Bottom line:** fsend is the stronger security design: PQ is mandatory
 for the end-to-end content and peer authentication, the PAKE is bound to
 the enforced TLS session, the server never gets a code word, and the code
-is 45 bits rather than 38. croc's one genuine advantage here is mixed-version
+is 80 bits by default rather than 38 (160 bits with `--code-length=32`). croc's one genuine advantage here is mixed-version
 compatibility: `auto` can fall back to SPAKE2. That is the price of
 fsend's no-fallback design, not a free win.
 
@@ -122,8 +122,11 @@ implementation assurance.
 
 ## What sets fsend apart
 
-- **The server never learns the code.** It sees only argon2id(code),
-  salted daily. croc's relay learns the first of its three words.
+- **The server never learns the code.** It sees only the code-derived
+  Ed25519 public key as a slot and signed rendezvous/signaling blobs; a
+  malicious server can retain that public-key verifier, which is why
+  `--code-length=32` (160 bits) exists. croc's relay learns the first of
+  its three words.
 - **The code authenticates the encrypted channel itself** (CPaceOQUAKE
   bound to TLS 1.3). A man in the middle, even the server, fails. Add the
   generated `--password` for an independent second factor. croc's
@@ -262,8 +265,8 @@ machine, median of 3–5 runs (`/usr/bin/time -l`), re-measured on
 
 ¹ Including the Python 3.14 interpreter.
 
-fsend's figure includes the memory-hard Argon2id stretch of the share
-code (8 MiB, [Security](security.md#share-codes)). LocalSend is a
+fsend's figure includes the memory-hard Argon2id derivation of the share
+code (32 MiB, [Security](security.md#share-codes)). LocalSend is a
 desktop app and wasn't measured.
 
 ## Trade-offs

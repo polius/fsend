@@ -9,8 +9,17 @@ import (
 	"testing"
 	"time"
 
-	codepkg "github.com/polius/fsend/internal/code"
+	"github.com/polius/fsend/internal/code"
 )
+
+func testMaster(t *testing.T) []byte {
+	t.Helper()
+	id, err := code.Derive("7K3M9Q2X4V8BR5TZ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id.Master
+}
 
 // TestQuery_MissIsBounded pins the watchdog contract: with no sender
 // announcing the code, Query must report a miss within timeout +
@@ -20,7 +29,7 @@ import (
 func TestQuery_MissIsBounded(t *testing.T) {
 	const timeout = 300 * time.Millisecond
 	start := time.Now()
-	res, err := Query(context.Background(), "zzz-wdog-tst", timeout)
+	res, err := Query(context.Background(), []byte("zzz-wdog-tst"), timeout)
 	elapsed := time.Since(start)
 	if err == nil {
 		t.Fatalf("Query found a sender for a code nobody announces: %+v", res)
@@ -38,7 +47,7 @@ func TestQuery_CancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	start := time.Now()
-	if _, err := Query(ctx, "zzz-wdog-tst", 300*time.Millisecond); err == nil {
+	if _, err := Query(ctx, []byte("zzz-wdog-tst"), 300*time.Millisecond); err == nil {
 		t.Fatal("Query with cancelled context returned no error")
 	}
 	if elapsed := time.Since(start); elapsed > time.Second {
@@ -57,7 +66,8 @@ func TestQuery_CancelledContext(t *testing.T) {
 // environment limitation, not a code regression, so it skips.
 func TestAnnounceQuery_Roundtrip(t *testing.T) {
 	ip := PreferredLocalIP()
-	ann, err := Announce("round-trip-chk", codepkg.Epoch(time.Now()), ip)
+	master := testMaster(t)
+	ann, err := Announce(master, ip)
 	if err != nil {
 		skipNoMulticast(t, "multicast unavailable on this host: %v", err)
 	}
@@ -68,7 +78,7 @@ func TestAnnounceQuery_Roundtrip(t *testing.T) {
 
 	var res *QueryResult
 	for attempt := 0; attempt < 3 && res == nil; attempt++ {
-		res, err = Query(context.Background(), "round-trip-chk", 2*time.Second)
+		res, err = Query(context.Background(), master, 2*time.Second)
 	}
 	if res == nil {
 		skipNoMulticast(t, "no mDNS answer after 3 queries (%v) — multicast dropped on this host", err)
@@ -76,8 +86,8 @@ func TestAnnounceQuery_Roundtrip(t *testing.T) {
 	if !res.IP.Equal(ip) {
 		t.Errorf("Query returned %v, want the announced %v", res.IP, ip)
 	}
-	if res.Port != PortForCode("round-trip-chk", codepkg.Epoch(time.Now())) {
-		t.Errorf("Query port = %d, want %d", res.Port, PortForCode("round-trip-chk", codepkg.Epoch(time.Now())))
+	if res.Port != PortForMaster(master) {
+		t.Errorf("Query port = %d, want %d", res.Port, PortForMaster(master))
 	}
 }
 
@@ -91,7 +101,7 @@ func TestAnnounceQuery_AnswersWithQueriedInterface(t *testing.T) {
 		// refuses. Discovery over a real interface is still tested there.
 		t.Skip("loopback mDNS does not work on Windows")
 	}
-	ann, err := Announce("iface-answer", codepkg.Epoch(time.Now()), nil)
+	ann, err := Announce(testMaster(t), nil)
 	if err != nil {
 		skipNoMulticast(t, "multicast unavailable on this host: %v", err)
 	}
@@ -100,7 +110,7 @@ func TestAnnounceQuery_AnswersWithQueriedInterface(t *testing.T) {
 
 	var res *QueryResult
 	for attempt := 0; attempt < 3 && res == nil; attempt++ {
-		res, err = QueryLoopback(context.Background(), "iface-answer", 2*time.Second)
+		res, err = QueryLoopback(context.Background(), testMaster(t), 2*time.Second)
 	}
 	if res == nil {
 		skipNoMulticast(t, "no loopback mDNS answer (%v)", err)
@@ -122,11 +132,11 @@ func TestQueryRetries_Grow(t *testing.T) {
 // TestPortForCode_Deterministic locks in the property both peers depend
 // on: same code derives the same UDP port, so the receiver knows where
 // to dial without a second mDNS round-trip.
-func TestPortForCode_Deterministic(t *testing.T) {
-	const code = "abc-defg-jkm"
-	a, b := PortForCode(code, codepkg.Epoch(time.Now())), PortForCode(code, codepkg.Epoch(time.Now()))
+func TestPortForMaster_Deterministic(t *testing.T) {
+	master := testMaster(t)
+	a, b := PortForMaster(master), PortForMaster(master)
 	if a != b {
-		t.Errorf("PortForCode is not deterministic: %d vs %d", a, b)
+		t.Errorf("PortForMaster is not deterministic: %d vs %d", a, b)
 	}
 }
 
@@ -168,12 +178,10 @@ func (nopCloser) Close() error { return nil }
 // promises: the lower bound stays clear of the OS ephemeral range on
 // most systems, and the upper bound stops the hash from wrapping into
 // unallocated territory.
-func TestPortForCode_InRange(t *testing.T) {
-	cases := []string{"", "a", "abc-defg-jkm", "ZZZ-zzzz-ZZZ", "0123456789", strings.Repeat("x", 64)}
-	for _, c := range cases {
-		p := PortForCode(c, codepkg.Epoch(time.Now()))
-		if p < 50000 || p >= 51000 {
-			t.Errorf("PortForCode(%q, codepkg.Epoch(time.Now())) = %d, want [50000, 51000)", c, p)
+func TestPortForMaster_InRange(t *testing.T) {
+	for _, m := range [][]byte{nil, []byte("a"), []byte("abc-defg-jkm"), []byte(strings.Repeat("x", 64))} {
+		if p := PortForMaster(m); p < 50000 || p >= 51000 {
+			t.Errorf("PortForMaster(%q) = %d, want [50000, 51000)", m, p)
 		}
 	}
 }
@@ -183,22 +191,45 @@ func TestPortForCode_InRange(t *testing.T) {
 // never find each other. The code must NOT appear in the name: it is the
 // PAKE secret and the name is multicast across the LAN.
 func TestServiceName(t *testing.T) {
-	const code = "abc-defg-jkm"
-	got := serviceName(code, 1)
-	if !strings.HasSuffix(got, ".local") {
-		t.Errorf("serviceName(%q) = %q; missing .local suffix", code, got)
+	master := testMaster(t)
+	got := serviceName(master)
+	if !strings.HasSuffix(got, ".local") || !strings.HasPrefix(got, "fsend-") {
+		t.Errorf("serviceName = %q; want fsend-<hex>.local", got)
 	}
-	if strings.Contains(got, code) {
-		t.Errorf("serviceName(%q) = %q leaks the code in cleartext", code, got)
+	if strings.Contains(got, "7K3M9Q2X4V8BR5TZ") {
+		t.Errorf("serviceName = %q leaks the code in cleartext", got)
 	}
-	if got != serviceName(code, 1) {
-		t.Errorf("serviceName(%q) is not deterministic", code)
+	if got != serviceName(master) {
+		t.Errorf("serviceName is not deterministic")
 	}
 }
 
 // TestPreferredLocalIP documents the fallback contract: even on a
 // loopback-only host (some CI sandboxes), the function returns a usable
 // IPv4 address rather than nil — Announce relies on that.
+// Pinned mDNS derivation vectors from the v5 design.
+func TestDerivationVectors(t *testing.T) {
+	cases := []struct {
+		code, name string
+		port       int
+	}{
+		{"7K3M9Q2X4V8BR5TZ", "fsend-10555879f94f8de413b311a9d0b4bc0e.local", 50552},
+		{"7K3M9Q2X4V8BR5TZ2W6Y8C4FG3H5J7N9", "fsend-3e007d4a9b2dee0a38e7c003ae3a6f4d.local", 50713},
+	}
+	for _, tc := range cases {
+		id, err := code.Derive(tc.code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := serviceName(id.Master); got != tc.name {
+			t.Errorf("serviceName(%s) = %q, want %q", tc.code, got, tc.name)
+		}
+		if got := PortForMaster(id.Master); got != tc.port {
+			t.Errorf("PortForMaster(%s) = %d, want %d", tc.code, got, tc.port)
+		}
+	}
+}
+
 func TestPreferredLocalIP(t *testing.T) {
 	ip := PreferredLocalIP()
 	if ip == nil {

@@ -14,9 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/polius/fsend/internal/landisc"
-
 	codepkg "github.com/polius/fsend/internal/code"
+	"github.com/polius/fsend/internal/landisc"
 )
 
 // TestReceive_LANBlackholeFallsBackFast reproduces the Windows Defender
@@ -125,7 +124,12 @@ func blackholeAttempt(t *testing.T) blackholeRun {
 	if ip == nil || ip.IsLoopback() {
 		skipNoMulticast(t, "no LAN address to announce on (%v)", ip)
 	}
-	port := landisc.PortForCode(code, codepkg.Epoch(time.Now()))
+	id, err := codepkg.Derive(code)
+	if err != nil {
+		t.Fatalf("derive code: %v", err)
+	}
+	master := id.Master
+	port := landisc.PortForMaster(master)
 	pc, err := net.ListenUDP("udp", &net.UDPAddr{IP: ip, Port: port})
 	if err != nil {
 		t.Skipf("cannot bind blackhole port %d: %v", port, err)
@@ -139,7 +143,7 @@ func blackholeAttempt(t *testing.T) blackholeRun {
 			}
 		}
 	}()
-	mdnsConn, err := landisc.Announce(code, codepkg.Epoch(time.Now()), ip)
+	mdnsConn, err := landisc.Announce(master, ip)
 	if err != nil {
 		skipNoMulticast(t, "mDNS announce unavailable: %v", err)
 	}

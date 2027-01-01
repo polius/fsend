@@ -122,6 +122,7 @@ func TestNewSentinels_LookupAndExit(t *testing.T) {
 		{ErrHomebrewManaged, "E039", 39},
 		{ErrUpdateDevBuild, "E041", 41},
 		{ErrClientTooOld, "E060", 60},
+		{ErrServerTooOld, "E064", 64},
 		{ErrRelayFailed, "E061", 61},
 		{ErrUDPBlocked, "E042", 42},
 		{ErrDoctorFailed, "E043", 43},

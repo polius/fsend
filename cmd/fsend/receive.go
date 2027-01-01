@@ -33,9 +33,11 @@ const peerCancelGrace = time.Second
 // finds the sender again on fresh sockets — the sender re-pairs on the
 // same resume key.
 func runReceive(f *flags, c string) error {
-	if err := code.Validate(c); err != nil {
+	canonical, ok := code.Normalize(c)
+	if !ok {
 		return fserrors.ErrInvalidCodeFormat
 	}
+	c = canonical
 	// --quiet suppresses the accept prompt. Without --yes there's no way
 	// for the user to answer it, and the receive engine would silently
 	// decline. Fail fast with a clear hint instead.

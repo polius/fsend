@@ -41,5 +41,6 @@ var (
 	ErrServerCertUntrusted    = fserrors.ErrServerCertUntrusted
 	ErrTooManyEntries         = fserrors.ErrTooManyEntries
 	ErrClientTooOld           = fserrors.ErrClientTooOld
+	ErrServerTooOld           = fserrors.ErrServerTooOld
 	ErrUDPBlocked             = fserrors.ErrUDPBlocked
 )

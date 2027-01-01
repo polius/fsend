@@ -95,7 +95,7 @@ func TestCodeLifetimeAndCountdown(t *testing.T) {
 	pairTTL = 2 * time.Minute
 	t.Cleanup(func() { pairTTL = old })
 	var buf bytes.Buffer
-	renderCodeBlock(&buf, "abc-defg-jkm", false, false)
+	renderCodeBlock(&buf, "7K3M-9Q2X-4V8B-R5TZ", false, false)
 	if out := buf.String(); !strings.Contains(out, "valid for 2 min") || strings.Contains(out, "while this runs") {
 		t.Errorf("code block must give the code's lifetime:\n%s", out)
 	}

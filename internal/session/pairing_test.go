@@ -21,43 +21,52 @@ func (f *fakeAccepter) Accept(context.Context) (*quicconn.AcceptResult, error) {
 	return nil, err
 }
 
-func TestAcceptCounting_CodeBudget(t *testing.T) {
-	const code = "abc-defg-jkm"
+func TestAcceptCounting_AbsorbsFailedHandshakes(t *testing.T) {
 	authErr := fmt.Errorf("%w: %w", quicconn.ErrHandshakeFailed, fserrors.ErrPeerAuthFailed)
-	gaveUp := fmt.Errorf("%w: timeout", quicconn.ErrHandshakeFailed)
-	notAGuess := fmt.Errorf("%w: %w", quicconn.ErrHandshakeFailed, fserrors.ErrIncompatibleVersion)
 	malformed := fmt.Errorf("%w: %w: %w", quicconn.ErrHandshakeFailed, fserrors.ErrPeerAuthFailed, quicconn.ErrMalformedPake)
+	notAGuess := fmt.Errorf("%w: %w", quicconn.ErrHandshakeFailed, fserrors.ErrIncompatibleVersion)
 
-	b := NewBudget(code)
-	mixed := &fakeAccepter{errs: []error{authErr, gaveUp, malformed, notAGuess, authErr}}
-	if _, err := AcceptCounting(context.Background(), mixed, code, b); err != nil {
-		t.Fatalf("two guesses ended the code early: %v", err)
+	var errs []error
+	for range 25 {
+		errs = append(errs, authErr)
 	}
-	if got := b.Failures(); got != 2 {
-		t.Fatalf("charged %d failures, want 2", got)
-	}
-
-	if _, err := AcceptCounting(context.Background(), &fakeAccepter{errs: []error{authErr}}, code, b); !errors.Is(err, fserrors.ErrTooManyPairingFailures) {
-		t.Fatalf("third guess = %v, want ErrTooManyPairingFailures", err)
-	}
-
-	b2 := NewBudget(code)
-	if _, err := AcceptCounting(context.Background(), &fakeAccepter{errs: []error{authErr, authErr}}, code, b2); err != nil {
-		t.Fatalf("two guesses: %v", err)
-	}
-	if _, err := AcceptCounting(context.Background(), &fakeAccepter{errs: []error{authErr}}, code, b2); !errors.Is(err, fserrors.ErrTooManyPairingFailures) {
-		t.Fatalf("after a listener restart = %v, want ErrTooManyPairingFailures", err)
+	errs = append(errs, malformed, notAGuess)
+	ln := &fakeAccepter{errs: errs}
+	res, err := AcceptCounting(context.Background(), ln)
+	if err != nil || res == nil {
+		t.Fatalf("AcceptCounting = %v, %v; want success after absorbed failures", res, err)
 	}
 
-	b3 := NewBudget(code)
-	if _, err := AcceptCounting(context.Background(), &fakeAccepter{errs: []error{authErr, authErr, authErr}}, "resume-secret", b3); err != nil {
-		t.Fatalf("resume-key failures ended the code: %v", err)
+	if _, err := AcceptCounting(context.Background(), &fakeAccepter{errs: []error{errors.New("listener closed")}}); err == nil {
+		t.Fatal("a non-handshake listener error was swallowed")
 	}
-	if got := b3.Failures(); got != 0 {
-		t.Fatalf("charged %d resume-key failures to the code, want 0", got)
-	}
+}
 
-	if _, err := AcceptCounting(context.Background(), &fakeAccepter{errs: []error{errors.New("listener closed")}}, code, b3); err == nil {
-		t.Fatal("a failed listener was retried")
+func TestAcceptCounting_StopsOnContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	authErr := fmt.Errorf("%w: %w", quicconn.ErrHandshakeFailed, fserrors.ErrPeerAuthFailed)
+	ln := &fakeAccepter{errs: []error{authErr, authErr}}
+	if _, err := AcceptCounting(ctx, ln); !errors.Is(err, context.Canceled) {
+		t.Fatalf("AcceptCounting cancelled = %v, want context.Canceled", err)
+	}
+}
+
+func TestPasswordBudget_SeparateFromPAKE(t *testing.T) {
+	b := NewPasswordBudget()
+	for i := 1; i < MaxPasswordFailures; i++ {
+		if b.Fail() {
+			t.Fatalf("failure %d exhausted budget of %d", i, MaxPasswordFailures)
+		}
+	}
+	if !b.Fail() {
+		t.Fatal("final password failure did not exhaust budget")
+	}
+	if got := b.Failures(); got != MaxPasswordFailures {
+		t.Fatalf("Failures = %d, want %d", got, MaxPasswordFailures)
+	}
+	var nilBudget *PasswordBudget
+	if nilBudget.Fail() || nilBudget.Failures() != 0 {
+		t.Fatal("nil budget must be safe and charge nothing")
 	}
 }

@@ -189,12 +189,6 @@ func renderError(err error, debug bool) int {
 			detail += " (" + ne.Reason + ")"
 		}
 	}
-	// A wrong clock derives a different slot: name it, or "no sender"
-	// sends the user checking the code instead.
-	var skewErr *signaling.ClockSkewError
-	if errors.As(err, &skewErr) {
-		detail = skewErr.Detail()
-	}
 	if known && (errors.Is(err, fserrors.ErrUsage) ||
 		errors.Is(err, fserrors.ErrSourceNotFound) ||
 		errors.Is(err, fserrors.ErrCodeNotFound) ||
@@ -301,7 +295,7 @@ func renderError(err error, debug bool) int {
 		switch {
 		case code.LooksLikeCode(detail) && !argsHaveFlag("--send"):
 			add(uxlog.Row("If this was a receive code, check it with the sender — codes look like " +
-				uxlog.Code("abc-defg-jkm") + "."))
+				uxlog.Code("7K3M-9Q2X-4V8B-R5TZ") + "."))
 		// Muscle-memory from other tools: there are no subcommands.
 		case detail == "version":
 			add(uxlog.Row("For the fsend version, run: fsend --version"))

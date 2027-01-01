@@ -9,8 +9,8 @@ authentication path.
 
 Kemeleon encodes an ML-KEM-1024 encapsulation key as a random-looking
 bytestring (`draft-irtf-cfrg-kemeleon-02`, Section 4.2). CPaceOQUAKE needs it
-so the PAKE transcript does not become a validity oracle over the 45-bit
-share code. The encoding only works if it is constant-time: a rejection loop
+so the PAKE transcript does not become a validity oracle over the 80-bit default (or 160-bit
+optional) share code. The encoding only works if it is constant-time: a rejection loop
 or a secret-indexed table would leak the key and defeat the construction.
 
 This is the `t = 132` profile that `draft-vos-cfrg-pqpake` uses:

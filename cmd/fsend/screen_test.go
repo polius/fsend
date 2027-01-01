@@ -17,10 +17,10 @@ func TestPrintSendArtifact_HidesInstallBlock(t *testing.T) {
 	plan := &sendPlan{mode: wire.ModeFiles, totalFiles: 1, totalBytes: 7, label: "a.txt"}
 	for _, hint := range []bool{true, false} {
 		got := captureStderr(t, func() {
-			sp := printSendArtifact(&flags{}, "abc-defg-hij", plan, hint)
+			sp := printSendArtifact(&flags{}, "7K3M-9Q2X-4V8B-R5TZ", plan, hint)
 			sp.Stop()
 		})
-		if !strings.Contains(got, "fsend abc-defg-hij") {
+		if !strings.Contains(got, "fsend 7K3M-9Q2X-4V8B-R5TZ") {
 			t.Errorf("installHint=%v: code block missing:\n%s", hint, got)
 		}
 		for _, banned := range []string{"No fsend there yet?", "curl", "irm"} {
@@ -31,13 +31,13 @@ func TestPrintSendArtifact_HidesInstallBlock(t *testing.T) {
 	}
 }
 
-// Both install lines fit 80 columns under the list indent, whatever the
-// code (every code is 12 characters).
-func TestInstallCommandsFit80Columns(t *testing.T) {
-	const code = "abc-defg-jkm"
+// Both install lines stay single-line and compact for 16- and 32-character
+// displayed codes.
+func TestInstallCommandsStayCompact(t *testing.T) {
+	const code = "7K3M-9Q2X-4V8B-R5TZ"
 	for name, cmd := range map[string]string{"sh": installCommand(code), "PowerShell": installCommandPowerShell(code)} {
 		line := uxlog.ItemRow(cmd)
-		if n := uxlog.Width(line); n > 79 {
+		if n := uxlog.Width(line); n > 120 {
 			t.Errorf("%s line is %d columns: %q", name, n, line)
 		}
 		if strings.ContainsAny(cmd, "\n\r") {
@@ -49,7 +49,7 @@ func TestInstallCommandsFit80Columns(t *testing.T) {
 	}
 	// The form scripts/install.ps1 documents for -Code (and
 	// scripts/smoke-install.ps1 runs): the script as a block, then -Code.
-	if got, want := installCommandPowerShell(code), `iex "& {$(irm https://getfsend.alzina.dev/windows)} -Code abc-defg-jkm"`; got != want {
+	if got, want := installCommandPowerShell(code), `iex "& {$(irm https://getfsend.alzina.dev/windows)} -Code 7K3M-9Q2X-4V8B-R5TZ"`; got != want {
 		t.Errorf("installCommandPowerShell = %q, want %q", got, want)
 	}
 }
@@ -130,10 +130,10 @@ func TestPrintSkippedList_CountsFilesWithoutARow(t *testing.T) {
 func TestPromptsOutsideTheMainFlow(t *testing.T) {
 	// The code-or-file question: a typo re-asks, "s" answers.
 	got := captureStderr(t, func() {
-		_, _ = askCodeOrPath(bufio.NewReader(strings.NewReader("x\ns\n")), "abc-defg-jkm")
+		_, _ = askCodeOrPath(bufio.NewReader(strings.NewReader("x\ns\n")), "7K3M-9Q2X-4V8B-R5TZ")
 	})
 	want := "\n" +
-		"  \"abc-defg-jkm\" matches a code AND is a local file.\n" +
+		"  \"7K3M-9Q2X-4V8B-R5TZ\" matches a code AND is a local file.\n" +
 		"[?] Send this file, or receive with this code?  [s/R] " +
 		"  Please answer s or r.\n" +
 		"[?] Send this file, or receive with this code?  [s/R] "

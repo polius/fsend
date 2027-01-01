@@ -68,6 +68,7 @@ func TestClassifyRelayDrop_MapsReasons(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Fsend-Protocol", "5")
 				if r.URL.Path != "/v1/relay/status" {
 					http.NotFound(w, r)
 					return

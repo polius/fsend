@@ -33,6 +33,7 @@ res, err := fsend.Send(ctx, fsend.SendOptions{
     Server:         "https://fsend.example", // optional; default server if empty
     ServerPassword: os.Getenv("FSEND_SERVER_PASSWORD"),
     Password:       "optional transfer passphrase",
+    CodeLength:     16, // 16 (default, 80 bits) or 32 (160 bits)
     DeviceName:     "my-app",
     OnCode: func(code string) {
         fmt.Println("share code:", code)
@@ -78,7 +79,7 @@ with `IsText: false` for an opaque byte stream.
 
 ```go
 res, err := fsend.Receive(ctx, fsend.ReceiveOptions{
-    Code:           code, // share code from the sender
+    Code:           code, // share code from the sender (display or canonical form)
     TargetDir:      "/path/to/downloads",
     Server:         "https://fsend.example",
     ServerPassword: os.Getenv("FSEND_SERVER_PASSWORD"),
@@ -174,6 +175,7 @@ if errors.Is(err, fsend.ErrServerAuthRequired) {
 ```
 
 Common sentinels include `ErrServerUnreachable`, `ErrServerAuthRequired`,
+`ErrServerTooOld`, `ErrClientTooOld`,
 `ErrCodeNotFound`, `ErrReceiverDeclined`, `ErrWrongPassword`, `ErrPasswordRequired`,
 `ErrTransientFailure`, `ErrConnectFailed`, `ErrTargetExists`, `ErrUsage` and
 `ErrInvalidCodeFormat`. See the package reference for the full list. Cancelling

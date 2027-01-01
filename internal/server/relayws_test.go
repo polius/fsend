@@ -14,8 +14,6 @@ import (
 	"github.com/polius/fsend/internal/relay"
 )
 
-// newRelayWSServer wires a real relay (for its WebSocket side) into a
-// signaling server and returns a paired session's two role tokens.
 func newRelayWSServer(t *testing.T, password string) (ts *httptest.Server, sessionID, senderTok, receiverTok string) {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -26,14 +24,9 @@ func newRelayWSServer(t *testing.T, password string) (ts *httptest.Server, sessi
 	if password != "" {
 		return ts, "", "", ""
 	}
-	cr := createSession(t, ts.URL, testSlot)
-	jresp := postJSON(t, ts.URL+"/v1/session/"+testSlot+"/join", JoinSessionRequest{})
-	defer jresp.Body.Close()
-	var jr JoinSessionResponse
-	if err := json.NewDecoder(jresp.Body).Decode(&jr); err != nil {
-		t.Fatal(err)
-	}
-	return ts, cr.SessionID, cr.RoleToken, jr.RoleToken
+	created := createSessionKey(t, ts.URL, testKey)
+	joined := joinSessionKey(t, ts.URL, testKey, created)
+	return ts, created.SessionID, created.SenderToken, joined.ReceiverToken
 }
 
 func TestRelayAllocate_AdvertisesTCPFallback(t *testing.T) {
@@ -42,15 +35,13 @@ func TestRelayAllocate_AdvertisesTCPFallback(t *testing.T) {
 	if status != http.StatusOK || !body.TCPFallback {
 		t.Fatalf("allocate: status %d, tcp_fallback %v; want 200, true", status, body.TCPFallback)
 	}
-
-	// A relay without a WebSocket side (an old allocator) doesn't advertise it.
 	s := New(metricsConfig())
 	s.WithRelay(&fakeRelay{tok: relay.Token{1}}, 443)
 	ts2 := httptest.NewServer(s.Handler())
-	defer ts2.Close()
-	cr := createSession(t, ts2.URL, testSlot)
-	if _, body := postRelayAllocate(t, ts2.URL, cr.SessionID, cr.RoleToken); body.TCPFallback {
-		t.Error("tcp_fallback advertised by a relay without a WebSocket side")
+	t.Cleanup(ts2.Close)
+	created := createSessionKey(t, ts2.URL, testKey)
+	if _, body := postRelayAllocate(t, ts2.URL, created.SessionID, created.SenderToken); body.TCPFallback {
+		t.Error("tcp_fallback advertised without WebSocket side")
 	}
 }
 
@@ -82,8 +73,6 @@ func TestRelayWS_Auth(t *testing.T) {
 	}
 }
 
-// A relay link outlives http.Server's ReadTimeout (15 s in `fsend server`):
-// the deadline set before the hijack must not cut a long transfer.
 func TestRelayWS_OutlivesReadTimeout(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	s := New(Config{Logger: logger})
@@ -93,28 +82,24 @@ func TestRelayWS_OutlivesReadTimeout(t *testing.T) {
 	ts.Start()
 	defer ts.Close()
 
-	cr := createSession(t, ts.URL, testSlot)
-	jresp := postJSON(t, ts.URL+"/v1/session/"+testSlot+"/join", JoinSessionRequest{})
-	var jr JoinSessionResponse
-	_ = json.NewDecoder(jresp.Body).Decode(&jr)
-	jresp.Body.Close()
-	_, body := postRelayAllocate(t, ts.URL, cr.SessionID, cr.RoleToken)
+	created := createSessionKey(t, ts.URL, testKey)
+	joined := joinSessionKey(t, ts.URL, testKey, created)
+	_, body := postRelayAllocate(t, ts.URL, created.SessionID, created.SenderToken)
 	tok, _ := relay.ParseToken(body.SessionToken)
-
 	dial := func(roleToken string) *relay.Conn {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		h := http.Header{}
 		h.Set("Authorization", "Bearer "+roleToken)
-		c, err := relay.DialWS(ctx, ts.URL+"/v1/relay/ws?session_id="+cr.SessionID, h, tok, relay.PeerIDFor(roleToken))
+		c, err := relay.DialWS(ctx, ts.URL+"/v1/relay/ws?session_id="+created.SessionID, h, tok, relay.PeerIDFor(roleToken))
 		if err != nil {
 			t.Fatalf("DialWS: %v", err)
 		}
 		t.Cleanup(func() { _ = c.Close() })
 		return c
 	}
-	a, b := dial(cr.RoleToken), dial(jr.RoleToken)
-	time.Sleep(600 * time.Millisecond) // three ReadTimeouts of silence
+	a, b := dial(created.SenderToken), dial(joined.ReceiverToken)
+	time.Sleep(600 * time.Millisecond)
 	if _, err := a.WriteTo([]byte("still here"), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +124,6 @@ func TestRelayWS_ProbeNamesRelayAddr(t *testing.T) {
 	}
 }
 
-// The WebSocket endpoint sits behind the server password like every other.
 func TestRelayWS_ServerPasswordGate(t *testing.T) {
 	ts, _, _, _ := newRelayWSServer(t, "s3cret")
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -154,3 +138,5 @@ func TestRelayWS_ServerPasswordGate(t *testing.T) {
 		t.Fatalf("probe with password: %v", err)
 	}
 }
+
+var _ = json.Marshal

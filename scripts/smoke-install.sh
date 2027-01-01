@@ -241,7 +241,7 @@ mkdir -p "$H7"
 run_installer "$H7" -v >"$WORK/out7a" 2>&1 && fail "scenario7: -v without value accepted"
 run_installer "$H7" --bogus >"$WORK/out7b" 2>&1 && fail "scenario7: unknown flag accepted"
 run_installer "$H7" a/b >"$WORK/out7c" 2>&1 && fail "scenario7: a path accepted as a code"
-run_installer "$H7" abc-defg-hjk xyz-pqrs-tuv >"$WORK/out7f" 2>&1 && fail "scenario7: two codes accepted"
+run_installer "$H7" 7K3M-9Q2X-4V8B-R5TZ 8N4Q-2S6V-9W3Y-5Z7B >"$WORK/out7f" 2>&1 && fail "scenario7: two codes accepted"
 run_installer "$H7" -h >"$WORK/out7d" 2>&1 || fail "scenario7: -h failed"
 run_installer "$H7" -p "$H7/bin" -v "$VER" --verbose >"$WORK/out7e" 2>&1 \
     || { cat "$WORK/out7e" >&2; fail "scenario7: --verbose run failed"; }
@@ -253,13 +253,13 @@ pass "flag handling (missing value, unknown flag, stray positionals, -h, --verbo
 # printed instead). Either way, the PATH line for this shell is shown.
 H13="$WORK/home13"
 mkdir -p "$H13"
-run_installer "$H13" -p "$H13/bin" -v "$VER" abc-defg-hjk >"$WORK/out13" 2>&1 \
+run_installer "$H13" -p "$H13/bin" -v "$VER" 7K3M-9Q2X-4V8B-R5TZ >"$WORK/out13" 2>&1 \
     || { cat "$WORK/out13" >&2; fail "scenario13: install with a code failed"; }
 [ -x "$H13/bin/fsend" ] || fail "scenario13: binary not installed"
 if ( : </dev/tty ) 2>/dev/null; then
-    grep -q "stub receiving abc-defg-hjk" "$WORK/out13" || { cat "$WORK/out13" >&2; fail "scenario13: the code was not received"; }
+    grep -q "stub receiving 7K3M-9Q2X-4V8B-R5TZ" "$WORK/out13" || { cat "$WORK/out13" >&2; fail "scenario13: the code was not received"; }
 else
-    grep -q "fsend abc-defg-hjk" "$WORK/out13" || { cat "$WORK/out13" >&2; fail "scenario13: no command to receive"; }
+    grep -q "fsend 7K3M-9Q2X-4V8B-R5TZ" "$WORK/out13" || { cat "$WORK/out13" >&2; fail "scenario13: no command to receive"; }
 fi
 grep -qF "To use it in this shell: export PATH=\"$H13/bin:\$PATH\"" "$WORK/out13" \
     || { cat "$WORK/out13" >&2; fail "scenario13: no PATH line for this shell"; }
