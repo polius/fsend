@@ -58,6 +58,7 @@ and folders and is mutually exclusive with `Stream`.
 
 ```go
 codeCh := make(chan string, 1)
+errCh := make(chan error, 1)
 go func() {
     _, err := fsend.Send(ctx, fsend.SendOptions{
         Stream:  strings.NewReader("hello from my Go app\n"),
@@ -65,12 +66,22 @@ go func() {
         Server:  "https://fsend.example",
         OnCode:  func(code string) { codeCh <- code },
     })
-    if err != nil {
-        log.Println("send:", err)
-    }
+    errCh <- err
 }()
-fmt.Println("share code:", <-codeCh)
+select {
+case code := <-codeCh:
+    fmt.Println("share code:", code)
+case err := <-errCh:
+    if err != nil {
+        log.Fatal("send:", err)
+    }
+}
 ```
+
+`OnCode` fires once the code is usable to share: after the server accepts Create,
+or when local-network pairing begins/wins. It may not fire if the send fails
+before either path succeeds, so select on the send error as above instead of
+blocking on the code channel unconditionally.
 
 `fsend.SendText(ctx, text, opts)` is shorthand for the text case. Use `Stream`
 with `IsText: false` for an opaque byte stream.
@@ -176,7 +187,8 @@ if errors.Is(err, fsend.ErrServerAuthRequired) {
 
 Common sentinels include `ErrServerUnreachable`, `ErrServerAuthRequired`,
 `ErrServerTooOld`, `ErrClientTooOld`,
-`ErrCodeNotFound`, `ErrReceiverDeclined`, `ErrWrongPassword`, `ErrPasswordRequired`,
+`ErrCodeNotFound`, `ErrSessionConflict`, `ErrReceiverDeclined`,
+`ErrWrongPassword`, `ErrPasswordRequired`,
 `ErrTransientFailure`, `ErrConnectFailed`, `ErrTargetExists`, `ErrUsage` and
 `ErrInvalidCodeFormat`. See the package reference for the full list. Cancelling
 `ctx` returns `context.Canceled` or `context.DeadlineExceeded`.

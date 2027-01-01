@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -511,4 +512,69 @@ func TestPairInternet_RecoversFromConfirmConflict(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("sender never paired after confirm conflict")
 	}
+}
+
+// A Create request whose response is lost must discard the unpublished code
+// and retry with a fresh code of the same length, even in direct mode.
+func TestSend_LostCreateResponseRetriesFreshCode(t *testing.T) {
+	_, baseURL := newSignalingTestServer(t)
+	var mu sync.Mutex
+	var slots []string
+	var creates int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/session" {
+			if atomic.AddInt32(&creates, 1) == 1 {
+				var req server.CreateSessionRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				mu.Lock()
+				slots = append(slots, req.Slot)
+				mu.Unlock()
+				conn, _, err := w.(http.Hijacker).Hijack()
+				if err == nil {
+					_ = conn.Close()
+				}
+				return
+			}
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			var req server.CreateSessionRequest
+			_ = json.Unmarshal(body, &req)
+			mu.Lock()
+			slots = append(slots, req.Slot)
+			mu.Unlock()
+		}
+		proxyTo(t, baseURL, w, r)
+	}))
+	defer ts.Close()
+
+	codeCh := make(chan string, 1)
+	req := sendRequestFor(ts.URL, func(r *SendRequest) {
+		r.PathMode = PathDirect
+		r.CodeLength = code.Length32
+		r.Hooks = SendHooks{OnCode: func(c string) { codeCh <- c }}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := Send(ctx, req)
+		done <- err
+	}()
+	select {
+	case c := <-codeCh:
+		n, ok := code.Normalize(c)
+		if !ok || len(n) != code.Length32 {
+			t.Fatalf("code after lost Create = %q, want 32-char code", c)
+		}
+	case <-ctx.Done():
+		t.Fatal("OnCode never fired after lost Create response")
+	}
+	mu.Lock()
+	gotSlots := append([]string(nil), slots...)
+	mu.Unlock()
+	if len(gotSlots) != 2 || gotSlots[0] == gotSlots[1] {
+		t.Fatalf("Create slots = %v, want two distinct fresh slots", gotSlots)
+	}
+	cancel()
+	<-done
 }

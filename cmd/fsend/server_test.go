@@ -435,7 +435,7 @@ func TestLogServerOverrides_AllDefaults(t *testing.T) {
 func TestLogServerOverrides_Changed(t *testing.T) {
 	cfg := defaultServerConfig()
 	cfg.serverPassword = "hunter2-do-not-leak"
-	cfg.maxSessionsPerIP = 10 // a finite cap differs from the unlimited default
+	cfg.maxSessionsPerIP = 10 // a non-default finite cap
 	cfg.enableRelay = false
 
 	var buf bytes.Buffer

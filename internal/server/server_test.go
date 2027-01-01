@@ -1288,18 +1288,13 @@ func TestWaitingSessionCapTracksState(t *testing.T) {
 	}
 	del(second.SessionID, second.SenderToken)
 	third := createSessionKey(t, srv.URL, newTestKey(t))
-	// Releasing a paired session requeues it (waiting count rises again).
+	// Releasing a paired session cannot raise waiting above the cap; the
+	// release is refused and the session is removed rather than left paired.
 	rel := postJSONAuth(t, srv.URL+"/v1/session/"+first.SessionID+"/release", ReleaseRequest{Epoch: joined.Epoch}, first.SenderToken)
 	rel.Body.Close()
-	if rel.StatusCode != http.StatusNoContent {
-		t.Fatalf("release = %d, want 204", rel.StatusCode)
+	if rel.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("release at waiting cap = %d, want 429", rel.StatusCode)
 	}
-	resp3 := postJSON(t, srv.URL+"/v1/session", createRequest(t, newTestKey(t), testSenderSignaling))
-	resp3.Body.Close()
-	if resp3.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("waiting create after requeue = %d, want 429", resp3.StatusCode)
-	}
-	del(first.SessionID, first.SenderToken)
 	del(third.SessionID, third.SenderToken)
 	createSessionKey(t, srv.URL, newTestKey(t))
 }

@@ -72,4 +72,19 @@ func TestResumeKey_ExpiredOrOldVersionIgnored(t *testing.T) {
 	if _, ok := loadResumeKey(c); ok {
 		t.Fatal("a v2 resume key was used")
 	}
+	// A pre-v5 record under another code's hashed filename is pruned too.
+	oldPath, err := resumePath("abc-defg-jkm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldPath, []byte(fmt.Sprintf(`{"rendezvous":"abc-defg-jkm","secret":%q,"saved":%q}`,
+		secret, time.Now().Format(time.RFC3339))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := loadResumeKey(c); ok {
+		t.Fatal("unexpected key")
+	}
+	if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
+		t.Fatalf("old resume record was not pruned: %v", err)
+	}
 }

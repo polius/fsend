@@ -65,6 +65,9 @@ func CreateWithRetry(ctx context.Context, client *signaling.Client, key resume.K
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		if errors.Is(err, signaling.ErrCreateOutcomeUnknown) {
+			return nil, err
+		}
 		if opts.RetryConflict && errors.Is(err, fserrors.ErrCodeAlreadyClaimed) {
 			if time.Now().After(conflictDeadline) {
 				return nil, err
@@ -139,6 +142,8 @@ func WaitForReceiver(ctx context.Context, client *signaling.Client, sessionID, s
 			return nil, fserrors.ErrSessionExpired
 		case errors.Is(err, fserrors.ErrSessionExpired):
 			return nil, err
+		case permanentWaitError(err):
+			return nil, err
 		default:
 			consecFails++
 			if consecFails >= maxFails {
@@ -154,6 +159,15 @@ func WaitForReceiver(ctx context.Context, client *signaling.Client, sessionID, s
 			}
 		}
 	}
+}
+
+func permanentWaitError(err error) bool {
+	return errors.Is(err, fserrors.ErrServerAuthRequired) ||
+		errors.Is(err, fserrors.ErrClientTooOld) ||
+		errors.Is(err, fserrors.ErrServerTooOld) ||
+		errors.Is(err, fserrors.ErrProtocolError) ||
+		errors.Is(err, fserrors.ErrPeerAuthFailed) ||
+		errors.Is(err, fserrors.ErrSessionConflict)
 }
 
 // LANResult is one completed mDNS discovery query.

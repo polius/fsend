@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -419,17 +420,78 @@ func TestStatusToFsendErr_UsesServerCode(t *testing.T) {
 }
 
 func TestClient_ProxyErrorWithoutProtocolHeaderIsNotOldServer(t *testing.T) {
+	cases := []struct {
+		status int
+		ctype  string
+		body   string
+		want   error
+	}{
+		{http.StatusBadGateway, "text/plain", "bad gateway", fserrors.ErrServerUnreachable},
+		{http.StatusNotFound, "text/html", "<html>not found</html>", fserrors.ErrServerUnreachable},
+		{http.StatusUnauthorized, "text/html", "<html>proxy auth</html>", fserrors.ErrServerUnreachable},
+		{http.StatusTooManyRequests, "text/html", "<html>slow down</html>", fserrors.ErrRateLimited},
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("status_%d", tc.status), func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", tc.ctype)
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(ts.Close)
+			_, err := New(ts.URL, "test").Join(context.Background(), "7K3M9Q2X4V8BR5TZ")
+			if errors.Is(err, fserrors.ErrServerTooOld) {
+				t.Fatalf("proxy error misclassified as old server: %v", err)
+			}
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("proxy error = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestClient_OldServerDetection(t *testing.T) {
+	t.Run("plain mux 404", func(t *testing.T) {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.NotFound(w, nil)
+		}))
+		t.Cleanup(ts.Close)
+		_, err := New(ts.URL, "test").Join(context.Background(), "7K3M9Q2X4V8BR5TZ")
+		if !errors.Is(err, fserrors.ErrServerTooOld) {
+			t.Fatalf("old server plain 404 = %v, want ErrServerTooOld", err)
+		}
+	})
+	t.Run("json error", func(t *testing.T) {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"missing or malformed slot"}`))
+		}))
+		t.Cleanup(ts.Close)
+		_, err := New(ts.URL, "test").Create(context.Background(), "", 0)
+		if !errors.Is(err, fserrors.ErrServerTooOld) {
+			t.Fatalf("old server JSON error = %v, want ErrServerTooOld", err)
+		}
+	})
+}
+
+func TestClient_DecodesLargeSignalPullResponse(t *testing.T) {
+	big := strings.Repeat("x", 1<<20) // pushes the JSON past the old 1 MiB decode cap
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusBadGateway)
-		_, _ = w.Write([]byte("bad gateway"))
+		w.Header().Set(server.ProtocolHeader, "5")
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(server.SignalPullResponse{Envelopes: []server.SignalEnvelope{{
+			Slot: strings.Repeat("a", 64), SessionID: "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+			Epoch: 1, Role: "receiver", Seq: 1, Kind: "candidate", Body: big,
+		}}})
 	}))
 	t.Cleanup(ts.Close)
-	_, err := New(ts.URL, "test").Join(context.Background(), "7K3M9Q2X4V8BR5TZ")
-	if errors.Is(err, fserrors.ErrServerTooOld) {
-		t.Fatalf("502 proxy error misclassified as old server: %v", err)
+	envs, err := New(ts.URL, "test").PullSignals(context.Background(), "01ARZ3NDEKTSV4RRFFQ69G5FAV", "tok", 0)
+	if err != nil {
+		t.Fatalf("PullSignals large response: %v", err)
 	}
-	if !errors.Is(err, fserrors.ErrServerUnreachable) {
-		t.Fatalf("502 proxy error = %v, want ErrServerUnreachable", err)
+	if len(envs) != 1 || envs[0].Body != big {
+		t.Fatalf("PullSignals returned %d envelopes, body len %d", len(envs), len(envs[0].Body))
 	}
 }
 

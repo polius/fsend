@@ -314,3 +314,32 @@ func TestCreateWithRetry_FailsFastWhenNotPersistent(t *testing.T) {
 		t.Fatalf("persistent mode retried auth error: %v", err)
 	}
 }
+
+func TestWaitForReceiver_StopsOnPermanentErrorWithOnDown(t *testing.T) {
+	identity, err := code.Derive(testCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sid = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	var calls int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(server.ProtocolHeader, strconv.Itoa(int(wire.ProtocolVersion)))
+		atomic.AddInt32(&calls, 1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"server password required","code":"server_password_required"}`))
+	}))
+	defer ts.Close()
+	var downs int32
+	_, err = WaitForReceiver(context.Background(), signaling.New(ts.URL, "test"), sid, "tok", identity,
+		WaitOptions{RetryStep: time.Millisecond, MaxDelay: 5 * time.Millisecond, OnDown: func(error) { atomic.AddInt32(&downs, 1) }})
+	if !errors.Is(err, fserrors.ErrServerAuthRequired) {
+		t.Fatalf("WaitForReceiver permanent error = %v, want ErrServerAuthRequired", err)
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Errorf("calls = %d, want 1 (no retries on permanent error)", got)
+	}
+	if got := atomic.LoadInt32(&downs); got != 0 {
+		t.Errorf("OnDown called %d times, want 0", got)
+	}
+}

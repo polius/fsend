@@ -5,7 +5,6 @@ import (
 	"crypto/hkdf"
 	"crypto/sha256"
 	"encoding/hex"
-	"runtime/debug"
 	"sync"
 
 	"golang.org/x/crypto/argon2"
@@ -29,10 +28,7 @@ var (
 // the fixed master salt. Share codes use the canonical code bytes as input;
 // resumes use the canonical resume input.
 func Argon2Master(input []byte) []byte {
-	out := argon2.IDKey(input, masterSalt[:16], argonPasses, argonMemKiB, argonLanes, argonKeyLen)
-	// Return the Argon2 working pages promptly after the one-time derivation.
-	debug.FreeOSMemory()
-	return out
+	return argon2.IDKey(input, masterSalt[:16], argonPasses, argonMemKiB, argonLanes, argonKeyLen)
 }
 
 // HKDF derives n bytes from master with the pinned KDF salt and info label.

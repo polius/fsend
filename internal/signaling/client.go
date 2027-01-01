@@ -45,6 +45,17 @@ const connectTimeout = 5 * time.Second
 // signed Join; it must fetch a fresh challenge in a later epoch.
 var ErrJoinOutcomeUnknown = errors.New("signaling: join outcome unknown")
 
+// ErrCreateOutcomeUnknown marks a Create whose response was lost after the
+// request may have reached the server. Fresh share codes must be discarded
+// and regenerated rather than reused.
+var ErrCreateOutcomeUnknown = errors.New("signaling: create outcome unknown")
+
+// maxResponseBytes bounds response decoding. A signal pull can carry 128
+// signed envelopes of up to 12 KiB each (about 2.1 MiB as JSON), so the
+// limit must exceed the smallest request/response while still bounding a
+// hostile endpoint.
+const maxResponseBytes = 4 << 20
+
 // Client talks to a fsend signaling endpoint.
 type Client struct {
 	baseURL  string
@@ -237,6 +248,10 @@ func (c *Client) createOnceWithIdentity(ctx context.Context, canonical string, i
 		Signature:       protocol.Hex(sig),
 	}
 	if err := c.do(ctx, http.MethodPost, "/v1/session", req, &out, nil); err != nil {
+		var ne *NetError
+		if errors.As(err, &ne) && mayHaveArrived(err) {
+			return nil, fmt.Errorf("%w: %w", ErrCreateOutcomeUnknown, err)
+		}
 		return nil, err
 	}
 	if err := validateCreateResponse(out); err != nil {
@@ -257,7 +272,7 @@ func validateCreateResponse(out server.CreateSessionResponse) error {
 	if _, err := protocol.ParseNonce(out.SenderToken); err != nil {
 		return malformedResponse("sender token")
 	}
-	if out.TTLSeconds <= 0 {
+	if out.TTLSeconds < 0 {
 		return malformedResponse("ttl")
 	}
 	return nil
@@ -592,6 +607,14 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any, opt *
 		if resp.StatusCode == http.StatusRequestEntityTooLarge {
 			return fmt.Errorf("%w: request too large (HTTP 413)", fserrors.ErrProtocolError)
 		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		resp.Body = io.NopCloser(bytes.NewReader(body))
+		if !looksLikeFsendError(resp, body) {
+			if resp.StatusCode == http.StatusTooManyRequests {
+				return fserrors.ErrRateLimited
+			}
+			return fmt.Errorf("%w: server returned HTTP %d", fserrors.ErrServerUnreachable, resp.StatusCode)
+		}
 		return fserrors.ErrServerTooOld
 	}
 	if resp.StatusCode == http.StatusNoContent {
@@ -603,10 +626,22 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any, opt *
 	if out == nil {
 		return nil
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(out); err != nil {
 		return fmt.Errorf("decode response: %w", err)
 	}
 	return nil
+}
+
+func looksLikeFsendError(resp *http.Response, body []byte) bool {
+	trimmed := bytes.TrimSpace(body)
+	if resp.StatusCode == http.StatusNotFound && string(trimmed) == "404 page not found" {
+		return true
+	}
+	if !strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "json") {
+		return false
+	}
+	var er server.ErrorResponse
+	return json.Unmarshal(body, &er) == nil && er.Error != ""
 }
 
 func statusToFsendErr(resp *http.Response) error {

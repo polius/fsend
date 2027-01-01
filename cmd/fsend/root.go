@@ -783,6 +783,9 @@ func dispatch(cmd *cobra.Command, f *flags) error {
 		if c, ok := joinCode(f.posArgs); ok {
 			return startReceive(f, c)
 		}
+		if code.IsOldCode(strings.Join(f.posArgs, " ")) {
+			return fserrors.ErrInvalidCodeFormat
+		}
 		// Says what is accepted and no more: counting the arguments back
 		// ("not 3 arguments") would puzzle someone who typed three words
 		// with a typo in one. One line at 80 columns.
@@ -832,6 +835,9 @@ func dispatch(cmd *cobra.Command, f *flags) error {
 	if len(f.posArgs) > 1 {
 		if c, ok := splitCode(f.posArgs); ok {
 			return startReceive(f, c)
+		}
+		if code.IsOldCode(strings.Join(f.posArgs, " ")) && !anyPathExists(f.posArgs) {
+			return fserrors.ErrInvalidCodeFormat
 		}
 		return runSend(f, f.posArgs)
 	}
@@ -1125,10 +1131,17 @@ func splitCode(args []string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	for _, a := range args {
-		if _, err := os.Lstat(a); err == nil {
-			return "", false
-		}
+	if anyPathExists(args) {
+		return "", false
 	}
 	return c, true
+}
+
+func anyPathExists(args []string) bool {
+	for _, a := range args {
+		if _, err := os.Lstat(a); err == nil {
+			return true
+		}
+	}
+	return false
 }

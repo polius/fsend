@@ -545,9 +545,14 @@ func wakeWaiters(sess *session) {
 	sess.waiters = make(chan struct{})
 }
 
+var errWaitingSessionLimit = errors.New("waiting session limit reached")
+
 // requeueLocked returns a paired_unconfirmed session to waiting with a fresh
 // epoch and challenge. Must be called with s.mu held.
 func (s *Server) requeueLocked(sess *session) error {
+	if s.cfg.MaxWaitingSessions > 0 && s.waiting >= s.cfg.MaxWaitingSessions {
+		return errWaitingSessionLimit
+	}
 	challenge, err := newChallenge()
 	if err != nil {
 		return err
@@ -1055,6 +1060,13 @@ func (s *Server) releaseSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.requeueLocked(sess); err != nil {
+		if errors.Is(err, errWaitingSessionLimit) {
+			s.removeSessionLocked(sess)
+			s.mu.Unlock()
+			s.met.rejRate.Add(1)
+			writeJSONErrorCode(w, http.StatusTooManyRequests, ErrCodeRateLimited, "waiting session limit reached")
+			return
+		}
 		s.mu.Unlock()
 		s.cfg.Logger.Error("session release failed", "err", err)
 		writeJSONError(w, http.StatusInternalServerError, "internal error")

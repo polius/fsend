@@ -88,8 +88,11 @@ func TestSignatureVectors(t *testing.T) {
 }
 
 func TestParseFields(t *testing.T) {
-	valid := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	if _, err := protocol.ParseSlot(valid); err != nil {
+	id, err := code.Derive("7K3M9Q2X4V8BR5TZ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := protocol.ParseSlot(id.Slot); err != nil {
 		t.Errorf("ParseSlot(valid) = %v", err)
 	}
 	for _, s := range []string{
@@ -97,6 +100,7 @@ func TestParseFields(t *testing.T) {
 		"0123456789abcdef",
 		"0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef",
 		"g123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		"0200000000000000000000000000000000000000000000000000000000000000",
 	} {
 		if _, err := protocol.ParseSlot(s); err == nil {
 			t.Errorf("ParseSlot(%q) succeeded", s)

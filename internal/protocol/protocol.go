@@ -12,6 +12,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"filippo.io/edwards25519"
 )
 
 const (
@@ -160,11 +162,15 @@ func Random32() ([]byte, error) {
 	return b, nil
 }
 
-// ParseSlot parses a canonical 64-char lowercase hex Ed25519 public key.
+// ParseSlot parses a canonical 64-char lowercase hex Ed25519 public key and
+// checks that it is a valid compressed Edwards point.
 func ParseSlot(s string) (ed25519.PublicKey, error) {
 	b, err := ParseHex(s, SlotSize)
 	if err != nil {
 		return nil, fmt.Errorf("slot: %w", err)
+	}
+	if _, err := new(edwards25519.Point).SetBytes(b); err != nil {
+		return nil, fmt.Errorf("slot: %w: invalid Ed25519 point", ErrInvalidField)
 	}
 	return ed25519.PublicKey(b), nil
 }

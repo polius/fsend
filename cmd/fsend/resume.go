@@ -51,6 +51,7 @@ func saveResumeKey(c string, k resume.Key) {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return
 	}
+	pruneResumeDir(p)
 	// G117: storing the secret is the point; the file is 0600 in a 0700 dir.
 	b, err := json.Marshal(resumeRecord{ //nolint:gosec // G117: storing the resume secret is the point; file is 0600 in a 0700 dir
 		Version:    resumeRecordVersion,
@@ -64,12 +65,40 @@ func saveResumeKey(c string, k resume.Key) {
 	_ = atomicfile.Write(p, b, 0o600)
 }
 
+// pruneResumeDir removes old-format or expired records for other codes so
+// pre-v5 secrets do not linger once any new record is read or written.
+func pruneResumeDir(keep string) {
+	entries, err := os.ReadDir(filepath.Dir(keep))
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		p := filepath.Join(filepath.Dir(keep), e.Name())
+		if p == keep {
+			continue
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var r resumeRecord
+		if json.Unmarshal(b, &r) != nil || r.Version != resumeRecordVersion ||
+			len(r.Rendezvous) != 16 || len(r.Secret) != 64 || time.Since(r.Saved) > resumeTTL {
+			_ = os.Remove(p)
+		}
+	}
+}
+
 // loadResumeKey returns the saved v3 key for c, if a fresh one exists.
 func loadResumeKey(c string) (resume.Key, bool) {
 	p, err := resumePath(c)
 	if err != nil {
 		return resume.Key{}, false
 	}
+	pruneResumeDir(p)
 	b, err := os.ReadFile(p)
 	if err != nil {
 		return resume.Key{}, false

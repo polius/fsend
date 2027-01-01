@@ -556,7 +556,8 @@ func runSendRound(ctx context.Context, req SendRequest, hooks SendHooks, sess *s
 			if errors.Is(serverErr, context.Canceled) {
 				continue
 			}
-			if !resumed && errors.Is(serverErr, fserrors.ErrCodeAlreadyClaimed) {
+			if errors.Is(serverErr, errFreshCode) ||
+				(!resumed && errors.Is(serverErr, fserrors.ErrCodeAlreadyClaimed)) {
 				return abort(errFreshCode)
 			}
 			if errors.Is(serverErr, fserrors.ErrTooManyPairingFailures) {
@@ -740,6 +741,9 @@ func pairInternet(ctx context.Context, req SendRequest, round *senderRound, gate
 			MaxDelay:       durationOr(req.Timing.ServerRetryMax, defaultServerRetryMax),
 		})
 		if err != nil {
+			if !key.IsResume() && errors.Is(err, signaling.ErrCreateOutcomeUnknown) {
+				return errFreshCode
+			}
 			return err
 		}
 		created = c

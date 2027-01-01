@@ -792,4 +792,18 @@ func TestDispatch_OldTenLetterCodeGivesE004(t *testing.T) {
 	if err := cmd2.Execute(); errors.Is(err, fserrors.ErrInvalidCodeFormat) {
 		t.Fatalf("existing old-code-named file rejected as E004: %v", err)
 	}
+	cmd3 := rootCmd()
+	cmd3.SetArgs([]string{"abc", "defg", "jkm"})
+	cmd3.SetOut(io.Discard)
+	cmd3.SetErr(io.Discard)
+	if err := cmd3.Execute(); !errors.Is(err, fserrors.ErrInvalidCodeFormat) {
+		t.Fatalf("old three-word code = %v, want ErrInvalidCodeFormat (E004)", err)
+	}
+	cmd4 := rootCmd()
+	cmd4.SetArgs([]string{"--receive", "abc", "defg", "jkm"})
+	cmd4.SetOut(io.Discard)
+	cmd4.SetErr(io.Discard)
+	if err := cmd4.Execute(); !errors.Is(err, fserrors.ErrInvalidCodeFormat) {
+		t.Fatalf("--receive old three-word code = %v, want ErrInvalidCodeFormat (E004)", err)
+	}
 }
