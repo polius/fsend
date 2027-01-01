@@ -18,6 +18,7 @@ they work, what a server learns, and how fast they are
 | **Security** | | | | | |
 | Peer authenticated by a shared secret | ✓ | ✓ | ✓ | Sender only¹ | ✗⁵ |
 | No part of the code reaches a server | ✓ | ✗ | ✗ | n/a¹ | n/a |
+| Signed Create/Join and signaling with code-derived identity¹⁸ | ✓ | ✗ | ✗ | ✗ | ✗ |
 | Default code strength | **80 bits** (32 chars: 160) | ~38 bits² | 16 bits | n/a¹ | n/a |
 | Post-quantum encryption | ✓ | ~⁸ | ✗ | ✗ | ✗ |
 | Post-quantum authentication | ✓ | ~⁸ | ✗ | ✗ | ✗ |
@@ -70,6 +71,8 @@ the PAKE is bound.
 
 | Property | **fsend** | **croc** |
 |---|:---:|:---:|
+| Signed Create/Join/signaling with per-epoch challenge and replay protection | ✓ | ✗ |
+| Code-derived signing identity; server slot is not a join credential | ✓ | ✗ |
 | PQ authentication is the default | ✓ | ~⁹ |
 | PQ end-to-end encryption is the default | ✓ | ~⁹ |
 | No classical auth fallback | ✓ | ~⁹ |
@@ -110,13 +113,21 @@ send/receive negotiation themselves.
 ¹⁷ The protocol is documented and third-party libraries exist, and the
 official CLI has a headless `send --to` mode, but the core Rust crate is
 an unpublished path dependency inside the LocalSend repository.
+¹⁸ fsend signs Create, Join, and every signaling envelope with a
+code-derived Ed25519 identity, per-epoch challenges, and replay
+protection; croc's relay learns code-derived room material and has no
+equivalent signed rendezvous layer. The other tools use PAKE, ticket, or
+multicast models without code-derived signed signaling.
 
 **Bottom line:** fsend is the stronger security design: PQ is mandatory
 for the end-to-end content and peer authentication, the PAKE is bound to
-the enforced TLS session, the server never gets a code word, and the code
-is 80 bits by default rather than 38 (160 bits with `--code-length=32`). croc's one genuine advantage here is mixed-version
-compatibility: `auto` can fall back to SPAKE2. That is the price of
-fsend's no-fallback design, not a free win.
+the enforced TLS session, the server never gets a code word, rendezvous
+and signaling are signed with a code-derived identity (so the server
+cannot join or forge them with the public-key slot), and the code is 80
+bits by default rather than 38 (160 bits with `--code-length=32`). croc's
+one genuine advantage here is mixed-version compatibility: `auto` can
+fall back to SPAKE2. That is the price of fsend's no-fallback design, not
+a free win.
 
 Both PQ paths are unaudited; this table compares design and defaults, not
 implementation assurance.
