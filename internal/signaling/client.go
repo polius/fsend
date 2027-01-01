@@ -281,6 +281,9 @@ func (c *Client) JoinIdentity(ctx context.Context, id *code.Identity) (*JoinResu
 		server.JoinChallengeRequest{ClientVersion: c.version, Slot: id.Slot}, &challenge, nil); err != nil {
 		return nil, err
 	}
+	if len(challenge.SessionID) != 26 || challenge.Epoch == 0 {
+		return nil, malformedResponse("challenge state")
+	}
 	challengeBytes, err := protocol.ParseNonce(challenge.Challenge)
 	if err != nil {
 		return nil, malformedResponse("challenge")
@@ -456,7 +459,7 @@ func verifySenderBlob(pk []byte, blob server.SenderBlob) (server.IceCreds, error
 		return server.IceCreds{}, malformedResponse("sender nonce")
 	}
 	signalingBytes, err := protocol.DecodeBlob(blob.SenderSignaling)
-	if err != nil {
+	if err != nil || len(signalingBytes) > protocol.MaxSignalingBlobBytes {
 		return server.IceCreds{}, malformedResponse("sender signaling")
 	}
 	sig, err := protocol.ParseSignature(blob.Signature)
@@ -482,7 +485,7 @@ func verifyReceiverBlob(pk []byte, sessionID string, epoch uint64, challengeHex 
 		return server.IceCreds{}, malformedResponse("receiver nonce")
 	}
 	signalingBytes, err := protocol.DecodeBlob(blob.ReceiverSignaling)
-	if err != nil {
+	if err != nil || len(signalingBytes) > protocol.MaxSignalingBlobBytes {
 		return server.IceCreds{}, malformedResponse("receiver signaling")
 	}
 	sig, err := protocol.ParseSignature(blob.Signature)

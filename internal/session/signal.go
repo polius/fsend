@@ -61,6 +61,9 @@ type Signal struct {
 
 // Send signs body under kind with the next sequence number and uploads it.
 func (c *SignalChannel) Send(ctx context.Context, kind string, body []byte) error {
+	if len(body) > protocol.MaxSignalingBlobBytes {
+		return fmt.Errorf("signaling body too large: %d bytes", len(body))
+	}
 	c.mu.Lock()
 	c.nextSeq++
 	seq := c.nextSeq
@@ -97,7 +100,8 @@ func (c *SignalChannel) Pull(ctx context.Context) ([]Signal, error) {
 	var out []Signal
 	last := after
 	for _, env := range envelopes {
-		if env.SessionID != c.sessionID || env.Epoch != c.epoch || env.Role != other {
+		if env.SessionID != c.sessionID || env.Epoch != c.epoch || env.Role != other ||
+			len(env.Kind) == 0 || len(env.Kind) > 64 {
 			return nil, fmt.Errorf("%w: signaling envelope state mismatch", fserrors.ErrPeerAuthFailed)
 		}
 		if env.Seq <= last {
@@ -108,7 +112,7 @@ func (c *SignalChannel) Pull(ctx context.Context) ([]Signal, error) {
 			return nil, fmt.Errorf("%w: signaling slot mismatch", fserrors.ErrPeerAuthFailed)
 		}
 		body, err := protocol.DecodeBlob(env.Body)
-		if err != nil || len(body) > 12<<10 {
+		if err != nil || len(body) > protocol.MaxSignalingBlobBytes {
 			return nil, fmt.Errorf("%w: malformed signaling body", fserrors.ErrPeerAuthFailed)
 		}
 		sig, err := protocol.ParseSignature(env.Signature)

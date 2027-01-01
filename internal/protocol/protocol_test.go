@@ -99,3 +99,12 @@ func TestParseFields(t *testing.T) {
 		t.Error("padded base64url accepted")
 	}
 }
+
+func TestLPRejectsOversizedField(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("LP accepted a field over MaxFieldBytes")
+		}
+	}()
+	protocol.LP(make([]byte, protocol.MaxFieldBytes+1))
+}

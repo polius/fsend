@@ -30,15 +30,28 @@ const (
 	ChallengeSize = 32
 	// SignatureSize is the raw Ed25519 signature size in bytes.
 	SignatureSize = ed25519.SignatureSize
+
+	// MaxFieldBytes bounds every length-prefixed field. Control/join fields
+	// are tiny and signaling blobs are capped at 12 KiB on the wire; keeping
+	// the guard here makes LP's allocation overflow impossible by construction.
+	MaxFieldBytes = 32 << 10
+	// MaxSignalingBlobBytes is the wire cap for signed signaling payloads
+	// (ICE credentials, candidates, control bodies).
+	MaxSignalingBlobBytes = 12 << 10
 )
 
 // ErrInvalidField marks a malformed wire field (bad length or encoding).
 var ErrInvalidField = errors.New("protocol: invalid field")
 
-// LP returns uint32_be(len(x)) || x.
+// LP returns uint32_be(len(x)) || x. Fields larger than MaxFieldBytes are
+// rejected by callers before signing; panicking here catches internal API
+// misuse rather than overflowing the allocation.
 func LP(x []byte) []byte {
+	if len(x) > MaxFieldBytes {
+		panic(fmt.Sprintf("protocol: length-prefixed field too large: %d bytes", len(x)))
+	}
 	out := make([]byte, 4+len(x))
-	binary.BigEndian.PutUint32(out[:4], uint32(len(x))) //nolint:gosec // protocol fields are bounded
+	binary.BigEndian.PutUint32(out[:4], uint32(len(x))) //nolint:gosec // guarded by MaxFieldBytes
 	copy(out[4:], x)
 	return out
 }
