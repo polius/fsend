@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/polius/fsend/internal/relay"
 )
 
 func releaseSessionReq(t *testing.T, baseURL, sessionID, token string) int {
@@ -488,6 +490,97 @@ func TestRelease_StalePairIDDoesNotClearNewPairing(t *testing.T) {
 	st := getJSONReq(t, srv.URL+"/v1/session/"+created.SessionID+"/state", created.RoleToken)
 	if st.State != "paired" || st.PairID == "" {
 		t.Fatalf("stale release disturbed current pairing: %+v", st)
+	}
+}
+
+func TestPair_ResetsCandidatesAndRelayToken(t *testing.T) {
+	rel := &fakeRelay{tok: relay.Token{1}}
+	s := New(Config{
+		ServerVersion:        "0.0.0-test",
+		TentativeTTL:         time.Hour,
+		MaxSessionsPerIP:     10,
+		MaxNewSessionsPerMin: 100,
+	})
+	s.WithRelay(rel, 9999)
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+
+	created := createSession(t, srv.URL, testRoom)
+	status, first := pairSession(t, srv.URL, created.SessionID, "n1")
+	if status != 200 {
+		t.Fatalf("first pair status = %d", status)
+	}
+	firstRecvTok := first.RoleToken
+	push := func(token, candidate string) int {
+		return postStatus(t, srv.URL+"/v1/session/"+created.SessionID+"/candidates",
+			CandidatesPushRequest{Candidates: []string{candidate}}, token)
+	}
+	if got := push(created.RoleToken, "old-sender"); got != 204 {
+		t.Fatalf("push old sender candidate = %d", got)
+	}
+	if got := push(firstRecvTok, "old-receiver"); got != 204 {
+		t.Fatalf("push old receiver candidate = %d", got)
+	}
+	alloc := func(token string) int {
+		resp := postJSONAuth(t, srv.URL+"/v1/relay/allocate", RelayAllocateRequest{SessionID: created.SessionID}, token)
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	if got := alloc(firstRecvTok); got != 200 {
+		t.Fatalf("first relay allocate = %d", got)
+	}
+	if rel.allocCalls != 1 {
+		t.Fatalf("relay allocations = %d, want 1", rel.allocCalls)
+	}
+	if got := releaseSessionReq(t, srv.URL, created.SessionID, created.RoleToken); got != 204 {
+		t.Fatalf("release = %d, want 204", got)
+	}
+
+	if status, _ := pairSession(t, srv.URL, created.SessionID, "n2"); status != 200 {
+		t.Fatalf("second pair status = %d", status)
+	}
+	s.mu.Lock()
+	secondRecvTok := s.sessions[created.SessionID].ReceiverToken
+	s.mu.Unlock()
+	if got := push(created.RoleToken, "new-sender"); got != 204 {
+		t.Fatalf("push new sender candidate = %d", got)
+	}
+	if got := push(secondRecvTok, "new-receiver"); got != 204 {
+		t.Fatalf("push new receiver candidate = %d", got)
+	}
+	pull := func(token string) []string {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/session/"+created.SessionID+"/candidates?since=0", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		setClientHeaders(req)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusNoContent {
+			return nil
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("pull status = %d", resp.StatusCode)
+		}
+		var out CandidatesPullResponse
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Candidates
+	}
+	if got := pull(created.RoleToken); len(got) != 1 || got[0] != "new-receiver" {
+		t.Errorf("sender pulled %v, want [new-receiver]", got)
+	}
+	if got := pull(secondRecvTok); len(got) != 1 || got[0] != "new-sender" {
+		t.Errorf("receiver pulled %v, want [new-sender]", got)
+	}
+	if got := alloc(secondRecvTok); got != 200 {
+		t.Fatalf("second relay allocate = %d", got)
+	}
+	if rel.allocCalls != 2 {
+		t.Errorf("relay allocations = %d, want 2 (fresh token per pairing)", rel.allocCalls)
 	}
 }
 

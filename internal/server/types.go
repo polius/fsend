@@ -252,10 +252,12 @@ type session struct {
 	LastSeen           time.Time
 	SenderCandidates   []string
 	ReceiverCandidates []string
-	// relayToken is the shared relay session token, allocated lazily on
-	// the first AllocateRelay call and reused for any subsequent calls
-	// in the same session — both peers MUST end up with the same token
-	// for the relay's source-addr de-mux to pair them.
+	// relayToken is the shared relay token for the current pairing,
+	// allocated lazily on the first AllocateRelay call and reused for
+	// the other peer in that pairing — both peers MUST end up with the
+	// same token for the relay's source-addr de-mux to pair them. It is
+	// cleared when a tentative pairing is released so an abandoned
+	// receiver cannot hold one of the token's two relay peer slots.
 	relayToken    relay.Token
 	relayTokenSet bool
 	waiters       chan struct{}

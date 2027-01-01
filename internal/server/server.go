@@ -287,6 +287,17 @@ func (s *Server) clearReceiverLocked(sess *session) {
 	sess.Confirmed = false
 }
 
+// resetPairingStateLocked drops per-pairing state that must not leak into
+// the next receiver: ICE candidates and the shared relay token. A relay
+// allocation holds at most two peer slots (one sender, one receiver); reusing
+// its token would leave the abandoned receiver occupying the second slot.
+func (s *Server) resetPairingStateLocked(sess *session) {
+	sess.SenderCandidates = nil
+	sess.ReceiverCandidates = nil
+	sess.relayToken = relay.Token{}
+	sess.relayTokenSet = false
+}
+
 // requeuePairedLocked returns a tentatively paired session to its room,
 // evicting the oldest waiter if the room filled while it was paired.
 func (s *Server) requeuePairedLocked(sess *session, now time.Time) {
@@ -298,6 +309,7 @@ func (s *Server) requeuePairedLocked(sess *session, now time.Time) {
 		}
 	}
 	s.clearReceiverLocked(sess)
+	s.resetPairingStateLocked(sess)
 	sess.State = "waiting"
 	sess.PairedAt = time.Time{}
 	sess.LastSeen = now
@@ -616,12 +628,13 @@ func (s *Server) allocateRelay(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusUnauthorized, "missing or invalid role token")
 		return
 	}
-	// One token per session: both peers must end up with the same value
+	// One token per pairing: both peers must end up with the same value
 	// so the relay's source-addr de-mux pairs them. Allocate lazily on
-	// first call; subsequent calls reuse. So only the first caller sees a
-	// budget-exhausted refusal here; if the budget is spent between the two
-	// calls, the second peer gets the cached token and instead converges on
-	// the same reason via the in-flight breaker (handle → status probe).
+	// first call; subsequent calls in the same pairing reuse it. So only
+	// the first caller sees a budget-exhausted refusal here; if the budget
+	// is spent between the two calls, the second peer gets the cached token
+	// and instead converges on the same reason via the in-flight breaker
+	// (handle → status probe).
 	if !sess.relayTokenSet {
 		t, err := s.relayAllocator.Allocate()
 		if err != nil {
@@ -1009,6 +1022,7 @@ func (s *Server) pairSession(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	s.resetPairingStateLocked(sess)
 	sess.ReceiverRateKey = rateKey
 	sess.ReceiverICE = recvICE
 	sess.ReceiverToken = recvTok
