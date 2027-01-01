@@ -131,6 +131,16 @@ implementation assurance.
   relay-side search space is already narrower than the nominal 38 bits;
   its `--pass` also only unlocks the relay instead of authenticating the
   two peers end to end.
+- **No server-side code authority.** fsend requires signed Create, Join,
+  and signaling (with a fresh Join challenge per epoch), so the server
+  cannot join, impersonate a peer, or forge signaling with only the
+  public-key slot. Session creation, joins, waiting slots, signaling
+  envelopes, and relay bytes are bounded by configurable caps, and bearer
+  tokens are stored hashed. In croc, the relay learns the first code word
+  and code-derived room material; its `--pass` only unlocks the relay
+  rather than authenticating the peers, and its default `--pake auto` can
+  fall back to classical SPAKE2 — server-side weaknesses fsend avoids by
+  design.
 - **The code authenticates the encrypted channel itself** (CPaceOQUAKE
   bound to TLS 1.3). A man in the middle, even the server, fails. Add the
   generated `--password` for an independent second factor. croc's
