@@ -21,6 +21,7 @@ they work, what a server learns, and how fast they are
 | No part of the code reaches a server | ✓ | ✗ | ✗ | n/a¹ | n/a |
 | Signed Create/Join and signaling with code-derived identity¹⁸ | ✓ | ✗ | ✗ | ✗ | ✗ |
 | Default code strength | **80 bits** | ~38 bits² | 16 bits | n/a¹ | n/a |
+| Optional stronger code | **160 bits** (`--code-length=32`) | ~113 bits (`--letters`)² | ✗ | n/a¹ | n/a |
 | Post-quantum encryption | ✓ | ~⁸ | ✗ | ✗ | ✗ |
 | Post-quantum authentication | ✓ | ~⁸ | ✗ | ✗ | ✗ |
 | PQ-only authentication (no classical fallback) | ✓ | ~⁸ | ✗ | ✗ | ✗ |
@@ -44,8 +45,10 @@ they work, what a server learns, and how fast they are
 be copied whole, and anyone who sees it can download.
 ² Three words from a 7,223-word list (~38 bits). croc's relay learns the
 first word and sees code-derived room material, so the relay-side search
-space is smaller than the nominal code strength; `--letters` raises the
-code to about 113 bits.
+space is smaller than the nominal code strength; `--letters` raises
+croc's code to about 113 bits. fsend defaults to 80 bits and
+`--code-length=32` raises it to 160 bits, so croc's longer code still
+stays below fsend's option.
 ³ Under 128 MiB, croc sends data through its relay; above, through
 Tailscale's WireGuard with Tailscale's public DERP servers as fallback.
 ⁴ Distributed as a Python package on PyPI.
@@ -85,6 +88,7 @@ the PAKE is bound.
 | Relay/server never learns a code word | ✓ | ✗ |
 | Server logs omit client IPs and secrets by default | ✓ | ✗¹⁹ |
 | Default code strength | **80 bits** | 38 bits |
+| Optional stronger code | **160 bits** (`--code-length=32`) | ~113 bits (`--letters`) |
 | Optional end-to-end password factor | ✓ | ✗¹² |
 | Peer confirmation part of the handshake | ✓ | ~¹³ |
 | Per-file BLAKE3 + resume | ✓ | ✗ |
