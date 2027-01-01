@@ -979,9 +979,10 @@ CONFIGURATION (environment variables — all optional)
                                       relay access too). Default 30 = cap;
                                       0 = unlimited.
     FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE
-                                      How many new sessions/joins one IP may
-                                      create per minute (rate cap). Default 60 =
-                                      cap (IPv6 /64; /48 gets 4x); 0 = unlimited.
+                                      How many new sessions, join lookups, and
+                                      pair attempts one IP may make per minute
+                                      (rate cap). Default 60 = cap (IPv6 /64;
+                                      /48 gets 4x); 0 = unlimited.
     FSEND_SERVER_MAX_WAITERS_PER_ROOM Max waiting senders in one 4-letter
                                       room (candidate list bound). Default
                                       16 = cap; 0 = unlimited. Keep <= 20:

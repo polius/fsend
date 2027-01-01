@@ -118,11 +118,6 @@ type CreateResult struct {
 	Code string
 }
 
-// createAttempts bounds how many fresh codes Create tries when a
-// generated room is full (503). With 279,841 rooms an honest collision is
-// rare; retrying a fresh code is bounded insurance.
-const createAttempts = 3
-
 // roomOf accepts either a canonical share code or a bare 4-letter room and
 // returns the opaque room ID to send to the server. Keeping the split here
 // means every signaling call that takes a rendezvous (fresh or resume) can
@@ -153,34 +148,26 @@ func roomOf(rendezvous string) (string, error) {
 //
 // codeStr is the code the caller has already shown the user (e.g., the
 // LAN-phase code, or a resume rendezvous room). When codeStr is empty,
-// Create generates the full code itself and owns it; a room-full response
-// regenerates and retries, bounded. Callers read the final code from the
-// result.
+// Create generates the full code itself. A busy/full room surfaces as
+// ErrServerBusy; the caller can retry with a fresh code.
 func (c *Client) Create(ctx context.Context, codeStr string) (*CreateResult, error) {
-	generated := codeStr == ""
-	for attempt := 1; ; attempt++ {
-		if generated {
-			var err error
-			codeStr, err = code.Generate()
-			if err != nil {
-				return nil, fmt.Errorf("generating code: %w", err)
-			}
-		}
-		room, err := roomOf(codeStr)
+	if codeStr == "" {
+		var err error
+		codeStr, err = code.Generate()
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("generating code: %w", err)
 		}
-		var out server.CreateSessionResponse
-		err = c.do(ctx, http.MethodPost, "/v1/session",
-			server.CreateSessionRequest{ClientVersion: c.version, RoomID: room}, &out, nil)
-		if err == nil {
-			return &CreateResult{CreateSessionResponse: out, Code: codeStr}, nil
-		}
-		if generated && errors.Is(err, fserrors.ErrServerBusy) && attempt < createAttempts {
-			continue
-		}
+	}
+	room, err := roomOf(codeStr)
+	if err != nil {
 		return nil, err
 	}
+	var out server.CreateSessionResponse
+	if err := c.do(ctx, http.MethodPost, "/v1/session",
+		server.CreateSessionRequest{ClientVersion: c.version, RoomID: room}, &out, nil); err != nil {
+		return nil, err
+	}
+	return &CreateResult{CreateSessionResponse: out, Code: codeStr}, nil
 }
 
 // JoinRoom fetches the waiting candidates in a room. The receiver trials
@@ -210,13 +197,34 @@ func (c *Client) Pair(ctx context.Context, sessionID string) (*server.JoinSessio
 		return nil, fmt.Errorf("pair nonce: %w", err)
 	}
 	req := server.JoinSessionRequest{ClientVersion: c.version, Nonce: hex.EncodeToString(n[:])}
+	started := ctx.Err() == nil
 	var out server.JoinSessionResponse
 	err := c.do(ctx, http.MethodPost, "/v1/session/"+sessionID+"/pair", req, &out, nil)
 	if mayHaveArrived(err) && ctx.Err() == nil {
 		out = server.JoinSessionResponse{}
 		err = c.do(ctx, http.MethodPost, "/v1/session/"+sessionID+"/pair", req, &out, nil)
 	}
+	if err != nil && started && (ctx.Err() != nil || mayHaveArrived(err)) {
+		// The pair request may have reached the server before the caller
+		// canceled or the response was lost. The nonce is stored on the
+		// tentative pairing, so a best-effort release returns the sender to
+		// its room instead of hiding it until TentativeTTL.
+		c.releaseNonce(sessionID, req.Nonce)
+	}
 	return &out, err
+}
+
+// releaseNonce releases a tentative pairing when Pair could not return the
+// receiver token. It is deliberately bounded and best-effort: on an older
+// server or on a pairing that already moved on it is a harmless no-op.
+func (c *Client) releaseNonce(sessionID, nonce string) {
+	if nonce == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = c.do(ctx, http.MethodPost, "/v1/session/"+sessionID+"/release",
+		server.ReleaseRequest{Nonce: nonce}, nil, nil)
 }
 
 // Release returns a tentatively paired session to the waiting room after

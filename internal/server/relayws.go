@@ -40,22 +40,19 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request) {
 		ws.ProbeWS(w, r)
 		return
 	}
-	sh, sess, ok := s.lockSession(id)
-	if !ok {
-		writeJSONError(w, http.StatusNotFound, "relay not allocated for this session")
-		return
-	}
-	if !sess.relayTokenSet {
-		sh.mu.Unlock()
+	s.mu.Lock()
+	sess, ok := s.sessions[id]
+	if !ok || !sess.relayTokenSet {
+		s.mu.Unlock()
 		writeJSONError(w, http.StatusNotFound, "relay not allocated for this session")
 		return
 	}
 	if _, authed := sess.sideForToken(bearerToken(r)); !authed {
-		sh.mu.Unlock()
+		s.mu.Unlock()
 		writeJSONError(w, http.StatusUnauthorized, "missing or invalid role token")
 		return
 	}
 	tok := sess.relayToken
-	sh.mu.Unlock()
+	s.mu.Unlock()
 	ws.ServeWS(w, r, tok)
 }

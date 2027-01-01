@@ -154,7 +154,7 @@ server logs one line for each setting you changed from its default.
 | Variable | Default | What it does |
 |---|---|---|
 | `FSEND_SERVER_MAX_SESSIONS_PER_IP` | `30` | Sessions one IP address can have open at once. |
-| `FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE` | `60` | New sessions and joins one IP address can make per minute (IPv4 or IPv6 /64; 4× per /48). |
+| `FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE` | `60` | New sessions, join lookups, and pair attempts one IP address can make per minute (IPv4 or IPv6 /64; 4× per /48). |
 | `FSEND_SERVER_MAX_WAITERS_PER_ROOM` | `16` | Waiting senders in one 4-letter room (candidate-list bound). A 17th gets `E063`. Keep this at or below 20: clients cap a receive attempt at 20 failed PAKE trials and 64 candidates per lookup. |
 | `FSEND_SERVER_MAX_WAITING_SESSIONS` | `100000` | Active sessions across the whole server. |
 | `FSEND_SERVER_MAX_ROOM_JOINS_PER_MINUTE` | `240` | Join lookups and pair attempts in one room per minute. |

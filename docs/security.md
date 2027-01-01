@@ -189,9 +189,9 @@ A code like `abc-defg-jkm` has about **45 bits**: ten letters from a
   receiver can't hide a sender. Receiver candidate trials are capped at
   the same 20 PAKE failures as the sender. At 1,000,000 concurrent
   senders the average is about 1.8 wrong-candidate attempts per join. The
-  4-letter room size supports roughly a million concurrent senders;
-  around ten million the collision rate would call for a longer code
-  format.
+  4-letter room space stays comfortable at roughly a million concurrent
+  senders (the default global session cap is 100,000); around ten million
+  the collision rate would call for a longer code format.
 - **One receiver.** Once a pair succeeds, both sides switch to a resume
   key from their session secret (a derived 4-letter room plus a 256-bit
   secret), so only the original receiver can reconnect. A late receiver
@@ -203,11 +203,11 @@ A code like `abc-defg-jkm` has about **45 bits**: ten letters from a
 - **Time-limited.** Each wait lasts up to an hour. The code dies when the
   sender exits.
 - **Limits are on by default, including on self-hosted servers.** The
-  server allows 60 new sessions/joins per minute per IPv4 address or IPv6
-  /64 (4× per /48), 16 waiting senders per room, 240 joins/pair attempts
-  per room per minute, 100,000 joins globally per minute, and 100,000
-  active sessions globally. Every limit can be raised or disabled (`0`) by
-  the operator. It trusts `X-Forwarded-For` only from proxies in
+  server allows 60 new sessions, join lookups, and pair attempts per minute
+  per IPv4 address or IPv6 /64 (4× per /48), 16 waiting senders per room,
+  240 joins/pair attempts per room per minute, 100,000 joins globally per
+  minute, and 100,000 active sessions globally. Every limit can be raised or
+  disabled (`0`) by the operator. It trusts `X-Forwarded-For` only from proxies in
   `FSEND_SERVER_TRUSTED_PROXIES`.
 - **The sender's failure budget is per code and never resets.** The
   sender counts every failed PAKE it sees for the code — from the local
@@ -220,7 +220,8 @@ A code like `abc-defg-jkm` has about **45 bits**: ten letters from a
   not guesses and are not counted. The receiver separately caps failed
   candidate PAKEs at 20 per receive attempt. A full budget against one
   side gives worst-case online guess probability
-  20 / 23^6 ≈ 1.35×10^-7.
+  20 / 23^6 ≈ 1.35×10^-7; the same secret attacked from both sides is
+  bounded by roughly twice that (~2.7×10^-7).
 - **Not the encryption key.** The code drives the PAKE; the optional
   password drives the PSK. Neither crosses the network, and neither feeds
   the TLS encryption keys.
@@ -236,8 +237,9 @@ bounded by the sender's and receiver's 20-guess caps and the server's
 per-IP/per-room limits. A wrong candidate also burns one of the sender's
 20 attempts, so an attacker in the same room can burn availability
 (forcing a new code) but cannot buy more guesses or kill the sender before
-the cap; confirmed pairings and the 45-second tentative lease limit how
-long a stalled receiver can hide a sender. The server stores only room IDs
+the cap; a 45-second tentative lease bounds one stalled pairing (an
+attacker who can pair candidates repeatedly can still burn availability,
+as above). The server stores only room IDs
 and sessions in memory; there is no offline verifier for the full code. A
 passive mDNS observer sees an opaque memory-hard name and the sender's
 IP/activity, but neither the room nor the secret; on-link answer

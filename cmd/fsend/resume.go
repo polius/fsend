@@ -9,15 +9,16 @@ import (
 	"time"
 
 	"github.com/polius/fsend/internal/atomicfile"
+	"github.com/polius/fsend/internal/code"
 	"github.com/polius/fsend/internal/config"
 )
 
 // pairKey names one pairing. rendezvous drives discovery (mDNS name, LAN
 // port, server room); secret is the PAKE secret. A fresh transfer uses the
-// code's 4-letter room and 6-letter secret. After the first successful PAKE both peers switch to a
-// key derived from the session binding, so a code read over a shoulder
-// can't take over a dropped transfer: re-pairing needs the binding, which
-// only the two original peers hold.
+// code's 4-letter room and 6-letter secret. After the first successful PAKE
+// both peers switch to a key derived from the session binding, so a code read
+// over a shoulder can't take over a dropped transfer: re-pairing needs the
+// binding, which only the two original peers hold.
 type pairKey struct {
 	rendezvous string
 	secret     string
@@ -28,7 +29,14 @@ type pairKey struct {
 // rerun and keeps stale keys from piling up.
 const resumeTTL = 24 * time.Hour
 
+// resumeFormat versions the on-disk record. v1 stored a full code as the
+// rendezvous; v2 stores the binding-derived four-letter room. Rejecting
+// mismatched or malformed records avoids spending the resume budget on a
+// room/secret pair this build can never match.
+const resumeFormat = 2
+
 type resumeRecord struct {
+	Version    int       `json:"version"`
 	Rendezvous string    `json:"rendezvous"`
 	Secret     string    `json:"secret"`
 	Saved      time.Time `json:"saved"`
@@ -58,7 +66,7 @@ func saveResumeKey(c string, k pairKey) {
 		return
 	}
 	// G117: storing the secret is the point; the file is 0600 in a 0700 dir.
-	b, err := json.Marshal(resumeRecord{Rendezvous: k.rendezvous, Secret: k.secret, Saved: time.Now()}) //nolint:gosec
+	b, err := json.Marshal(resumeRecord{Version: resumeFormat, Rendezvous: k.rendezvous, Secret: k.secret, Saved: time.Now()}) //nolint:gosec
 	if err != nil {
 		return
 	}
@@ -76,7 +84,8 @@ func loadResumeKey(c string) (pairKey, bool) {
 		return pairKey{}, false
 	}
 	var r resumeRecord
-	if json.Unmarshal(b, &r) != nil || r.Rendezvous == "" || r.Secret == "" || time.Since(r.Saved) > resumeTTL {
+	if json.Unmarshal(b, &r) != nil || r.Version != resumeFormat || !code.IsRoom(r.Rendezvous) ||
+		r.Secret == "" || time.Since(r.Saved) > resumeTTL {
 		_ = os.Remove(p)
 		return pairKey{}, false
 	}

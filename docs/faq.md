@@ -178,7 +178,7 @@ doesn't pass through the server, so its size has no limit.
 
 - **Relay:** up to 100 MB per transfer, counted after compression (`E023`
   above that), and 30 GB a day across everyone (`E037`, until 00:00 UTC).
-- **Codes:** 30 open at once and 60 new sessions or joins a minute, per IP address.
+- **Codes:** 30 open at once and 60 new sessions, join lookups, or pair attempts a minute, per IP address.
 
 For your own limits, [run your own server](self-hosting.md).
 

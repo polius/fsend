@@ -16,16 +16,12 @@ const (
 	defaultServerRetryMax = 30 * time.Second
 	defaultWaitRetryStep  = 2 * time.Second
 	defaultWaitMaxFails   = 6
-	defaultConflictWait   = 10 * time.Second
 )
 
 // CreateOptions tunes CreateWithRetry.
 type CreateOptions struct {
 	// RetryTransient keeps retrying server outages with capped backoff.
 	RetryTransient bool
-	// RetryConflict retries ErrCodeAlreadyClaimed while an old session on
-	// the same resume rendezvous is being cleaned up.
-	RetryConflict bool
 	// OnDown runs once per transient failure when RetryTransient is set.
 	OnDown func(error)
 	// MaxDelay caps the transient backoff (default 30s).
@@ -38,11 +34,7 @@ func CreateWithRetry(ctx context.Context, client *signaling.Client, rendezvous s
 	if maxDelay <= 0 {
 		maxDelay = defaultServerRetryMax
 	}
-	conflictDeadline := time.Now().Add(defaultConflictWait)
 	wait := min(time.Second, maxDelay)
-	if opts.RetryConflict && !opts.RetryTransient {
-		wait = 300 * time.Millisecond
-	}
 	for {
 		created, err := client.Create(ctx, rendezvous)
 		if err == nil {
@@ -50,20 +42,6 @@ func CreateWithRetry(ctx context.Context, client *signaling.Client, rendezvous s
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
-		}
-		if opts.RetryConflict && errors.Is(err, fserrors.ErrCodeAlreadyClaimed) {
-			if time.Now().After(conflictDeadline) {
-				return nil, err
-			}
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(wait):
-			}
-			if wait < 2*time.Second {
-				wait *= 2
-			}
-			continue
 		}
 		if !opts.RetryTransient ||
 			errors.Is(err, fserrors.ErrServerAuthRequired) ||
@@ -205,8 +183,10 @@ type candidateResult struct {
 
 // tryCandidates trials the not-yet-failed candidates, optionally hedging
 // slow attempts with the next candidate. It records PAKE-rejected session
-// IDs in failed so later retry passes skip them.
-func tryCandidates(ctx context.Context, candidates []server.Candidate, failed map[string]bool, opts JoinOptions) (bool, error) {
+// IDs in failed so later retry passes skip them. A live LAN result cancels
+// and waits for the active candidate trials and is returned immediately; a
+// pointer is used for the channel so a consumed error is not read again.
+func tryCandidates(ctx context.Context, candidates []server.Candidate, failed map[string]bool, opts JoinOptions, lan *<-chan LANResult) (bool, *landisc.QueryResult, error) {
 	todo := candidates[:0]
 	for _, c := range candidates {
 		if !failed[c.SessionID] {
@@ -284,6 +264,10 @@ func tryCandidates(ctx context.Context, candidates []server.Candidate, failed ma
 			}
 			armHedge()
 		}
+		var lanC <-chan LANResult
+		if lan != nil {
+			lanC = *lan
+		}
 		select {
 		case res := <-results:
 			if c, ok := cancels[res.id]; ok {
@@ -295,30 +279,44 @@ func tryCandidates(ctx context.Context, candidates []server.Candidate, failed ma
 				cancelAll()
 				waitForCanceled()
 				if ctx.Err() != nil {
-					return false, ctx.Err()
+					return false, nil, ctx.Err()
 				}
-				return false, res.err
+				return false, nil, res.err
 			}
 			if res.outcome.Matched {
 				cancelAll()
 				waitForCanceled()
-				return true, nil
+				return true, nil, nil
 			}
 			if res.outcome.AuthFailed {
 				failed[res.id] = true
 			}
 			start()
 			armHedge()
+		case r, ok := <-lanC:
+			if !ok {
+				*lan = nil
+				continue
+			}
+			*lan = nil
+			if r.Err == nil && r.Query != nil {
+				cancelAll()
+				waitForCanceled()
+				if ctx.Err() != nil {
+					return false, nil, ctx.Err()
+				}
+				return false, r.Query, nil
+			}
 		case <-hedgeC:
 			hedgeC = nil
 			start()
 			armHedge()
 		case <-ctx.Done():
 			cancelAll()
-			return false, ctx.Err()
+			return false, nil, ctx.Err()
 		}
 	}
-	return false, nil
+	return false, nil, nil
 }
 
 // JoinRace looks up the room's candidate list, tries each candidate via
@@ -374,8 +372,11 @@ func JoinRace(ctx context.Context, client *signaling.Client, rendezvous string, 
 					candidates = candidates[:maxCandidatesPerLookup]
 				}
 				trialCtx, trialCancel := context.WithTimeout(ctx, trialBudget)
-				matched, terr := tryCandidates(trialCtx, candidates, failed, opts)
+				matched, lanRes, terr := tryCandidates(trialCtx, candidates, failed, opts, &lan)
 				trialCancel()
+				if lanRes != nil {
+					return lanRes, nil
+				}
 				if terr != nil {
 					if ctx.Err() != nil {
 						return nil, ctx.Err()

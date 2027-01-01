@@ -43,11 +43,12 @@ import (
 // Argon2id so a passive LAN observer cannot cheaply brute-force the code
 // from the multicast name. 8 MiB and 5 passes match the previous code
 // stretch, a little above one OWASP setting; it costs ~6.7 ms once per
-// process/code and is cached below. The salt is fixed because a precomputed
-// 45-bit table is already infeasible at this memory cost, and keeping it
-// independent of the device clock means clock skew cannot hide a sender.
+// process/code and is cached below. The salt is fixed and named for this
+// derivation, not the wire protocol version: a precomputed 45-bit table is
+// already infeasible at this memory cost, and a clock-independent salt means
+// clock skew cannot hide a sender.
 const (
-	deriveSalt     = "fsend-landisc-v5"
+	deriveSalt     = "fsend-landisc"
 	deriveMemKiB   = 8 * 1024
 	derivePasses   = 5
 	deriveOutput   = 18 // 16 name bytes + 2 port bytes

@@ -40,7 +40,7 @@ services:
       FSEND_SERVER_TRUSTED_PROXIES: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
     #   FSEND_SERVER_PASSWORD: "change-me"     # restrict access (unset = open)
     # Signaling caps are on by default (see `fsend server --help`):
-    # 30 sessions/IP, 60 new/IP/min, 16 waiters/room, 100k active sessions,
+    # 30 sessions/IP, 60 new/join/pair per IP/min, 16 waiters/room, 100k active sessions,
     # 240 joins/room/min, 100k joins/min globally. Set any to "0" to disable,
     # or override them here. The per-IP caps need
     # FSEND_SERVER_TRUSTED_PROXIES, or every client counts as Caddy.

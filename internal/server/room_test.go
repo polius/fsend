@@ -44,20 +44,20 @@ func TestRoomEntry_LifecycleAndMetrics(t *testing.T) {
 	defer srv.Close()
 
 	created := createSession(t, srv.URL, testRoom)
-	if got := s.activeRooms.Load(); got != 1 {
+	if got := s.snapshot().RoomsActive; got != 1 {
 		t.Fatalf("rooms active after create = %d, want 1", got)
 	}
 	status, pair := pairSession(t, srv.URL, created.SessionID, "n1")
 	if status != 200 {
 		t.Fatalf("pair status = %d", status)
 	}
-	if got := s.activeRooms.Load(); got != 0 {
+	if got := s.snapshot().RoomsActive; got != 0 {
 		t.Fatalf("rooms active after pair = %d, want 0 (paired session leaves the room)", got)
 	}
 	if got := releaseSessionReq(t, srv.URL, created.SessionID, created.RoleToken); got != 204 {
 		t.Fatalf("release status = %d, want 204", got)
 	}
-	if got := s.activeRooms.Load(); got != 1 {
+	if got := s.snapshot().RoomsActive; got != 1 {
 		t.Fatalf("rooms active after release = %d, want 1", got)
 	}
 	// The receiver's token is cleared once the sender has released the
@@ -234,6 +234,40 @@ func TestRelease_EvictsOldestWhenRoomRefills(t *testing.T) {
 	}
 }
 
+// A receiver scanning a full default room (16 candidates) must fit inside
+// the default per-IP and per-room join budgets. Each pair attempt counts
+// toward both the per-IP new-session bucket and the room/global join
+// buckets; this pins that the combined scan is not self-limiting.
+func TestDefaultCapsAllowFullRoomScan(t *testing.T) {
+	s := New(Config{
+		ServerVersion:        "0.0.0-test",
+		MaxSessionsPerIP:     30,
+		MaxNewSessionsPerMin: 60,
+		MaxWaitersPerRoom:    16,
+		MaxWaitingSessions:   100000,
+		MaxRoomJoinsPerMin:   240,
+		MaxJoinsPerMin:       100000,
+	})
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	for i := 0; i < 16; i++ {
+		createSession(t, srv.URL, testRoom)
+	}
+	cands := joinRoom(t, srv.URL, testRoom).Candidates
+	if len(cands) != 16 {
+		t.Fatalf("candidates = %d, want 16", len(cands))
+	}
+	for _, cand := range cands {
+		status, joined := pairSession(t, srv.URL, cand.SessionID, "nonce-"+cand.SessionID)
+		if status != http.StatusOK {
+			t.Fatalf("pair %s = %d, want 200", cand.SessionID, status)
+		}
+		if got := releaseSessionReq(t, srv.URL, cand.SessionID, joined.RoleToken); got != http.StatusNoContent {
+			t.Fatalf("release %s = %d, want 204", cand.SessionID, got)
+		}
+	}
+}
+
 func TestJoinRoom_EmptyLookupDoesNotAllocate(t *testing.T) {
 	s := New(Config{ServerVersion: "0.0.0-test"})
 	srv := httptest.NewServer(s.Handler())
@@ -243,24 +277,8 @@ func TestJoinRoom_EmptyLookupDoesNotAllocate(t *testing.T) {
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("empty room join status = %d, want 404", resp.StatusCode)
 	}
-	if got := s.activeRooms.Load(); got != 0 {
+	if got := s.snapshot().RoomsActive; got != 0 {
 		t.Errorf("rooms active = %d, want 0", got)
-	}
-}
-
-func TestShardFor_ConsistentAndDistributed(t *testing.T) {
-	s := New(Config{})
-	seen := map[*roomShard]bool{}
-	for k := 0; k < 512; k++ {
-		id := roomIDFor(roomFor(k))
-		same := s.shardFor(id)
-		if same != s.shardFor(id) {
-			t.Fatalf("shardFor(%q) is not deterministic", id)
-		}
-		seen[same] = true
-	}
-	if len(seen) != roomShardCount {
-		t.Errorf("512 room IDs hit %d shards, want all %d", len(seen), roomShardCount)
 	}
 }
 
@@ -290,12 +308,14 @@ func TestPair_TentativeExpiresBackToRoomAndConfirmStopsIt(t *testing.T) {
 	}
 	// Before confirmation, push the tentative start past its lease and ask
 	// state: the sender should be back in the room, not hidden.
-	sh, sess, ok := s.lockSession(created.SessionID)
-	if !ok {
+	s.mu.Lock()
+	sess := s.sessions[created.SessionID]
+	if sess == nil {
+		s.mu.Unlock()
 		t.Fatal("session not found")
 	}
 	sess.PairedAt = time.Now().Add(-2 * time.Hour)
-	sh.mu.Unlock()
+	s.mu.Unlock()
 	st := getJSONReq(t, srv.URL+"/v1/session/"+created.SessionID+"/state", created.RoleToken)
 	if st.State != "waiting" || st.PairID != "" {
 		t.Fatalf("expired tentative state = %+v, want waiting", st)
@@ -330,12 +350,14 @@ func TestPair_TentativeExpiresBackToRoomAndConfirmStopsIt(t *testing.T) {
 	if got := s.snapshot().SessionsPairedTotal; got != 1 {
 		t.Errorf("sessions_paired_total = %d, want 1 (confirm only)", got)
 	}
-	sh, sess, ok = s.lockSession(created.SessionID)
-	if !ok {
+	s.mu.Lock()
+	sess = s.sessions[created.SessionID]
+	if sess == nil {
+		s.mu.Unlock()
 		t.Fatal("session not found after confirm")
 	}
 	sess.PairedAt = time.Now().Add(-2 * time.Hour)
-	sh.mu.Unlock()
+	s.mu.Unlock()
 	st = getJSONReq(t, srv.URL+"/v1/session/"+created.SessionID+"/state", created.RoleToken)
 	if st.State != "paired" || st.PairID != wr.PairID {
 		t.Fatalf("confirmed state = %+v, want paired with pair id", st)
@@ -366,12 +388,14 @@ func TestEvict_TentativeExpiryRequeuesAndReleasesReceiver(t *testing.T) {
 	if code, _ := pairSession(t, srv.URL, created.SessionID, "n1"); code != 200 {
 		t.Fatalf("pair status = %d", code)
 	}
-	sh, sess, ok := s.lockSession(created.SessionID)
-	if !ok {
+	s.mu.Lock()
+	sess := s.sessions[created.SessionID]
+	if sess == nil {
+		s.mu.Unlock()
 		t.Fatal("session not found")
 	}
 	sess.PairedAt = time.Now().Add(-2 * time.Hour)
-	sh.mu.Unlock()
+	s.mu.Unlock()
 
 	s.evict(time.Now())
 
@@ -382,6 +406,42 @@ func TestEvict_TentativeExpiryRequeuesAndReleasesReceiver(t *testing.T) {
 	cands := joinRoom(t, srv.URL, testRoom).Candidates
 	if len(cands) != 1 || cands[0].SessionID != created.SessionID {
 		t.Fatalf("candidates after janitor expiry = %+v, want the requeued sender", cands)
+	}
+}
+
+func TestRelease_ByPairNonce(t *testing.T) {
+	s := New(Config{ServerVersion: "0.0.0-test", TentativeTTL: time.Hour, MaxNewSessionsPerMin: 100})
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	created := createSession(t, srv.URL, testRoom)
+	const nonce = "lost-pair-response-nonce"
+	if status, _ := pairSession(t, srv.URL, created.SessionID, nonce); status != 200 {
+		t.Fatalf("pair status = %d", status)
+	}
+	release := func(nonce string) int {
+		req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/session/"+created.SessionID+"/release",
+			bytes.NewBufferString(`{"nonce":"`+nonce+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		setClientHeaders(req)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	if got := release("wrong-nonce"); got != http.StatusUnauthorized {
+		t.Fatalf("wrong nonce release = %d, want 401", got)
+	}
+	if got := release(nonce); got != http.StatusNoContent {
+		t.Fatalf("nonce release = %d, want 204", got)
+	}
+	st := getJSONReq(t, srv.URL+"/v1/session/"+created.SessionID+"/state", created.RoleToken)
+	if st.State != "waiting" {
+		t.Fatalf("state after nonce release = %+v, want waiting", st)
 	}
 }
 

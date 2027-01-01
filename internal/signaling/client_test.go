@@ -155,72 +155,25 @@ func TestClient_RawCodeNeverSentToServer(t *testing.T) {
 	}
 }
 
-// When Create generated the code itself, a busy/full room (503) means
-// "regenerate and retry" — bounded, invisible to the caller, who reads the
-// final code off the result.
-func TestClient_Create_RetriesFreshCodeOnBusy(t *testing.T) {
-	var calls int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if atomic.AddInt32(&calls, 1) == 1 {
+// A busy/full room must surface instead of silently switching the code,
+// whether Create generated it or the caller supplied it: the code may
+// already be on the user's screen.
+func TestClient_Create_BusyRoomSurfaces(t *testing.T) {
+	for _, codeStr := range []string{"", "abc-defg-jkm"} {
+		var calls int32
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			atomic.AddInt32(&calls, 1)
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(`{"error":"room full"}`))
-			return
+		}))
+		_, err := New(ts.URL, "test").Create(context.Background(), codeStr)
+		ts.Close()
+		if !errors.Is(err, fserrors.ErrServerBusy) {
+			t.Fatalf("code=%q: expected ErrServerBusy, got %v", codeStr, err)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"session_id":"01TEST","role_token":"tok"}`))
-	}))
-	t.Cleanup(ts.Close)
-
-	created, err := New(ts.URL, "test").Create(context.Background(), "")
-	if err != nil {
-		t.Fatalf("Create should have retried past the 503: %v", err)
-	}
-	if got := atomic.LoadInt32(&calls); got != 2 {
-		t.Errorf("expected 2 Create attempts, got %d", got)
-	}
-	if created.Code == "" || code.Validate(created.Code) != nil {
-		t.Errorf("result must carry a usable code, got %q", created.Code)
-	}
-}
-
-// A persistent 503 must not loop forever: bounded attempts, then the
-// error surfaces.
-func TestClient_Create_GivesUpAfterBoundedRetries(t *testing.T) {
-	var calls int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		atomic.AddInt32(&calls, 1)
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte(`{"error":"server busy"}`))
-	}))
-	t.Cleanup(ts.Close)
-
-	_, err := New(ts.URL, "test").Create(context.Background(), "")
-	if !errors.Is(err, fserrors.ErrServerBusy) {
-		t.Fatalf("expected ErrServerBusy after exhausting retries, got %v", err)
-	}
-	if got := atomic.LoadInt32(&calls); got != createAttempts {
-		t.Errorf("expected %d attempts, got %d", createAttempts, got)
-	}
-}
-
-// When the caller supplied the code (it's already on the user's screen),
-// Create must NOT silently switch to a fresh one — the receiver would be
-// typing a code whose room is no longer used. The 503 surfaces.
-func TestClient_Create_CallerCodeBusySurfaces(t *testing.T) {
-	var calls int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		atomic.AddInt32(&calls, 1)
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte(`{"error":"room full"}`))
-	}))
-	t.Cleanup(ts.Close)
-
-	_, err := New(ts.URL, "test").Create(context.Background(), "abc-defg-jkm")
-	if !errors.Is(err, fserrors.ErrServerBusy) {
-		t.Fatalf("expected ErrServerBusy, got %v", err)
-	}
-	if got := atomic.LoadInt32(&calls); got != 1 {
-		t.Errorf("caller-supplied code must not be retried, got %d attempts", got)
+		if got := atomic.LoadInt32(&calls); got != 1 {
+			t.Errorf("code=%q: expected 1 Create attempt, got %d", codeStr, got)
+		}
 	}
 }
 

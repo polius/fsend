@@ -372,8 +372,8 @@ func TestWaitRateLimit_PollCadenceStaysUnderBudget(t *testing.T) {
 	const senders = 5                          // MaxSessionsPerIP default — worst legitimate case
 	now := time.Now()
 
-	s.limitMu.Lock()
-	defer s.limitMu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for i := 0; i < senders; i++ {
 		if !s.allowNewSessionLocked("1.2.3.4", now) {
 			t.Fatalf("create #%d throttled", i+1)
@@ -1180,15 +1180,15 @@ func TestEvict_PrunesIPBucket(t *testing.T) {
 	// Seed buckets directly (the public path requires HTTP requests, but
 	// the eviction contract is on the data structure).
 	now := time.Now()
-	s.limitMu.Lock()
+	s.mu.Lock()
 	s.ipBucket["fresh"] = &rateBucket{tokens: 1, last: now.Add(-10 * time.Second)}
 	s.ipBucket["stale"] = &rateBucket{tokens: 1, last: now.Add(-2 * time.Minute)}
-	s.limitMu.Unlock()
+	s.mu.Unlock()
 
 	s.evict(now)
 
-	s.limitMu.Lock()
-	defer s.limitMu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if _, ok := s.ipBucket["fresh"]; !ok {
 		t.Error("fresh bucket should still be present")
 	}
@@ -1218,29 +1218,30 @@ func TestEvict_AbandonedSession(t *testing.T) {
 		id       string
 		lastSeen time.Time
 	}{{alive.SessionID, now.Add(-30 * time.Second)}, {dead.SessionID, now.Add(-6 * time.Minute)}} {
-		sh, sess, ok := s.lockSession(tc.id)
-		if !ok {
+		s.mu.Lock()
+		sess := s.sessions[tc.id]
+		if sess == nil {
+			s.mu.Unlock()
 			t.Fatalf("session %s not found", tc.id)
 		}
 		sess.CreatedAt = now.Add(-10 * time.Minute)
 		sess.LastSeen = tc.lastSeen
-		sh.mu.Unlock()
+		s.mu.Unlock()
 	}
 
 	s.evict(now)
 
-	if sh, _, ok := s.lockSession(alive.SessionID); ok {
-		sh.mu.Unlock()
-	} else {
+	s.mu.Lock()
+	if _, ok := s.sessions[alive.SessionID]; !ok {
 		t.Error("recently-polled session should survive")
 	}
-	if sh, _, ok := s.lockSession(dead.SessionID); ok {
-		sh.mu.Unlock()
+	if _, ok := s.sessions[dead.SessionID]; ok {
 		t.Error("abandoned session should have been reclaimed")
 	}
-	s.limitMu.Lock()
+	s.mu.Unlock()
+	s.mu.Lock()
 	got := s.ipCounts[rateLimitKey("127.0.0.1")]
-	s.limitMu.Unlock()
+	s.mu.Unlock()
 	if got != 1 {
 		t.Errorf("ipCounts = %d, want 1 (dead session's slot freed)", got)
 	}

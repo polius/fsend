@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"strconv"
 
 	"github.com/polius/fsend/internal/code"
 )
@@ -44,12 +45,16 @@ func FromBinding(binding []byte) Key {
 	}
 	r := mac("fsend-resume-room-v2")
 	letters := make([]byte, code.RoomLength)
-	// Rejection sampling keeps the 23-letter mapping uniform.
+	// Rejection sampling keeps the 23-letter mapping uniform. Each
+	// extension uses a fresh counter so a pathological block cannot loop
+	// on the same bytes forever.
 	ri := 0
+	round := 0
 	for i := range letters {
 		for {
 			if ri >= len(r) {
-				r = mac("fsend-resume-room-v2-more")
+				round++
+				r = mac("fsend-resume-room-v2-more-" + strconv.Itoa(round))
 				ri = 0
 			}
 			b := int(r[ri])

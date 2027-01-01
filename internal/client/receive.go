@@ -280,6 +280,26 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 		lastPathErr = err
 		trialMu.Unlock()
 	}
+	// discardMatched closes and releases a link that won a candidate race
+	// after the join took a terminal error or selected a LAN hit instead.
+	discardMatched := func() {
+		trialMu.Lock()
+		m := matched
+		matched = nil
+		trialMu.Unlock()
+		if m == nil {
+			return
+		}
+		if m.First != nil {
+			m.First.Close()
+		}
+		if m.Close != nil {
+			m.Close()
+		}
+		if m.Leave != nil {
+			m.Leave()
+		}
+	}
 	opts := session.JoinOptions{
 		Budget:      budget,
 		TrialBudget: defaultCandidatePhaseBudget,
@@ -345,6 +365,12 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 				notePathErr(err)
 				return session.CandidateOutcome{}, nil
 			}
+			if ctx.Err() != nil {
+				res.Close()
+				link.Close()
+				releaseCandidate(client, joined)
+				return session.CandidateOutcome{}, ctx.Err()
+			}
 			link.First = res
 			link.Leave = func() { leaveSession(client, joined, req) }
 			trialMu.Lock()
@@ -374,6 +400,7 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 	for {
 		lanHit, err := session.JoinRace(ctx, client, rs.key.Rendezvous, opts)
 		if lanHit != nil {
+			discardMatched()
 			cancelLAN()
 			if link := dialLAN(ctx, req, rs, lanHit); link != nil {
 				return link, nil
@@ -382,10 +409,11 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 			continue
 		}
 		if err != nil {
+			discardMatched()
 			trialMu.Lock()
-			m, pe := matched, lastPathErr
+			pe := lastPathErr
 			trialMu.Unlock()
-			if pe != nil && errors.Is(err, fserrors.ErrCodeNotFound) && m == nil {
+			if pe != nil && errors.Is(err, fserrors.ErrCodeNotFound) {
 				return nil, pe
 			}
 			return nil, err

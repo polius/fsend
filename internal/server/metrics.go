@@ -47,15 +47,16 @@ func (s *Server) MetricsHandler() http.Handler {
 }
 
 func (s *Server) snapshot() MetricsResponse {
-	s.limitMu.Lock()
-	active := s.total
-	s.limitMu.Unlock()
+	s.mu.Lock()
+	active := len(s.sessions)
+	activeRooms := len(s.rooms)
+	s.mu.Unlock()
 
 	resp := MetricsResponse{
 		Version:              s.cfg.ServerVersion,
 		UptimeSeconds:        int64(time.Since(s.started).Seconds()),
 		SessionsActive:       active,
-		RoomsActive:          s.activeRooms.Load(),
+		RoomsActive:          int64(activeRooms),
 		SessionsCreatedTotal: s.met.sessionsCreated.Load(),
 		SessionsPairedTotal:  s.met.sessionsPaired.Load(),
 		SessionsRejectedTotal: RejectedCounts{
@@ -89,7 +90,7 @@ func (s *Server) metricsProm(w http.ResponseWriter, _ *http.Request) {
 	p.metric("fsend_sessions_active", "gauge", "Pairing sessions live now.", "", m.SessionsActive)
 	p.metric("fsend_rooms_active", "gauge", "Ephemeral rooms with at least one waiting sender.", "", m.RoomsActive)
 	p.metric("fsend_sessions_created_total", "counter", "Sessions a sender opened.", "", m.SessionsCreatedTotal)
-	p.metric("fsend_sessions_paired_total", "counter", "Sessions a receiver paired.", "", m.SessionsPairedTotal)
+	p.metric("fsend_sessions_paired_total", "counter", "Pairings the sender confirmed after PAKE.", "", m.SessionsPairedTotal)
 	p.header("fsend_sessions_rejected_total", "counter", "Requests turned away, by reason.")
 	p.sample("fsend_sessions_rejected_total", `{reason="rate_limit"}`, m.SessionsRejectedTotal.RateLimit)
 	p.sample("fsend_sessions_rejected_total", `{reason="concurrency_limit"}`, m.SessionsRejectedTotal.ConcurrencyLimit)

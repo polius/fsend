@@ -126,6 +126,10 @@ type ReleaseRequest struct {
 	// stale candidate must not tear down a newer receiver that paired the
 	// same session in the meantime.
 	PairID string `json:"pair_id,omitempty"`
+	// Nonce is the receiver's Pair request nonce. It lets a receiver clean
+	// up a tentative pairing whose Pair response was lost or canceled before
+	// the receiver learned its role token.
+	Nonce string `json:"nonce,omitempty"`
 }
 
 // ConfirmRequest is the body of POST /v1/session/<id>/confirm. The sender

@@ -353,6 +353,50 @@ func TestJoinRace_LANAnswerWins(t *testing.T) {
 	}
 }
 
+// A LAN hit during a slow candidate trial must cancel that trial and win
+// immediately, not wait for the trial/path timeout.
+func TestJoinRace_LANWinsDuringSlowCandidateTrial(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/join") {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(server.JoinRoomResponse{
+				Candidates: []server.Candidate{{SessionID: "slow"}},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer ts.Close()
+	lan := make(chan LANResult, 1)
+	hit := &landisc.QueryResult{IP: net.IPv4(127, 0, 0, 1), Port: 50002}
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		lan <- LANResult{Query: hit}
+	}()
+	canceled := make(chan struct{})
+	start := time.Now()
+	got, err := JoinRace(context.Background(), signaling.New(ts.URL, "test"), "abc-defg-jkm", JoinOptions{
+		Budget: 5 * time.Second,
+		LAN:    lan,
+		Try: func(ctx context.Context, _ server.Candidate) (CandidateOutcome, error) {
+			<-ctx.Done()
+			close(canceled)
+			return CandidateOutcome{}, ctx.Err()
+		},
+	})
+	if err != nil || got == nil || !got.IP.Equal(hit.IP) {
+		t.Fatalf("JoinRace = %v, %v; want LAN hit", got, err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("LAN hit waited %v for the candidate trial", elapsed)
+	}
+	select {
+	case <-canceled:
+	case <-time.After(time.Second):
+		t.Fatal("slow candidate trial was not canceled by the LAN hit")
+	}
+}
+
 func TestJoinRace_UnreachableServerWaitsForLAN(t *testing.T) {
 	lan := make(chan LANResult, 1)
 	hit := &landisc.QueryResult{IP: net.IPv4(127, 0, 0, 1), Port: 50001}
