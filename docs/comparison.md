@@ -39,9 +39,10 @@ they work, what a server learns, and how fast they are
 
 ¹ sendme uses a long ticket that names the sender's public key. It must
 be copied whole, and anyone who sees it can download.
-² Three words from a 7,223-word list (~38 bits). croc's relay sees
-code-derived room material, so the relay-side search space is smaller;
-`--letters` raises the code to about 113 bits.
+² Three words from a 7,223-word list (~38 bits). croc's relay learns the
+first word and sees code-derived room material, so the relay-side search
+space is smaller than the nominal code strength; `--letters` raises the
+code to about 113 bits.
 ³ Under 128 MiB, croc sends data through its relay; above, through
 Tailscale's WireGuard with Tailscale's public DERP servers as fallback.
 ⁴ Distributed as a Python package on PyPI.
@@ -123,10 +124,13 @@ implementation assurance.
 ## What sets fsend apart
 
 - **The server never learns the code.** It sees only the code-derived
-  Ed25519 public key as a slot and signed rendezvous/signaling blobs; a
-  malicious server can retain that public-key verifier, which is why
-  `--code-length=32` (160 bits) exists. croc's relay learns the first of
-  its three words.
+  Ed25519 public-key slot and signed rendezvous/signaling blobs, never the
+  code or password. Default fsend codes have 80 bits of entropy (160 with
+  `--code-length=32`). By contrast, croc's relay learns the first of its
+  three code words and code-derived room material (see ²), so the
+  relay-side search space is already narrower than the nominal 38 bits;
+  its `--pass` also only unlocks the relay instead of authenticating the
+  two peers end to end.
 - **The code authenticates the encrypted channel itself** (CPaceOQUAKE
   bound to TLS 1.3). A man in the middle, even the server, fails. Add the
   generated `--password` for an independent second factor. croc's
