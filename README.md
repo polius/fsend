@@ -150,7 +150,7 @@ Install fsend on the other computer first, then run the code. See
 | Works with only port 443 open | ✓ | ✗ | ✗ | ✓ | — |
 | Post-quantum encryption | ✓ | ~¹ | ✗ | ✗ | ✗ |
 | No part of the code reaches a server | ✓ | ✗ | ✗ | — | — |
-| Strength of the default code | 80 bits (32 chars: 160) | ~38 bits¹ | 16 bits | — | — |
+| Strength of the default code | 80 bits | ~38 bits¹ | 16 bits | — | — |
 | Stdin and stdout streaming | ✓ | ✓ | ✗ | ✗ | ✗ |
 | Headless / embeddable API | ✓ | ✓² | ~² | ✗² | ~² |
 

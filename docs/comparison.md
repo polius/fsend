@@ -19,7 +19,7 @@ they work, what a server learns, and how fast they are
 | Peer authenticated by a shared secret | ✓ | ✓ | ✓ | Sender only¹ | ✗⁵ |
 | No part of the code reaches a server | ✓ | ✗ | ✗ | n/a¹ | n/a |
 | Signed Create/Join and signaling with code-derived identity¹⁸ | ✓ | ✗ | ✗ | ✗ | ✗ |
-| Default code strength | **80 bits** (32 chars: 160) | ~38 bits² | 16 bits | n/a¹ | n/a |
+| Default code strength | **80 bits** | ~38 bits² | 16 bits | n/a¹ | n/a |
 | Post-quantum encryption | ✓ | ~⁸ | ✗ | ✗ | ✗ |
 | Post-quantum authentication | ✓ | ~⁸ | ✗ | ✗ | ✗ |
 | Optional end-to-end password | ✓ | ✗ | ✗ | ✗ | PIN only⁶ |
@@ -79,7 +79,7 @@ the PAKE is bound.
 | PQ TLS group enforced on control and data | ✓ | ✗¹⁰ |
 | PAKE bound to the TLS session | ✓ | ~¹¹ |
 | Relay/server never learns a code word | ✓ | ✗ |
-| Default code strength | **80 bits** (32 chars: 160) | 38 bits |
+| Default code strength | **80 bits** | 38 bits |
 | Optional end-to-end password factor | ✓ | ✗¹² |
 | Peer confirmation part of the handshake | ✓ | ~¹³ |
 | Per-file BLAKE3 + resume | ✓ | ✗ |
