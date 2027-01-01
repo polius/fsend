@@ -286,6 +286,9 @@ The config file is at:
 - macOS: `~/Library/Application Support/fsend/config.json`
 - Windows: `%LOCALAPPDATA%\fsend\config.json`
 
+Set `"code_length": 16` or `32` there to change the default code length for
+sends; `--code-length` overrides it for one run.
+
 To run your own server, see [Self-hosting](self-hosting.md).
 
 ## Other flags

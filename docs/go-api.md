@@ -78,10 +78,11 @@ case err := <-errCh:
 }
 ```
 
-`OnCode` fires once the code is usable to share: after the server accepts Create,
-or when local-network pairing begins/wins. It may not fire if the send fails
-before either path succeeds, so select on the send error as above instead of
-blocking on the code channel unconditionally.
+`OnCode` fires when the code is usable to share: after the server accepts
+Create, or when local-network pairing begins/wins. It may fire again if an
+uncertain Create outcome replaces the code, and it may not fire at all if the
+send fails before either path succeeds, so select on the send error as above
+instead of blocking on the code channel unconditionally.
 
 `fsend.SendText(ctx, text, opts)` is shorthand for the text case. Use `Stream`
 with `IsText: false` for an opaque byte stream.
@@ -158,12 +159,14 @@ fsend.Receive(ctx, fsend.ReceiveOptions{Code: code, TargetDir: "/path/to/downloa
 
 ## Callbacks and sanitization
 
-Callbacks run in sequence on the goroutine running `Send` or `Receive`.
-`Accept` and `PromptPassword` are synchronous and may block for user input; the
-transfer waits for them and stops when `ctx` is cancelled. Notification
-callbacks (`OnCode`, `OnPeer`, `OnProgress`, `OnText`) should return promptly
-and must not call `Send` or `Receive` recursively. Use your own synchronization
-if they read state shared with other goroutines.
+Callbacks are invoked in sequence and are not called concurrently with each
+other. `OnCode` may run on a pairing goroutine rather than the goroutine
+running `Send`. `Accept` and `PromptPassword` are synchronous and may block
+for user input; the transfer waits for them and stops when `ctx` is
+cancelled. Notification callbacks (`OnCode`, `OnPeer`, `OnProgress`,
+`OnText`) should return promptly and must not call `Send` or `Receive`
+recursively. Use your own synchronization if they read state shared with
+other goroutines.
 
 Peer-supplied display strings exposed through `Offer`, `Progress` and the
 `Peer`/`DisplayName` fields are sanitized: control characters, Unicode format

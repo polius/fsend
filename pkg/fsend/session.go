@@ -75,9 +75,10 @@ type SendOptions struct {
 	// CodeLength selects the generated share-code length: 16 (default, 80
 	// bits) or 32 (160 bits).
 	CodeLength int
-	// OnCode fires once when the share code is ready to share: after the
+	// OnCode fires when the share code is ready to share: after the
 	// pairing server accepted it, or when local-network pairing begins/wins.
-	// It may not fire if the send fails before either path succeeds.
+	// It may fire again if an uncertain Create outcome replaces the code,
+	// and may not fire if the send fails before either path succeeds.
 	OnCode func(shareCode string)
 	// OnPeer fires when a receiver answers the greeting. accepted reports
 	// whether the receiver agreed to receive.
@@ -234,9 +235,11 @@ func deviceName(name string) string {
 }
 
 // Send executes a headless sender session. Callbacks are invoked in sequence
-// during Send and are not called concurrently with each other. Notification
-// callbacks should return promptly and must not call Send or Receive
-// recursively; cancel the transfer through ctx instead.
+// during Send and are not called concurrently with each other; OnCode may
+// run on a pairing goroutine and may fire again if an uncertain Create
+// outcome replaces the code. Notification callbacks should return promptly
+// and must not call Send or Receive recursively; cancel the transfer through
+// ctx instead.
 func Send(ctx context.Context, opts SendOptions) (*SendResult, error) {
 	if opts.CodeLength != 0 && !code.ValidLength(opts.CodeLength) {
 		return nil, fmt.Errorf("%w: CodeLength must be 16 or 32", fserrors.ErrUsage)

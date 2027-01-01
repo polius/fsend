@@ -78,7 +78,7 @@ each other's signatures end to end, then try to connect.
   networks that allow only HTTPS, but it's slower.
 
 The relay over TCP doesn't help when an HTTPS proxy intercepts traffic
-(`E047`), the server is too old (`E042`), or the server has its relay
+(`E047`), the server is too old (`E064`), or the server has its relay
 turned off.
 
 For speeds on each route, see the [FAQ](faq.md#how-fast-is-it).

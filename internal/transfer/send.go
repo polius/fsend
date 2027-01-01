@@ -61,8 +61,8 @@ type SendOptions struct {
 	// transfer password (password sends only).
 	OnPasswordOK func()
 	// OnPasswordFail is told of each wrong password and reports whether the
-	// code's budget is spent; true ends the session. The password gate shares
-	// the code's three-strike budget so retries can't multiply the Argon2id
+	// sender's password budget is spent; true ends the session. The cap is
+	// separate from the code and stops retries from multiplying the Argon2id
 	// work a code holder can force.
 	OnPasswordFail func() bool
 	// OnAccepted fires when the receiver has actually agreed to the

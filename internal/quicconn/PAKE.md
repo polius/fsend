@@ -40,10 +40,10 @@ missing msg4 is `ErrUnconfirmed` on the receiver. A protocol 2 or 3 peer,
 a wrong suite version, or a group mismatch returns
 `ErrIncompatibleVersion` and counts zero guesses. Malformed framing that
 never reaches the PAKE is returned as `ErrPeerAuthFailed` plus
-`ErrMalformedPake`; the per-code budget and the listener penalty skip
-`ErrMalformedPake`, so three tiny garbage frames cannot burn the code. A
-malformed frame that did reach the PAKE (bad share, bad `h`, bad msg4) is
-a real failed attempt.
+`ErrMalformedPake`; the listener penalty skips `ErrMalformedPake`, so
+malformed junk frames do not slow the listener. A malformed frame that did
+reach the PAKE (bad share, bad `h`, bad msg4) counts as a failed PAKE for
+the listener penalty.
 
 msg4 is an HMAC-SHA256 over the final CPaceOQUAKE key, the TLS exporter,
 the sender-to-receiver direction label, and the length-prefixed
