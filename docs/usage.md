@@ -374,6 +374,7 @@ count as a failure.
 | `TCP` | The relay's TCP fallback works, for networks that block UDP. |
 | `NAT` | Whether you're behind NAT. Information only. |
 | `network` | The local address fsend announces. |
+| `route` | On Linux, whether local subnet addresses still route through the LAN interface instead of a VPN/tunnel. See [below](#the-route-check-linux). |
 | `IPv6` | Whether you have a public IPv6 address. Information only. |
 | `listener` | fsend's local listener answers. See [below](#the-listener-check). |
 | `firewall` | Your firewall lets other devices reach it. See [below](#the-firewall-check). |
@@ -381,6 +382,16 @@ count as a failure.
 
 Add `--debug` (or `FSEND_DEBUG=1`) to append the raw network error to
 failed rows.
+
+### The route check (Linux)
+
+`route` checks that addresses inside your LAN subnet actually leave
+through the LAN interface. A VPN configured to include local addresses —
+for example Cloudflare WARP's Include mode — can install a policy route
+such as `192.168.1.10 dev CloudflareWARP`, sending local traffic into the
+tunnel even though the LAN address is still present. Doctor names the
+conflicting address and interface and says to exclude your LAN from the
+VPN's split tunnel or disconnect the VPN.
 
 ### The listener check
 

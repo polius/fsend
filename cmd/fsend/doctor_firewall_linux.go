@@ -15,12 +15,13 @@ import (
 	"golang.org/x/net/ipv4"
 )
 
-// fwTool runs a firewall tool and returns what it printed, stdout and
-// stderr together: the tools say "not running" or "you must be root" on
-// either. found is false when the tool isn't installed. The search covers
-// the sbin directories, which an unprivileged user's PATH often lacks.
-// The C locale keeps the messages the parsers look for in English.
-func fwTool(name string, args ...string) (out string, found bool, err error) {
+// sysTool runs a system networking tool and returns what it printed,
+// stdout and stderr together: the tools say "not running" or "you must be
+// root" on either. found is false when the tool isn't installed. The
+// search covers the sbin directories, which an unprivileged user's PATH
+// often lacks. The C locale keeps the messages the parsers look for in
+// English.
+func sysTool(name string, args ...string) (out string, found bool, err error) {
 	path, lookErr := exec.LookPath(name)
 	if lookErr != nil {
 		for _, dir := range []string{"/usr/sbin", "/sbin", "/usr/bin", "/bin"} {
@@ -68,15 +69,15 @@ func firewallCheck(ip net.IP, _ bool) (doctorCheck, bool) {
 		return ufwCheck(ufwInputPolicy(string(defaults)), string(rules), err == nil, lan, probe), true
 	}
 
-	if out, found, _ := fwTool("firewall-cmd", "--state"); found {
+	if out, found, _ := sysTool("firewall-cmd", "--state"); found {
 		if running, authorized := firewalldStatus(out); running {
 			zone := ""
 			if lan.iface != "" {
-				out, _, _ := fwTool("firewall-cmd", "--get-zone-of-interface="+lan.iface)
+				out, _, _ := sysTool("firewall-cmd", "--get-zone-of-interface="+lan.iface)
 				zone = firewalldZoneName(out)
 			}
 			if zone == "" {
-				out, _, _ := fwTool("firewall-cmd", "--get-default-zone")
+				out, _, _ := sysTool("firewall-cmd", "--get-default-zone")
 				zone = firewalldZoneName(out)
 			}
 			list, readable := "", false
@@ -85,7 +86,7 @@ func firewallCheck(ip net.IP, _ bool) (doctorCheck, bool) {
 				if zone != "" {
 					args = []string{"--zone=" + zone, "--list-all"}
 				}
-				out, _, err := fwTool("firewall-cmd", args...)
+				out, _, err := sysTool("firewall-cmd", args...)
 				list, readable = out, err == nil
 			}
 			return firewalldCheck(zone, list, readable, lan, probe), true
@@ -125,7 +126,7 @@ func readNetfilter(v6 bool) (nfRules, error) {
 	}
 	rules := nfRules{iptables: map[string]string{}}
 
-	nft, haveNft, err := fwTool("nft", "list", "ruleset")
+	nft, haveNft, err := sysTool("nft", "list", "ruleset")
 	if haveNft && err != nil {
 		return rules, errNetfilterUnread
 	}
@@ -133,9 +134,9 @@ func readNetfilter(v6 bool) (nfRules, error) {
 
 	// Which backend the plain iptables command talks to, and the command
 	// that reads the legacy one.
-	version, haveIpt, _ := fwTool(ipt, "-V")
+	version, haveIpt, _ := sysTool(ipt, "-V")
 	legacyTool := ipt + "-legacy"
-	if _, found, _ := fwTool(legacyTool, "-V"); !found {
+	if _, found, _ := sysTool(legacyTool, "-V"); !found {
 		legacyTool = ""
 		if haveIpt && !iptablesIsNft(version) {
 			legacyTool = ipt
@@ -145,7 +146,7 @@ func readNetfilter(v6 bool) (nfRules, error) {
 		return rules, errNoNetfilterTool
 	}
 	if !haveNft && haveIpt && iptablesIsNft(version) {
-		out, _, err := fwTool(ipt, "-S")
+		out, _, err := sysTool(ipt, "-S")
 		if err != nil {
 			return rules, errNetfilterUnread
 		}
@@ -166,7 +167,7 @@ func readNetfilter(v6 bool) (nfRules, error) {
 		if legacyTool == "" {
 			return rules, errNetfilterUnread
 		}
-		out, _, err := fwTool(legacyTool, "-t", table, "-S")
+		out, _, err := sysTool(legacyTool, "-t", table, "-S")
 		if err != nil {
 			return rules, errNetfilterUnread
 		}
