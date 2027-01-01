@@ -270,7 +270,8 @@ var catalog = map[error]Entry{
 	ErrInvalidCodeFormat: {
 		Code: "E004", Exit: 4,
 		Message: "Invalid code format.",
-		Action:  "Codes look like: 7K3M-9Q2X-4V8B-R5TZ",
+		Action: "Codes look like: 7K3M-9Q2X-4V8B-R5TZ\n" +
+			"  If the sender is on an older fsend, update it: fsend --update",
 	},
 	ErrReceiverDeclined: {
 		Code: "E006", Exit: 6,
@@ -547,8 +548,10 @@ var catalog = map[error]Entry{
 	ErrServerTooOld: {
 		Code: "E064", Exit: 64,
 		Message: "The pairing server is too old for this version of fsend.",
-		Action: "Switch to a different server, or ask the operator to update it:\n" +
-			"    fsend --connect <host:port>",
+		Action: "Switch to a different server, or update the server:\n" +
+			"    fsend --connect <host:port>\n" +
+			"  Self-hosted with Docker Compose:\n" +
+			"    docker compose pull && docker compose up -d",
 	},
 	ErrClientTooOld: {
 		Code: "E060", Exit: 60,

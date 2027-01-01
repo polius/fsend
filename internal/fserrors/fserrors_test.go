@@ -107,6 +107,28 @@ func TestEntryRender_FallsBackWhenNoCode(t *testing.T) {
 	}
 }
 
+func TestUpgradeErrorsIncludeCommands(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want []string
+	}{
+		{ErrClientTooOld, []string{"Update fsend", "fsend --update"}},
+		{ErrServerTooOld, []string{"update the server", "fsend --connect <host:port>", "docker compose pull && docker compose up -d"}},
+		{ErrInvalidCodeFormat, []string{"If the sender is on an older fsend", "fsend --update"}},
+		{ErrIncompatibleVersion, []string{"Update both sides", "fsend --update"}},
+	} {
+		entry, ok := Lookup(tc.err)
+		if !ok {
+			t.Fatalf("%v: no catalog entry", tc.err)
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(entry.Format(), want) {
+				t.Errorf("%s missing %q in:\n%s", entry.Code, want, entry.Format())
+			}
+		}
+	}
+}
+
 func TestNewSentinels_LookupAndExit(t *testing.T) {
 	cases := []struct {
 		err  error

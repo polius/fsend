@@ -27,7 +27,7 @@ website to sign in, or try another network.
 
 | Code | Meaning | Fix |
 |---|---|---|
-| `E004` | Not a valid code. | Re-type it. Codes are 16 or 32 Crockford characters (`0-9`, `A-Z` without `I`, `L`, `O`, `U`); old 10-letter codes are rejected. |
+| `E004` | Not a valid code. | Re-type it. Codes are 16 or 32 Crockford characters (`0-9`, `A-Z` without `I`, `L`, `O`, `U`); old 10-letter codes are rejected — if the sender is on an older fsend, run `fsend --update` there. |
 | `E002` | No sender is waiting on it. | Check for typos, or ask the sender to run again. Late receivers on an already-paired/confirmed/expired slot also get `E002`; both sides must run compatible protocol 5 builds ([compatibility](compatibility.md)). |
 | `E003` | Code conflict, or another fsend on this device is already receiving it. | Ask the sender for a new code, or wait for the local receiver to finish. |
 
@@ -42,7 +42,8 @@ Run `fsend --update` (or `brew update && brew upgrade polius/tap/fsend`). The ot
 
 ### The server is too old (`E064`)
 
-Update the server to the protocol 5 release, or switch servers with
+Update the server to the protocol 5 release (`docker compose pull && docker
+compose up -d` for the included Compose setup), or switch servers with
 `fsend --connect <host:port>`.
 
 ### Can't reach the other side (`E014`)
