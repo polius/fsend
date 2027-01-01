@@ -166,8 +166,10 @@ type JoinOptions struct {
 	OnJoined func()
 }
 
-// maxHedgedCandidates bounds concurrent candidate trials.
-const maxHedgedCandidates = 4
+// maxHedgedCandidates bounds concurrent candidate trials. Eight lets a
+// default 16-slot room be scanned in two 25s waves even if every candidate
+// stalls, without fanning a malicious server's 64-candidate list out at once.
+const maxHedgedCandidates = 8
 
 // maxCandidatesPerLookup bounds how many server-supplied candidates one
 // receiver will process. The server's default room cap is 16; 64 leaves

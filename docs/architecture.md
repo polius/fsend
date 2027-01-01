@@ -26,7 +26,7 @@ and the receiver gets that candidate list in a POST body. The room ID is
 18-bit-space hygiene, not secrecy. The remaining six letters are the **PAKE secret**; they
 never leave the two devices. A receiver tries candidates in a shuffled order and
 keeps the first PAKE match, hedging a slow candidate after 1.5s (at most
-four at once), so a room collision does not kill either sender. The server never learns the PAKE
+eight at once), so a room collision does not kill either sender. The server never learns the PAKE
 secret or anything about your files
 ([Security](security.md#what-the-pairing-server-can-see)).
 
@@ -49,10 +49,12 @@ server offline.
      │ ═══════════════ direct local transfer ═══════════► │
 ```
 
-- The sender announces an opaque, memory-hard mDNS name derived from the
-  full room+secret; the receiver queries that name. The name reveals
-  neither the room nor the secret (different secrets in one room have
-  different names).
+- The sender announces an opaque room-derived mDNS name (a fast hash of
+  the 4-letter room, never the PAKE secret); the receiver queries that
+  name. The name contains no literal room or secret, and is not an offline
+  verifier for the secret; the 18-bit room space is enumerable, like the
+  server room ID. Senders sharing a room share the LAN name/port, so one
+  gets the LAN shortcut and the others fall back to the server.
 - The receiver connects over **TCP** first, the fastest route on a
   local link. If TCP doesn't connect within 300 ms, it uses **QUIC**.
 - Both run the same TLS 1.3 and PAKE check; with `--password`, a
@@ -103,14 +105,15 @@ occasionally share one. The server's room index holds only rooms that
 currently have a waiting sender (bounded by a per-room waiter cap and a
 global cap), and a receiver is given up to that many candidates. It
 tries candidates in a shuffled order with its six-letter secret, hedging
-slow ones after 1.5s (at most four concurrent; one trial 25s, one pass
-50s); the wrong senders see a failed PAKE (counted against their per-code
+slow ones after 1.5s (at most eight concurrent; one trial 25s, one pass
+90s, enough to scan a default 16-slot room even if every candidate stalls);
+the wrong senders see a failed PAKE (counted against their per-code
 budget), get released back into the room, and keep waiting for their own
 receiver. At 1,000,000 concurrent senders the average is about 1.8
 wrong-candidate attempts per join, far below the hard cap of 20. A sender
 warns after 8 failures (chosen so benign collisions at that scale produce
 a warning well under 0.1% of the time) and stops at 20; the receiver
-applies the same cap to candidate trials.
+starts at most 20 candidate PAKE handshakes per receive attempt.
 Wrong candidates already tried are not re-paired on join retries, so a
 receiver with a typo cannot repeatedly burn the same sender's budget. A
 longer code would be needed around 10,000,000 concurrent senders; the

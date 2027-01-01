@@ -75,10 +75,9 @@ first.
 - Guessing is impractical: the 4-letter room (~18 bits) is the server's
   room space (sent as an opaque SHA-256 room ID, not the literal room), the
   6-letter PAKE secret (~27 bits) never leaves the two devices,
-  and the sender stops after 20 failed PAKE attempts (worst-case online
+  and both sides cap online attempts at 20 per code (worst-case online
   chance ~1.35×10⁻⁷ per side, ~2.7×10⁻⁷ if both sides are attacked for the
-  same code); the receiver caps candidate trials the same way and gets
-  the same bound. The code alone is post-quantum
+  same code). The receiver caps candidate PAKE handshakes at 20 too. The code alone is post-quantum
   authenticated by CPaceOQUAKE; add the generated `--password` for a
   second factor. Details: [Security → Share codes](security.md#share-codes).
 

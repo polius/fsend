@@ -18,7 +18,7 @@ import (
 func TestQuery_MissIsBounded(t *testing.T) {
 	const timeout = 300 * time.Millisecond
 	start := time.Now()
-	res, err := Query(context.Background(), "zzzz", "zzzzzz", timeout)
+	res, err := Query(context.Background(), "zzzz", timeout)
 	elapsed := time.Since(start)
 	if err == nil {
 		t.Fatalf("Query found a sender for a code nobody announces: %+v", res)
@@ -36,7 +36,7 @@ func TestQuery_CancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	start := time.Now()
-	if _, err := Query(ctx, "zzzz", "zzzzzz", 300*time.Millisecond); err == nil {
+	if _, err := Query(ctx, "zzzz", 300*time.Millisecond); err == nil {
 		t.Fatal("Query with cancelled context returned no error")
 	}
 	if elapsed := time.Since(start); elapsed > time.Second {
@@ -55,7 +55,7 @@ func TestQuery_CancelledContext(t *testing.T) {
 // environment limitation, not a code regression, so it skips.
 func TestAnnounceQuery_Roundtrip(t *testing.T) {
 	ip := PreferredLocalIP()
-	ann, err := Announce("rtch", "abcdef", ip)
+	ann, err := Announce("rtch", ip)
 	if err != nil {
 		skipNoMulticast(t, "multicast unavailable on this host: %v", err)
 	}
@@ -66,7 +66,7 @@ func TestAnnounceQuery_Roundtrip(t *testing.T) {
 
 	var res *QueryResult
 	for attempt := 0; attempt < 3 && res == nil; attempt++ {
-		res, err = Query(context.Background(), "rtch", "abcdef", 2*time.Second)
+		res, err = Query(context.Background(), "rtch", 2*time.Second)
 	}
 	if res == nil {
 		skipNoMulticast(t, "no mDNS answer after 3 queries (%v) — multicast dropped on this host", err)
@@ -74,8 +74,8 @@ func TestAnnounceQuery_Roundtrip(t *testing.T) {
 	if !res.IP.Equal(ip) {
 		t.Errorf("Query returned %v, want the announced %v", res.IP, ip)
 	}
-	if res.Port != PortFor("rtch", "abcdef") {
-		t.Errorf("Query port = %d, want %d", res.Port, PortFor("rtch", "abcdef"))
+	if res.Port != PortFor("rtch") {
+		t.Errorf("Query port = %d, want %d", res.Port, PortFor("rtch"))
 	}
 }
 
@@ -89,7 +89,7 @@ func TestAnnounceQuery_AnswersWithQueriedInterface(t *testing.T) {
 		// refuses. Discovery over a real interface is still tested there.
 		t.Skip("loopback mDNS does not work on Windows")
 	}
-	ann, err := Announce("facd", "abcdef", nil)
+	ann, err := Announce("facd", nil)
 	if err != nil {
 		skipNoMulticast(t, "multicast unavailable on this host: %v", err)
 	}
@@ -98,7 +98,7 @@ func TestAnnounceQuery_AnswersWithQueriedInterface(t *testing.T) {
 
 	var res *QueryResult
 	for attempt := 0; attempt < 3 && res == nil; attempt++ {
-		res, err = QueryLoopback(context.Background(), "facd", "abcdef", 2*time.Second)
+		res, err = QueryLoopback(context.Background(), "facd", 2*time.Second)
 	}
 	if res == nil {
 		skipNoMulticast(t, "no loopback mDNS answer (%v)", err)
@@ -117,17 +117,18 @@ func TestQueryRetries_Grow(t *testing.T) {
 	}
 }
 
-// TestPortForCode_Deterministic locks in the property both peers depend
-// on: same code derives the same UDP port, so the receiver knows where
-// to dial without a second mDNS round-trip.
+// TestPortFor_Deterministic locks in the property both peers depend
+// on: same room derives the same UDP port, so the receiver knows where
+// to dial without a second mDNS round-trip. The port must not depend on
+// the PAKE secret (the room is the only advertised material).
 func TestPortFor_Deterministic(t *testing.T) {
-	const room, secret = "abcd", "efgjkm"
-	a, b := PortFor(room, secret), PortFor(room, secret)
+	const room = "abcd"
+	a, b := PortFor(room), PortFor(room)
 	if a != b {
 		t.Errorf("PortFor is not deterministic: %d vs %d", a, b)
 	}
-	if c := PortFor(room, "efgjkh"); c == a {
-		t.Errorf("different secrets in one room shared port %d", a)
+	if c := PortFor("abce"); c == a {
+		t.Errorf("different rooms shared port %d", a)
 	}
 }
 
@@ -170,35 +171,33 @@ func (nopCloser) Close() error { return nil }
 // most systems, and the upper bound stops the hash from wrapping into
 // unallocated territory.
 func TestPortFor_InRange(t *testing.T) {
-	cases := []string{"", "a", "abcd", "zzzz", "0123456789", strings.Repeat("x", 64)}
-	for _, c := range cases {
-		p := PortFor("abcd", c)
+	rooms := []string{"aaaa", "abcd", "zzzz", "efgm", "qrst", strings.Repeat("x", 4)}
+	for _, room := range rooms {
+		p := PortFor(room)
 		if p < 50000 || p >= 51000 {
-			t.Errorf("PortFor(abcd, %q) = %d, want [50000, 51000)", c, p)
+			t.Errorf("PortFor(%q) = %d, want [50000, 51000)", room, p)
 		}
 	}
 }
 
 // TestServiceName_Opaque keeps announce/query naming aligned and pins the
-// privacy property: the multicast name must not contain the room or the
-// secret, and two different codes (even sharing a room) get different names.
+// privacy property: the multicast name must not contain the literal room,
+// is deterministic per room, and different rooms get different names. It is
+// only a room-derived mailbox name, not a secret verifier.
 func TestServiceName_Opaque(t *testing.T) {
-	const room, secret = "abcd", "efgjkm"
-	got := serviceName(room, secret)
+	const room = "abcd"
+	got := serviceName(room)
 	if !strings.HasPrefix(got, "fsend-") || !strings.HasSuffix(got, ".local") {
 		t.Errorf("serviceName = %q, want fsend-<hex>.local", got)
 	}
-	if strings.Contains(got, room) || strings.Contains(got, secret) || strings.Contains(got, "defgjkm") {
-		t.Errorf("serviceName(%q, %q) = %q leaks code material", room, secret, got)
+	if strings.Contains(got, room) {
+		t.Errorf("serviceName(%q) = %q leaks the literal room", room, got)
 	}
-	if got != serviceName(room, secret) {
+	if got != serviceName(room) {
 		t.Errorf("serviceName is not deterministic")
 	}
-	if sameRoom := serviceName(room, "efgjkh"); sameRoom == got {
-		t.Errorf("different secrets in the same room share the mDNS name %q", got)
-	}
-	if sameSecret := serviceName("abce", secret); sameSecret == got {
-		t.Errorf("different rooms with the same secret share the mDNS name %q", got)
+	if other := serviceName("abce"); other == got {
+		t.Errorf("different rooms share the mDNS name %q", got)
 	}
 }
 

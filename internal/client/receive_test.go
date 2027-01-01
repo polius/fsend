@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -106,12 +108,25 @@ func TestSessions_SwitchToResumeKeyOnce(t *testing.T) {
 
 func TestReceiverPairBudgetStopsAtCap(t *testing.T) {
 	var b receiverPairBudget
-	for i := 1; i < session.MaxPairAuthFailures; i++ {
-		if b.chargeFailure() {
-			t.Fatalf("failure %d exhausted the receiver budget", i)
-		}
+	var allowed atomic.Int32
+	var wg sync.WaitGroup
+	for range 100 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if b.allow() {
+				allowed.Add(1)
+			}
+		}()
 	}
-	if !b.chargeFailure() {
-		t.Fatalf("failure %d did not exhaust the receiver budget", session.MaxPairAuthFailures)
+	wg.Wait()
+	if got := allowed.Load(); got != session.MaxPairAuthFailures {
+		t.Fatalf("allowed %d attempts, want exactly %d", got, session.MaxPairAuthFailures)
+	}
+	if !b.exhausted() {
+		t.Fatal("budget not exhausted at the cap")
+	}
+	if b.allow() {
+		t.Fatal("budget allowed an attempt past the cap")
 	}
 }

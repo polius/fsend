@@ -286,10 +286,10 @@ machine, median of 3–5 runs (`/usr/bin/time -l`), re-measured on
 
 fsend's measured figure predates the 4-letter room split, which removed
 the share code's 8 MiB argon2id stretch from the server rendezvous path;
-LAN discovery still derives a memory-hard 8 MiB mDNS name/port from the
-full code (cached once per process) so the room is not leaked on the LAN
-([Security](security.md#share-codes)). LocalSend is a desktop app and
-wasn't measured.
+LAN discovery derives an opaque fast room-derived mDNS name/port with no
+PAKE-secret verifier; the 18-bit room space is enumerable, like the server's
+room ID ([Security](security.md#share-codes)). LocalSend is a desktop app
+and wasn't measured.
 
 ## Trade-offs
 

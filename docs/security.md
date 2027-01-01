@@ -77,7 +77,7 @@ attacker-chosen-seed term leaves roughly 104-bit quantum security for
 composed with OQUAKE over ML-BUA-sKEM-1024. OQUAKE keeps the PAKE
 post-quantum even if X25519 falls, so an active quantum attacker cannot
 test guesses offline against the OQUAKE component. The sender's and
-receiver's 20-guess caps bound one side's online guessing budget to
+receiver's 20-attempt caps bound one side's online guessing budget to
 20 / 23^6 ≈ 1.35×10^-7 per pairing attempt; the four-letter room provides
 collision-resistant rendezvous space, not secret entropy.
 
@@ -124,7 +124,7 @@ outbound call at all.
 | File contents, names, sizes, hashes | Never |
 | Device names | Never |
 | The share code's 6-letter PAKE secret | Never |
-| Opaque room ID derived from the 4-letter room | Yes, in signaling/memory while a sender waits; never in URL paths or the mDNS name. Literal room is not sent. Not secret: 18-bit room space |
+| Opaque room ID derived from the 4-letter room | Yes, in signaling/memory while a sender waits; never literal in URL paths or the mDNS name (LAN uses a separate room-only hash). Literal room is not sent. Not secret: 18-bit room space |
 | `--password` | Never |
 | Session ID, ICE credentials, role tokens | Yes, in memory, while the session lasts |
 | Your public IP | Yes, in memory. Not logged by default. |
@@ -167,30 +167,32 @@ A code like `abc-defg-jkm` has about **45 bits**: ten letters from a
   secret and never reaches the server. The server has no verifier for
   it, so it cannot mount an offline attack or impersonate a peer without
   an online PAKE guess. A malicious server can return fake candidates, so
-  the receiver also caps failed candidate PAKE trials.
-- **LAN discovery does not reveal the room.** The mDNS name and LAN port
-  are derived from `room + secret` with Argon2id (8 MiB, 5 passes, cached
-  once per code). A passive LAN observer sees an opaque `fsend-<hex>.local`
-  name and a port, not the room or secret; the name is still an offline
-  verifier for the full code, so brute-forcing it costs ~2^45 memory-hard
-  Argon2id guesses. An observer who already knows the room (the room ID
-  is invertible, though the server does not see the LAN name) has only
-  the six-letter secret left, ~2^27 Argon2id guesses, if they also capture
-  the multicast name. Different secrets in the same room get different
-  names, so LAN discovery is collision-free across codes by name; the
-  1,000-port range still has a 1-in-1,000 port collision, which falls
-  back to the server path.
+  the receiver also caps its candidate PAKE handshakes.
+- **LAN discovery does not expose the secret.** The mDNS name and LAN port
+  are derived from the 4-letter room with a fast domain-separated SHA-256,
+  never from the PAKE secret. A passive LAN observer sees an opaque
+  `fsend-<hex>.local` name and port; the 18-bit room space is enumerable,
+  so this is mailbox/prefix hygiene, not secrecy, but it is not an offline
+  verifier for the six-letter secret. Different rooms get different names.
+  Senders sharing a room share the name and deterministic LAN port, so one
+  gets the LAN shortcut and the others fall back to the server (the
+  1,000-port range also has a 1-in-1,000 cross-room port collision, which
+  falls back the same way). `--local` with two senders in one room can
+  only reach the one that holds the port; use the server path or a fresh
+  code for that collision.
 - **Candidate trials handle collisions.** A receiver asks for a room's
   candidate list (bounded by `FSEND_SERVER_MAX_WAITERS_PER_ROOM`, default
   16, shuffled, and capped client-side at 64 per lookup) and tries its
-  secret, hedging a slow candidate after 1.5s (at most four concurrent
-  trials; each trial is capped at 25s and a trial pass at 50s). A wrong
+  secret, hedging a slow candidate after 1.5s (at most eight concurrent
+  trials; each trial is capped at 25s and a trial pass at 90s, enough to
+  scan a default 16-slot room even if every candidate stalls). A wrong
   candidate fails PAKE, is released back into the room, and its sender
   keeps waiting; a pair removes that sender from the room tentatively, and
   the sender confirms PAKE to keep it out. A tentative pairing that never
   confirms expires back into the room after 45 seconds, so a stalled
-  receiver can't hide a sender. Receiver candidate trials are capped at
-  the same 20 PAKE failures as the sender. At 1,000,000 concurrent
+  receiver can't hide a sender. The receiver starts at most 20 candidate
+  PAKE handshakes per receive attempt, reserving each before Dial so
+  hedged concurrency cannot overshoot. At 1,000,000 concurrent
   senders the average is about 1.8 wrong-candidate attempts per join. The
   4-letter room space stays comfortable at roughly a million concurrent
   senders (the default global session cap is 100,000); around ten million
@@ -212,17 +214,19 @@ A code like `abc-defg-jkm` has about **45 bits**: ten letters from a
   minute, and 100,000 active sessions globally. Every limit can be raised or
   disabled (`0`) by the operator. It trusts `X-Forwarded-For` only from proxies in
   `FSEND_SERVER_TRUSTED_PROXIES`.
-- **The sender's failure budget is per code and never resets.** The
-  sender counts every failed PAKE it sees for the code — from the local
-  listener or a candidate paired through the server. After 8 failures it
-  warns and keeps waiting; at 20 failures it stops the pairing round
-  (`E046`) and the code is dead. A reconnect, listener restart,
-  re-announcement, or releasing a wrong candidate does not reset the
-  count; it lives on the send session, keyed by the six-letter secret,
+- **The sender's attempt budget is per code and never resets.** The
+  sender reserves each PAKE confirmation check before evaluating it — from
+  the local listener or a candidate paired through the server — so at most
+  20 guesses are evaluated even when handshakes run concurrently. After 8
+  failed PAKEs it warns and keeps waiting; once 20 failures are charged —
+  or a 21st evaluation is blocked — it stops the pairing round (`E046`) and
+  the code is dead. A reconnect, listener
+  restart, re-announcement, or releasing a wrong candidate does not reset
+  the count; it lives on the send session, keyed by the six-letter secret,
   not the connection or the client IP. Version and group mismatches are
-  not guesses and are not counted. The receiver separately caps failed
-  candidate PAKEs at 20 per receive attempt. A full budget against one
-  side gives worst-case online guess probability
+  not guesses and are not counted. The receiver separately starts at most
+  20 candidate PAKE handshakes per receive attempt. A full budget against
+  one side gives worst-case online guess probability
   20 / 23^6 ≈ 1.35×10^-7; the same secret attacked from both sides is
   bounded by roughly twice that (~2.7×10^-7).
 - **Not the encryption key.** The code drives the PAKE; the optional
@@ -236,7 +240,7 @@ keeps the literal prefix out of memory/logs/URLs), and someone who knows a
 room can ask the server for its candidate session IDs/ICE credentials
 (rate-limited) or try to pair candidates. They still lack
 the 6-letter PAKE secret, and each guess is an online PAKE failure
-bounded by the sender's and receiver's 20-guess caps and the server's
+bounded by the sender's and receiver's 20-attempt caps and the server's
 per-IP/per-room limits. A wrong candidate also burns one of the sender's
 20 attempts, so an attacker in the same room can burn availability
 (forcing a new code) but cannot buy more guesses or kill the sender before
@@ -244,9 +248,9 @@ the cap; a 45-second tentative lease bounds one stalled pairing (an
 attacker who can pair candidates repeatedly can still burn availability,
 as above). The server stores only room IDs
 and sessions in memory; there is no offline verifier for the full code. A
-passive mDNS observer sees an opaque memory-hard name and the sender's
-IP/activity, but neither the room nor the secret; on-link answer
-filtering drops answers pointing off-link.
+passive mDNS observer sees an opaque room-derived name (the 18-bit room
+space is enumerable), the sender's IP, and activity, but no verifier for the
+PAKE secret; on-link answer filtering drops answers pointing off-link.
 
 ## Local-only transfers
 

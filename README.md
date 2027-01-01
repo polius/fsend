@@ -209,9 +209,9 @@ Peak memory sending one 1 GiB file (sender / receiver):
 
 fsend's measured figure predates the 4-letter room split, which removed
 the share code's Argon2id stretch from the server rendezvous and slot path.
-LAN discovery still derives a memory-hard 8 MiB mDNS name/port from the
-full code (cached once per process) so the room is not broadcast in
-plaintext. All rows were re-measured on 14 December 2026 on an Apple M5 Pro
+LAN discovery derives an opaque fast room-derived mDNS name/port with no
+PAKE-secret verifier; the 18-bit room space is enumerable, like the server's
+room ID. All rows were re-measured on 14 December 2026 on an Apple M5 Pro
 (the shaped rows in a Linux arm64 container with tc netem).
 
 </details>
@@ -259,9 +259,10 @@ Prefer reading? See <a href="docs/architecture.md">Architecture</a>.</em></p>
   last six characters of the code) to the TLS session; the first four
   letters are the room, represented to the server by an opaque SHA-256
   room ID (log/prefix hygiene, not secrecy). LAN discovery derives an opaque
-  memory-hard mDNS name from the full code, not the room. The sender warns
-  after 8 failed PAKE attempts and stops the code at 20 (worst-case guess
-  chance ~1.35×10⁻⁷); the receiver applies the same trial cap. The optional `--password` is a 256-bit PSK
+  room-derived mDNS name with no PAKE-secret verifier. The sender warns
+  after 8 failed PAKE attempts and caps the code at 20 evaluated guesses
+  (worst-case guess chance ~1.35×10⁻⁷); the receiver caps candidate
+  handshakes at 20 too. The optional `--password` is a 256-bit PSK
   (Argon2id + HMAC) and an independent second factor.
 - **Local-only:** `--local` skips the pairing server, relay, and update
   check; only local discovery and the direct LAN connection remain.

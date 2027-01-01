@@ -270,12 +270,22 @@ func WithPeerFilter(allow func(net.Addr) bool) ListenOption {
 	return func(l *Listener) { l.allow = allow }
 }
 
+// WithAttemptLimiter installs a guard called immediately before a sender
+// evaluates a peer's well-formed PAKE confirmation message. It receives the
+// listener's secret for that handshake; false rejects the attempt without
+// evaluating it. A nil guard disables the limit. Used to make the per-code
+// attempt cap strict even when several handshakes are in flight.
+func WithAttemptLimiter(allow func(secret string) bool) ListenOption {
+	return func(l *Listener) { l.allowAttempt = allow }
+}
+
 // Listener wraps a quic.Listener and runs the PAKE handshake for each
 // inbound connection in its own goroutine, bounded by HandshakeTimeout:
 // a stalling impostor can't block the real receiver queued behind it.
 type Listener struct {
-	ln    *quic.Listener
-	allow func(net.Addr) bool // nil admits every peer
+	ln           *quic.Listener
+	allow        func(net.Addr) bool      // nil admits every peer
+	allowAttempt func(secret string) bool // nil leaves PAKE attempts uncapped
 
 	mu        sync.Mutex
 	secret    string
@@ -322,6 +332,16 @@ func (l *Listener) currentSecret() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.secret
+}
+
+// attemptGuard returns the per-handshake PAKE attempt guard, or nil when no
+// limiter is installed. The secret is captured once so a later SetSecret
+// does not change which budget this handshake debits.
+func (l *Listener) attemptGuard(secret string) func() bool {
+	if l == nil || l.allowAttempt == nil {
+		return nil
+	}
+	return func() bool { return l.allowAttempt(secret) }
 }
 
 // Close stops listening and abandons pending handshakes.
@@ -482,7 +502,7 @@ func (l *Listener) senderHandshake(ctx context.Context, c *quic.Conn, secret str
 	// can't pin this side until the 30s QUIC idle timeout. Cleared on
 	// success so the transfer's own control reads are not capped.
 	_ = ctrl.SetReadDeadline(time.Now().Add(HandshakeTimeout))
-	binding, err := authenticatePeer(c.ConnectionState().TLS, ctrl, secret, roleSender)
+	binding, err := authenticatePeer(c.ConnectionState().TLS, ctrl, secret, roleSender, l.attemptGuard(secret))
 	if err != nil {
 		return nil, err
 	}
@@ -599,7 +619,7 @@ func ReceiverHandshakeOver(ctx context.Context, tr *quic.Transport, c *quic.Conn
 	}
 	// Bound the handshake reads (see SenderHandshake); cleared on success.
 	_ = ctrl.SetReadDeadline(time.Now().Add(HandshakeTimeout))
-	binding, err := authenticatePeer(c.ConnectionState().TLS, ctrl, secret, roleReceiver)
+	binding, err := authenticatePeer(c.ConnectionState().TLS, ctrl, secret, roleReceiver, nil)
 	if err != nil {
 		return nil, err
 	}

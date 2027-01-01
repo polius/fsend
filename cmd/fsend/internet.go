@@ -73,7 +73,7 @@ func validateRelayAddr(relayAddr, serverHost string) error {
 }
 
 func listenLANWithRetry(ctx context.Context, port int, secret string) (*quicconn.Listener, error) {
-	return client.ListenLANWithRetry(ctx, port, secret)
+	return client.ListenLANWithRetry(ctx, port, secret, nil)
 }
 
 func clientPathMode(f *flags) client.PathMode {

@@ -565,11 +565,16 @@ func runTransferLoop(ctx context.Context, req SendRequest, hooks SendHooks, path
 }
 
 // ListenLANWithRetry binds the deterministic LAN port, adding the TCP route
-// when free and retrying briefly while a previous listener drains.
-func ListenLANWithRetry(ctx context.Context, port int, secret string) (*quicconn.Listener, error) {
+// when free and retrying briefly while a previous listener drains. A non-nil
+// budget installs the strict PAKE attempt limiter on the listener.
+func ListenLANWithRetry(ctx context.Context, port int, secret string, budget *session.Budget) (*quicconn.Listener, error) {
+	opts := []quicconn.ListenOption{quicconn.WithPeerFilter(landisc.LocalPeer)}
+	if budget != nil {
+		opts = append(opts, quicconn.WithAttemptLimiter(budget.AllowAttempt))
+	}
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		ln, err := quicconn.ListenAddr(":"+strconv.Itoa(port), secret, quicconn.WithPeerFilter(landisc.LocalPeer))
+		ln, err := quicconn.ListenAddr(":"+strconv.Itoa(port), secret, opts...)
 		if err == nil {
 			if tl, terr := net.Listen("tcp", ":"+strconv.Itoa(port)); terr == nil {
 				if terr := ln.ServeTCP(tl); terr != nil {
@@ -590,12 +595,12 @@ func ListenLANWithRetry(ctx context.Context, port int, secret string) (*quicconn
 }
 
 func pairLAN(ctx context.Context, key resume.Key, budget *session.Budget, req SendRequest) (*lanPairing, error) {
-	port := landisc.PortFor(key.Rendezvous, key.Secret)
-	ln, err := ListenLANWithRetry(ctx, port, key.Secret)
+	port := landisc.PortFor(key.Rendezvous)
+	ln, err := ListenLANWithRetry(ctx, port, key.Secret, budget)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", fserrors.ErrLANListenerFailed, err)
 	}
-	mdnsConn, err := landisc.Announce(key.Rendezvous, key.Secret, nil)
+	mdnsConn, err := landisc.Announce(key.Rendezvous, nil)
 	if err != nil {
 		_ = ln.Close()
 		return nil, fmt.Errorf("%w: mDNS announce: %v", fserrors.ErrLANListenerFailed, err)

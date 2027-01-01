@@ -47,7 +47,11 @@ func AcceptSenderQUICWith(ctx context.Context, pc net.PacketConn, secret string,
 		_ = pc.Close()
 		return nil, nil, nil, fmt.Errorf("QUIC listen: %w", err)
 	}
-	ln := quicconn.NewListener(qln, secret)
+	var listenOpts []quicconn.ListenOption
+	if budget != nil {
+		listenOpts = append(listenOpts, quicconn.WithAttemptLimiter(budget.AllowAttempt))
+	}
+	ln := quicconn.NewListener(qln, secret, listenOpts...)
 	teardown := func() {
 		_ = ln.Close()
 		_ = tr.Close()

@@ -129,8 +129,8 @@ mutually exclusive.
 
 ## LAN discovery and `LocalOnly`
 
-By default, `Send` announces an opaque, memory-hard mDNS name derived from
-the full code on the local network while also pairing through the configured
+By default, `Send` announces an opaque room-derived mDNS name (never the
+PAKE secret) on the local network while also pairing through the configured
 server; `Receive` probes the local network first and falls back to the
 server, then relay.
 

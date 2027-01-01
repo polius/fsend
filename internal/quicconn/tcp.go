@@ -821,7 +821,8 @@ func (l *Listener) tcpSenderHandshake(tc *tls.Conn) (res *AcceptResult, err erro
 		}
 	}()
 	_ = ctrl.SetReadDeadline(time.Now().Add(HandshakeTimeout))
-	binding, err := authenticatePeer(tc.ConnectionState(), ctrl, l.currentSecret(), roleSender)
+	secret := l.currentSecret()
+	binding, err := authenticatePeer(tc.ConnectionState(), ctrl, secret, roleSender, l.attemptGuard(secret))
 	if err != nil {
 		return nil, err
 	}
@@ -932,7 +933,7 @@ func DialTCP(ctx context.Context, addr, secret string, connectTimeout time.Durat
 		}
 	}()
 	_ = ctrl.SetReadDeadline(time.Now().Add(HandshakeTimeout))
-	binding, err := authenticatePeer(ctrlTLS.ConnectionState(), ctrl, secret, roleReceiver)
+	binding, err := authenticatePeer(ctrlTLS.ConnectionState(), ctrl, secret, roleReceiver, nil)
 	if err != nil {
 		return nil, err
 	}

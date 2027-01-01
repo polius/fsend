@@ -38,7 +38,7 @@ var (
 // stream. The receiver is the CPace initiator; the sender is the CPace
 // responder. OQUAKE's h in msg3 is the first wire-visible confirmation;
 // the sender answers with msg4 only after verifying it.
-func authenticatePeer(tlsState tls.ConnectionState, control io.ReadWriter, code string, r role) (binding []byte, err error) {
+func authenticatePeer(tlsState tls.ConnectionState, control io.ReadWriter, code string, r role, guard func() bool) (binding []byte, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			binding, err = nil, fmt.Errorf("%w: internal error: %v", fserrors.ErrPeerAuthFailed, p)
@@ -157,6 +157,9 @@ func authenticatePeer(tlsState tls.ConnectionState, control io.ReadWriter, code 
 	}
 	if len(wire3) != pakeMsg3Len {
 		return nil, fmt.Errorf("%w: %w: malformed msg3 (%d bytes)", fserrors.ErrPeerAuthFailed, ErrMalformedPake, len(wire3))
+	}
+	if guard != nil && !guard() {
+		return nil, fserrors.ErrTooManyPairingFailures
 	}
 	key, _, ok, err := cpaceoquake.ResponderFinish(st, wire3)
 	if err != nil {

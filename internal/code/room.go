@@ -12,16 +12,17 @@ import (
 //
 //   - Room: the first 4 letters. The client sends the server an opaque
 //     room ID derived from these letters (see RoomID), never the literal
-//     room; mDNS uses a separate memory-hard full-code name, so the room
-//     is not broadcast there either. 23^4 = 279,841 rooms (~18.1 bits).
+//     room; mDNS uses a separate opaque room-derived name (also without
+//     the secret), so neither the literal room nor a verifier for the
+//     secret is broadcast. 23^4 = 279,841 rooms (~18.1 bits).
 //   - Secret: the remaining 6 letters. It is the PAKE secret and never
 //     leaves the two devices. 23^6 = 148,035,889 secrets (~27.1 bits).
 //
-// The split removes the server-side offline verifier for the full code:
-// the server learns only the room ID, which has no PAKE value on its own,
-// and collisions in a room are resolved by trying candidates with the
-// secret. The room ID is log/prefix hygiene, not secrecy: its 18-bit
-// preimage space is trivially enumerable by the server.
+// The split removes the offline verifier for the full code: the server and
+// LAN observers learn only room-derived mailbox identifiers, which have no
+// PAKE value on their own, and collisions in a room are resolved by trying
+// candidates with the secret. Both room identifiers are log/prefix hygiene,
+// not secrecy: their 18-bit preimage space is trivially enumerable.
 const (
 	// RoomLength is the number of letters in a room key.
 	RoomLength = 4

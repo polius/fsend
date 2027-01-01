@@ -61,10 +61,12 @@ const (
 	// slow relay path; hedge starts the next candidate after 1.5s instead.
 	defaultCandidateTrialTimeout = 25 * time.Second
 	// defaultCandidatePhaseBudget bounds one candidate-trial pass, including
-	// hedging across a large/dead room list. The room-wait budget stays short
-	// for the common "no sender yet" case; a real candidate still gets the
-	// full path allowance.
-	defaultCandidatePhaseBudget = 50 * time.Second
+	// hedging across a large/dead room list. With eight concurrent trials of
+	// 25s each, 90s covers a full default 16-slot room even if every
+	// candidate stalls (plus the 1.5s hedge stagger and a scheduling margin).
+	// The room-wait budget stays short for the common "no sender yet" case;
+	// a real candidate still gets the full path allowance.
+	defaultCandidatePhaseBudget = 90 * time.Second
 	// defaultCandidateHedgeDelay starts the next untried candidate when the
 	// current one is slow. Fast PAKE failures advance immediately, so normal
 	// collisions stay sequential; a dead candidate cannot block the true
@@ -73,21 +75,35 @@ const (
 	defaultMaxRepairRounds     = 2
 )
 
-// receiverPairBudget caps failed PAKE trials against the receiver. The
-// sender already has the same per-code budget; without a receiver-side cap a
-// malicious pairing server could return endless fake candidates and use the
-// receiver as an online guessing oracle without ever touching the sender.
+// receiverPairBudget caps PAKE handshakes the receiver starts against room
+// candidates. The sender already has the same per-code budget; without a
+// receiver-side cap a malicious pairing server could return endless fake
+// candidates and use the receiver as an online guessing oracle without ever
+// touching the sender. Attempts are reserved before Dial so hedged
+// concurrency cannot overshoot the cap: at most MaxPairAuthFailures
+// handshakes start per receive attempt.
 type receiverPairBudget struct {
 	mu       sync.Mutex
-	failures int
+	attempts int
 }
 
-// chargeFailure records one failed PAKE and reports whether the budget is spent.
-func (b *receiverPairBudget) chargeFailure() bool {
+// allow reserves one candidate PAKE handshake, returning false once the cap
+// is spent.
+func (b *receiverPairBudget) allow() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.failures++
-	return b.failures >= session.MaxPairAuthFailures
+	if b.attempts >= session.MaxPairAuthFailures {
+		return false
+	}
+	b.attempts++
+	return true
+}
+
+// exhausted reports whether the attempt cap has been reached.
+func (b *receiverPairBudget) exhausted() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.attempts >= session.MaxPairAuthFailures
 }
 
 // RelayProbe identifies a relay allocation for eviction classification.
@@ -222,7 +238,7 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 		lanCh := make(chan session.LANResult, 1)
 		window := defaultLANQueryWindow
 		go func() {
-			q, err := landisc.Query(lanCtx, rendezvous, secret, window)
+			q, err := landisc.Query(lanCtx, rendezvous, window)
 			lanCh <- session.LANResult{Query: q, Err: err}
 		}()
 		if req.PathMode == PathLocal {
@@ -307,6 +323,9 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 		LAN:         race,
 		HedgeDelay:  defaultCandidateHedgeDelay,
 		Try: func(ctx context.Context, cand server.Candidate) (session.CandidateOutcome, error) {
+			if pairBudget.exhausted() {
+				return session.CandidateOutcome{}, fserrors.ErrTooManyPairingFailures
+			}
 			candCtx, cancel := context.WithTimeout(ctx, defaultCandidateTrialTimeout)
 			defer cancel()
 			joined, err := client.Pair(candCtx, cand.SessionID)
@@ -338,6 +357,11 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 				notePathErr(err)
 				return session.CandidateOutcome{}, nil
 			}
+			if !pairBudget.allow() {
+				link.Close()
+				releaseCandidate(client, joined)
+				return session.CandidateOutcome{}, fserrors.ErrTooManyPairingFailures
+			}
 			res, err := link.Dial(candCtx, secret)
 			if err != nil {
 				link.Close()
@@ -354,11 +378,11 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 				}
 				// A wrong candidate fails PAKE (ErrPeerAuthFailed) or times
 				// out unconfirmed. Remember it for this pass so we do not
-				// re-pair it, and charge the receiver-side guess budget too:
-				// a malicious server could otherwise use fake candidates to
-				// test secrets against the receiver indefinitely.
+				// re-pair it. The attempt was reserved before Dial, so a
+				// malicious server cannot use fake candidates to test secrets
+				// against the receiver past the cap.
 				if errors.Is(err, fserrors.ErrPeerAuthFailed) || errors.Is(err, quicconn.ErrUnconfirmed) {
-					if pairBudget.chargeFailure() {
+					if pairBudget.exhausted() {
 						return session.CandidateOutcome{}, fserrors.ErrTooManyPairingFailures
 					}
 					return session.CandidateOutcome{AuthFailed: true}, nil

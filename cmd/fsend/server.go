@@ -986,8 +986,8 @@ CONFIGURATION (environment variables — all optional)
     FSEND_SERVER_MAX_WAITERS_PER_ROOM Max waiting senders in one 4-letter
                                       room (candidate list bound). Default
                                       16 = cap; 0 = unlimited. Keep <= 20:
-                                      receivers cap 20 failed PAKE trials
-                                      and 64 candidates per lookup.
+                                      receivers cap 20 candidate PAKE
+                                      handshakes and 64 candidates/lookup.
     FSEND_SERVER_MAX_WAITING_SESSIONS Global active session cap. Default
                                       100000 = cap; 0 = unlimited.
     FSEND_SERVER_MAX_ROOM_JOINS_PER_MINUTE

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"runtime"
 	"strconv"
@@ -60,8 +59,8 @@ func TestProbeLANListener(t *testing.T) {
 
 // The range doctor names is the range senders derive their port from.
 func TestLANPortRangeMatchesSenders(t *testing.T) {
-	for i := range 8 {
-		if p := landisc.PortFor("abcd", fmt.Sprintf("sec%03d", i)); p < lanPortFirst || p > lanPortLast {
+	for _, room := range []string{"abcd", "abce", "zzzz", "aaaa", "efgm", "qrst", "wxyz", "jkmp"} {
+		if p := landisc.PortFor(room); p < lanPortFirst || p > lanPortLast {
 			t.Fatalf("a sender's port %d is outside %s", p, lanPorts)
 		}
 	}

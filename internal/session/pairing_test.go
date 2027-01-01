@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/polius/fsend/internal/fserrors"
@@ -68,6 +70,44 @@ func TestBudget_ResumeSecretNotCharged(t *testing.T) {
 
 // The password gate runs after pairing switched the session to its resume
 // key; its failures still charge the code budget.
+// Concurrent handshakes cannot overshoot the sender's attempt budget.
+func TestBudget_AllowAttemptStrictlyCapsConcurrent(t *testing.T) {
+	const secret = "efgjkm"
+	b := NewBudget(secret)
+	var allowed atomic.Int32
+	var wg sync.WaitGroup
+	for range 100 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if b.AllowAttempt(secret) {
+				allowed.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := allowed.Load(); got != MaxPairAuthFailures {
+		t.Fatalf("allowed %d attempts, want exactly %d", got, MaxPairAuthFailures)
+	}
+	if b.AllowAttempt(secret) {
+		t.Fatal("allowed an attempt past the cap")
+	}
+	if !b.AllowAttempt("resume-secret") {
+		t.Fatal("a resume-secret handshake was capped by the short code budget")
+	}
+}
+
+// The attempt limiter rejecting a handshake is terminal for the sender, not
+// a failed guess to absorb.
+func TestAcceptCounting_TerminalAttemptLimit(t *testing.T) {
+	const secret = "efgjkm"
+	err := fmt.Errorf("%w: %w", quicconn.ErrHandshakeFailed, fserrors.ErrTooManyPairingFailures)
+	_, got := AcceptCountingWith(context.Background(), &fakeAccepter{errs: []error{err}}, secret, NewBudget(secret), AcceptOptions{})
+	if !errors.Is(got, fserrors.ErrTooManyPairingFailures) {
+		t.Fatalf("AcceptCountingWith = %v, want ErrTooManyPairingFailures", got)
+	}
+}
+
 func TestBudget_FailPasswordCharges(t *testing.T) {
 	b := NewBudget("efgjkm")
 	for i := 1; i <= MaxPairAuthFailures; i++ {

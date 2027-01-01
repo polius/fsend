@@ -125,11 +125,11 @@ func blackholeAttempt(t *testing.T) blackholeRun {
 	if ip == nil || ip.IsLoopback() {
 		skipNoMulticast(t, "no LAN address to announce on (%v)", ip)
 	}
-	room, secret, err := codepkg.Split(code)
+	room, _, err := codepkg.Split(code)
 	if err != nil {
 		t.Fatalf("Split(%q): %v", code, err)
 	}
-	port := landisc.PortFor(room, secret)
+	port := landisc.PortFor(room)
 	pc, err := net.ListenUDP("udp", &net.UDPAddr{IP: ip, Port: port})
 	if err != nil {
 		t.Skipf("cannot bind blackhole port %d: %v", port, err)
@@ -143,7 +143,7 @@ func blackholeAttempt(t *testing.T) blackholeRun {
 			}
 		}
 	}()
-	mdnsConn, err := landisc.Announce(room, secret, ip)
+	mdnsConn, err := landisc.Announce(room, ip)
 	if err != nil {
 		skipNoMulticast(t, "mDNS announce unavailable: %v", err)
 	}

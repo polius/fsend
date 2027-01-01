@@ -419,6 +419,76 @@ func TestJoinRace_TerminalErrorDoesNotWaitForeverForLAN(t *testing.T) {
 	}
 }
 
+// A full default room of 16 stalled candidates must still reach the true
+// sender: the scan runs up to eight trials concurrently, so two waves fit
+// in the phase budget instead of four. This pins the concurrency floor
+// needed for a 16-slot room; four concurrent trials cannot get past the
+// first eight stalled candidates in the same window.
+func TestJoinRace_ScansSixteenStalledCandidates(t *testing.T) {
+	const candidates = 16
+	const needConcurrent = 8
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/join") {
+			w.Header().Set("Content-Type", "application/json")
+			list := make([]server.Candidate, candidates)
+			for i := range list {
+				list[i].SessionID = fmt.Sprintf("c%d", i)
+			}
+			_ = json.NewEncoder(w).Encode(server.JoinRoomResponse{Candidates: list})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer ts.Close()
+	gate := make(chan struct{})
+	reached := make(chan struct{}, 1)
+	var started atomic.Int32
+	done := make(chan error, 1)
+	go func() {
+		done <- JoinWithRetry(context.Background(), signaling.New(ts.URL, "test"), "abc-defg-jkm", JoinOptions{
+			Budget:      2 * time.Second,
+			TrialBudget: 2 * time.Second,
+			HedgeDelay:  2 * time.Millisecond,
+			Try: func(ctx context.Context, c server.Candidate) (CandidateOutcome, error) {
+				n := started.Add(1)
+				if n == needConcurrent {
+					select {
+					case reached <- struct{}{}:
+					default:
+					}
+				}
+				if c.SessionID == fmt.Sprintf("c%d", candidates-1) {
+					return CandidateOutcome{Matched: true}, nil
+				}
+				select {
+				case <-gate:
+					return CandidateOutcome{AuthFailed: true}, nil
+				case <-ctx.Done():
+					return CandidateOutcome{}, ctx.Err()
+				}
+			},
+		})
+	}()
+	select {
+	case <-reached:
+		close(gate)
+	case <-time.After(time.Second):
+		t.Fatalf("only %d candidates started; need %d concurrent for a 16-slot room",
+			started.Load(), needConcurrent)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("JoinWithRetry: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("scan did not reach the last candidate in a 16-slot room")
+	}
+	if got := started.Load(); got != candidates {
+		t.Fatalf("started %d candidates, want %d", got, candidates)
+	}
+}
+
 // A malicious or buggy server can repeat a session ID. It must be tried
 // once, not fanned out into duplicate Pair attempts.
 func TestJoinRace_DuplicatesOneCandidate(t *testing.T) {

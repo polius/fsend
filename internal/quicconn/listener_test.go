@@ -57,6 +57,54 @@ func TestListener_StalledPeerDoesNotBlockAccept(t *testing.T) {
 	}
 }
 
+// The attempt limiter is consulted immediately before a well-formed PAKE
+// response is evaluated, with the listener's secret, and a denial is a
+// terminal ErrTooManyPairingFailures rather than another absorbed guess.
+func TestListener_AttemptLimiterCapsEvaluations(t *testing.T) {
+	const secret = "abc-defg-hjk"
+	var grants, calls atomic.Int32
+	var wrongSecret atomic.Bool
+	ln, err := ListenAddr("127.0.0.1:0", secret, WithAttemptLimiter(func(s string) bool {
+		if s != secret {
+			wrongSecret.Store(true)
+		}
+		if calls.Add(1) > 1 {
+			return false
+		}
+		grants.Add(1)
+		return true
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	addr := ln.ln.Addr().String()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if _, err := Dial(ctx, addr, "wrong-secret-a"); err == nil {
+		t.Fatal("a wrong secret authenticated")
+	}
+	if _, err := ln.Accept(ctx); !errors.Is(err, fserrors.ErrPeerAuthFailed) {
+		t.Fatalf("first wrong attempt: Accept = %v, want ErrPeerAuthFailed", err)
+	}
+	if _, err := Dial(ctx, addr, "wrong-secret-b"); err == nil {
+		t.Fatal("a wrong secret authenticated past the limiter")
+	}
+	if _, err := ln.Accept(ctx); !errors.Is(err, fserrors.ErrTooManyPairingFailures) {
+		t.Fatalf("second wrong attempt: Accept = %v, want ErrTooManyPairingFailures", err)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Errorf("limiter calls = %d, want 2", got)
+	}
+	if got := grants.Load(); got != 1 {
+		t.Errorf("limiter grants = %d, want 1 (second denied)", got)
+	}
+	if wrongSecret.Load() {
+		t.Error("limiter saw a secret other than the listener's")
+	}
+}
+
 // A failed PAKE closes the connection on both ends instead of leaving it
 // alive on keepalives, and Accept reports it as an auth failure.
 func TestListener_FailedHandshakeClosesConn(t *testing.T) {

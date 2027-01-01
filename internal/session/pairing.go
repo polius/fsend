@@ -14,16 +14,18 @@ import (
 )
 
 // MaxPairAuthFailures is the hard per-code budget for failed PAKEs on the
-// sender. A code survives candidate collisions and typos until this cap;
-// then the listener is closed, the code is dead, and the user must start a
-// new transfer. It is not a rate limit and a reconnect cannot reset it.
+// sender and candidate PAKE handshakes on the receiver. A code survives
+// candidate collisions and typos until this cap; then the listener is closed,
+// the code is dead, and the user must start a new transfer. It is not a rate
+// limit and a reconnect cannot reset it.
 //
-// With a six-letter PAKE secret (23^6 ≈ 1.48×10^8, ~27.1 bits), 20 guesses
-// leave the worst-case per-code guess probability at
-// 20 / 23^6 ≈ 1.35×10^-7. Twenty is also just above the 15 other waiters a
-// default room (cap 16) can hold, and far above benign collisions: at
-// 1,000,000 concurrent senders the average is ~1.8 failed attempts and the
-// probability of reaching 20 is under 1e-14.
+// Both sides enforce the cap against attempts before evaluating/starting
+// them, so concurrent handshakes cannot overshoot it. With a six-letter PAKE
+// secret (23^6 ≈ 1.48×10^8, ~27.1 bits), 20 guesses leave the worst-case
+// per-code guess probability at 20 / 23^6 ≈ 1.35×10^-7. Twenty is also just
+// above the 15 other waiters a default room (cap 16) can hold, and far above
+// benign collisions: at 1,000,000 concurrent senders the average is ~1.8
+// failed attempts and the probability of reaching 20 is under 1e-14.
 const MaxPairAuthFailures = 20
 
 // PairWarningThreshold is the failed-attempt count at which the sender
@@ -47,11 +49,12 @@ const PairWarningThreshold = 8
 // receiver pairs a candidate, and that candidate's trial charges the
 // budget the same way.
 type Budget struct {
-	mu     sync.Mutex
-	key    string
-	fails  int
-	warned bool
-	warnFn func(int)
+	mu       sync.Mutex
+	key      string
+	fails    int
+	attempts int
+	warned   bool
+	warnFn   func(int)
 }
 
 // NewBudget returns the PAKE failure budget for secret.
@@ -66,6 +69,27 @@ func (b *Budget) SetWarn(fn func(int)) {
 	b.mu.Lock()
 	b.warnFn = fn
 	b.mu.Unlock()
+}
+
+// AllowAttempt reserves one sender-side PAKE confirmation check for key. It
+// is called immediately before the sender evaluates a well-formed peer PAKE
+// message, so stalled or early-closing connections do not spend the budget
+// and concurrent in-flight handshakes cannot exceed MaxPairAuthFailures. A
+// listener running on the full-strength resume secret is uncapped.
+func (b *Budget) AllowAttempt(key string) bool {
+	if b == nil {
+		return true
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if key != b.key {
+		return true
+	}
+	if b.attempts >= MaxPairAuthFailures {
+		return false
+	}
+	b.attempts++
+	return true
 }
 
 // ChargeResult describes one charged PAKE failure.
@@ -175,6 +199,9 @@ func AcceptCountingWith(ctx context.Context, ln Accepter, key string, budget *Bu
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if errors.Is(err, fserrors.ErrTooManyPairingFailures) {
+			return nil, err
 		}
 		if !errors.Is(err, quicconn.ErrHandshakeFailed) {
 			return nil, err

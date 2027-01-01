@@ -6,8 +6,8 @@
 // Entropy: log2(23^10) ≈ 45 bits. The code is split into a 4-letter room
 // (sent to the pairing server only as an opaque SHA-256 room ID) and a
 // 6-letter PAKE secret that never leaves the two devices; LAN mDNS publishes
-// only an opaque memory-hard name derived from the full room+secret. See
-// room.go.
+// only an opaque room-derived name (a fast hash of the room, never the
+// secret). See room.go.
 package code
 
 import (
