@@ -397,6 +397,60 @@ func TestJoinRace_LANWinsDuringSlowCandidateTrial(t *testing.T) {
 	}
 }
 
+// A terminal server error with a silent LAN channel must still return
+// within the join budget, not block until the caller's context ends.
+func TestJoinRace_TerminalErrorDoesNotWaitForeverForLAN(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer ts.Close()
+	lan := make(chan LANResult) // never delivers
+	start := time.Now()
+	_, err := JoinRace(context.Background(), signaling.New(ts.URL, "test"), "abc-defg-jkm", JoinOptions{
+		Budget: 150 * time.Millisecond,
+		LAN:    lan,
+		Try:    matchTrue,
+	})
+	if !errors.Is(err, fserrors.ErrRateLimited) {
+		t.Fatalf("JoinRace = %v, want ErrRateLimited", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("JoinRace took %v with a silent LAN channel", elapsed)
+	}
+}
+
+// A malicious or buggy server can repeat a session ID. It must be tried
+// once, not fanned out into duplicate Pair attempts.
+func TestJoinRace_DuplicatesOneCandidate(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/join") {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(server.JoinRoomResponse{
+				Candidates: []server.Candidate{{SessionID: "same"}, {SessionID: "same"}, {SessionID: "same"}},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer ts.Close()
+	var tries atomic.Int32
+	_, err := JoinRace(context.Background(), signaling.New(ts.URL, "test"), "abc-defg-jkm", JoinOptions{
+		Budget:     2 * time.Second,
+		HedgeDelay: 5 * time.Millisecond,
+		Try: func(ctx context.Context, _ server.Candidate) (CandidateOutcome, error) {
+			tries.Add(1)
+			time.Sleep(30 * time.Millisecond)
+			return CandidateOutcome{Matched: true}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("JoinRace: %v", err)
+	}
+	if got := tries.Load(); got != 1 {
+		t.Fatalf("candidate tried %d times, want 1", got)
+	}
+}
+
 func TestJoinRace_UnreachableServerWaitsForLAN(t *testing.T) {
 	lan := make(chan LANResult, 1)
 	hit := &landisc.QueryResult{IP: net.IPv4(127, 0, 0, 1), Port: 50001}

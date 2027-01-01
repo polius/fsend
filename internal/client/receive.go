@@ -105,7 +105,6 @@ type Link struct {
 	Close   func()
 	Relay   *RelayProbe
 	LAN     bool
-	Leave   func()
 	Release func()
 }
 
@@ -185,9 +184,6 @@ func Receive(ctx context.Context, req ReceiveRequest) error {
 			req.Hooks.OnPhase(PhaseChecking)
 		}
 		err = receiveOver(ctx, req, rs, link, round < maxRounds)
-		if err != nil && !rs.resumed && link.Leave != nil {
-			link.Leave()
-		}
 		if link.Close != nil {
 			link.Close()
 		}
@@ -214,6 +210,10 @@ func Receive(ctx context.Context, req ReceiveRequest) error {
 }
 
 func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionState) (*Link, error) {
+	// rs.key is replaced by rs.paired once a transfer succeeds. Trials and
+	// the LAN query run in goroutines that can outlive this call, so read
+	// the key once here instead of racing with that update.
+	rendezvous, secret := rs.key.Rendezvous, rs.key.Secret
 	var race <-chan session.LANResult
 	var cancelLAN = func() {}
 	if req.PathMode == PathLocal || !req.DisableLAN {
@@ -222,7 +222,7 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 		lanCh := make(chan session.LANResult, 1)
 		window := defaultLANQueryWindow
 		go func() {
-			q, err := landisc.Query(lanCtx, rs.key.Rendezvous, rs.key.Secret, window)
+			q, err := landisc.Query(lanCtx, rendezvous, secret, window)
 			lanCh <- session.LANResult{Query: q, Err: err}
 		}()
 		if req.PathMode == PathLocal {
@@ -299,8 +299,6 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 		}
 		if m.Release != nil {
 			m.Release()
-		} else if m.Leave != nil {
-			m.Leave()
 		}
 	}
 	opts := session.JoinOptions{
@@ -340,7 +338,7 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 				notePathErr(err)
 				return session.CandidateOutcome{}, nil
 			}
-			res, err := link.Dial(candCtx, rs.key.Secret)
+			res, err := link.Dial(candCtx, secret)
 			if err != nil {
 				link.Close()
 				releaseCandidate(client, joined)
@@ -375,7 +373,6 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 				return session.CandidateOutcome{}, ctx.Err()
 			}
 			link.First = res
-			link.Leave = func() { leaveSession(client, joined, req) }
 			link.Release = func() { releaseCandidate(client, joined) }
 			trialMu.Lock()
 			if matched == nil {
@@ -402,7 +399,7 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 		},
 	}
 	for {
-		lanHit, err := session.JoinRace(ctx, client, rs.key.Rendezvous, opts)
+		lanHit, err := session.JoinRace(ctx, client, rendezvous, opts)
 		if lanHit != nil {
 			discardMatched()
 			cancelLAN()
@@ -551,12 +548,6 @@ func linkViaInternet(ctx context.Context, req ReceiveRequest, client *signaling.
 			_ = pc.Close()
 		},
 	}, nil
-}
-
-func leaveSession(client *signaling.Client, joined *server.JoinSessionResponse, req ReceiveRequest) {
-	ctx, cancel := context.WithTimeout(context.Background(), defaultSessionDeleteTimeout)
-	defer cancel()
-	_ = client.Delete(ctx, joined.SessionID, joined.RoleToken)
 }
 
 func receiveOver(ctx context.Context, req ReceiveRequest, rs *recvSessionState, link *Link, canRediscover bool) error {

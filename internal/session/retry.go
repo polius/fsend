@@ -368,9 +368,19 @@ func JoinRace(ctx context.Context, client *signaling.Client, rendezvous string, 
 				if opts.Try == nil {
 					return nil, errors.New("session: JoinRace called without a candidate trial")
 				}
-				if len(candidates) > maxCandidatesPerLookup {
-					candidates = candidates[:maxCandidatesPerLookup]
+				seen := make(map[string]struct{}, min(len(candidates), maxCandidatesPerLookup))
+				unique := make([]server.Candidate, 0, min(len(candidates), maxCandidatesPerLookup))
+				for _, cand := range candidates {
+					if _, ok := seen[cand.SessionID]; ok {
+						continue
+					}
+					seen[cand.SessionID] = struct{}{}
+					unique = append(unique, cand)
+					if len(unique) == maxCandidatesPerLookup {
+						break
+					}
 				}
+				candidates = unique
 				trialCtx, trialCancel := context.WithTimeout(ctx, trialBudget)
 				matched, lanRes, terr := tryCandidates(trialCtx, candidates, failed, opts, &lan)
 				trialCancel()
@@ -408,13 +418,23 @@ func JoinRace(ctx context.Context, client *signaling.Client, rendezvous string, 
 		}
 		retryable := !throttled && errors.Is(err, fserrors.ErrCodeNotFound)
 		if trialExhausted || !retryable || time.Now().After(deadline) {
+			if q := lanHit(); q != nil {
+				return q, nil
+			}
 			if lan != nil && ctx.Err() == nil {
-				select {
-				case r := <-lan:
-					if r.Err == nil && r.Query != nil {
-						return r.Query, nil
+				if remain := time.Until(deadline); remain > 0 {
+					timer := time.NewTimer(remain)
+					select {
+					case r := <-lan:
+						lan = nil
+						timer.Stop()
+						if r.Err == nil && r.Query != nil {
+							return r.Query, nil
+						}
+					case <-ctx.Done():
+						timer.Stop()
+					case <-timer.C:
 					}
-				case <-ctx.Done():
 				}
 			}
 			return nil, err

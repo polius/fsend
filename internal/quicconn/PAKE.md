@@ -12,7 +12,7 @@ risk are recorded in the release notes.
 |---|---|
 | suite tag | `'Q'` (the old CPace flow uses `'C'`) |
 | suite version | 1 |
-| wire protocol | `0x04` (hard cut; no protocol 3 peer) |
+| wire protocol | `0x05` (hard cut; no protocol 4 peer) |
 | exporter label | `EXPORTER-fsend-channel-binding-v4` |
 | public context | `cpaceoquake.EncodePublicContext(exporter, "fsend receiver", "fsend sender")` |
 | msg1 | 34 bytes: `'Q'`, 1, `Ya` |

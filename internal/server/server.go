@@ -943,6 +943,14 @@ func (s *Server) pairSession(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	sess, ok := s.sessions[id]
 	if !ok {
+		// Probe rejections share the per-IP budget so an unknown session
+		// ID cannot be used as a free existence oracle.
+		if !s.allowNewSessionLocked(clientIP, now) {
+			s.mu.Unlock()
+			s.met.rejRate.Add(1)
+			writeJSONError(w, http.StatusTooManyRequests, "rate limit hit")
+			return
+		}
 		s.mu.Unlock()
 		writeJSONError(w, http.StatusNotFound, "code not found")
 		return

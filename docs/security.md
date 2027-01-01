@@ -173,7 +173,10 @@ A code like `abc-defg-jkm` has about **45 bits**: ten letters from a
   once per code). A passive LAN observer sees an opaque `fsend-<hex>.local`
   name and a port, not the room or secret; the name is still an offline
   verifier for the full code, so brute-forcing it costs ~2^45 memory-hard
-  Argon2id guesses. Different secrets in the same room get different
+  Argon2id guesses. An observer who already knows the room (the room ID
+  is invertible, though the server does not see the LAN name) has only
+  the six-letter secret left, ~2^27 Argon2id guesses, if they also capture
+  the multicast name. Different secrets in the same room get different
   names, so LAN discovery is collision-free across codes by name; the
   1,000-port range still has a 1-in-1,000 port collision, which falls
   back to the server path.

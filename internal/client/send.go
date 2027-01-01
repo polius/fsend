@@ -138,16 +138,7 @@ func (s *senderSession) paired(binding []byte) resume.Key {
 }
 
 type senderRound struct {
-	key    resume.Key
-	resume bool
-	paired bool
-	mu     sync.Mutex
-}
-
-func (r *senderRound) consumeCode() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.paired && !r.resume
+	key resume.Key
 }
 
 type lanPairing struct {
@@ -309,8 +300,8 @@ func runSendRound(ctx context.Context, req SendRequest, hooks SendHooks, sess *s
 	defer cancelPair()
 
 	charge := func() bool { return sess.budget.FailPassword() }
-	key, resumed := sess.current()
-	roundInfo := &senderRound{key: key, resume: resumed}
+	key, _ := sess.current()
+	roundInfo := &senderRound{key: key}
 
 	lanCh := make(chan pairOutcome, 1)
 	serverCh := make(chan pairOutcome, 1)
@@ -480,9 +471,6 @@ func runSendRound(ctx context.Context, req SendRequest, hooks SendHooks, sess *s
 		return connpath.Info{}, pickFinalSendError(lanErr, serverErr)
 	}
 
-	roundInfo.mu.Lock()
-	roundInfo.paired = true
-	roundInfo.mu.Unlock()
 	newKey := sess.paired(winner.firstRes().Streams.Binding)
 	winner.listener().SetSecret(newKey.Secret)
 
@@ -635,9 +623,7 @@ func pairInternet(ctx context.Context, req SendRequest, round *senderRound, budg
 	if err != nil {
 		return nil, err
 	}
-	round.mu.Lock()
 	key := round.key
-	round.mu.Unlock()
 	for {
 		created, err := session.CreateWithRetry(ctx, client, key.Rendezvous, session.CreateOptions{
 			RetryTransient: onDown != nil,
@@ -650,11 +636,7 @@ func pairInternet(ctx context.Context, req SendRequest, round *senderRound, budg
 		endSession := func() {
 			cctx, cancel := context.WithTimeout(context.Background(), defaultSessionDeleteTimeout)
 			defer cancel()
-			if round.consumeCode() {
-				_ = client.Consume(cctx, created.SessionID, created.RoleToken)
-			} else {
-				_ = client.Delete(cctx, created.SessionID, created.RoleToken)
-			}
+			_ = client.Delete(cctx, created.SessionID, created.RoleToken)
 		}
 		releasePairing := func(pairID string) {
 			rctx, cancel := context.WithTimeout(context.Background(), defaultSessionDeleteTimeout)

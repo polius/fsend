@@ -409,6 +409,25 @@ func TestEvict_TentativeExpiryRequeuesAndReleasesReceiver(t *testing.T) {
 	}
 }
 
+// Unknown-session pair probes must consume the per-IP budget like /wait
+// and /state, so they cannot be used as a free existence oracle.
+func TestPair_UnknownSessionIsRateLimited(t *testing.T) {
+	s := New(Config{ServerVersion: "0.0.0-test", MaxNewSessionsPerMin: 1})
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	post := func() int {
+		resp := postJSON(t, srv.URL+"/v1/session/unknown-session-id/pair", JoinSessionRequest{ClientVersion: "test", Nonce: "n1"})
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	if got := post(); got != http.StatusNotFound {
+		t.Fatalf("first unknown pair = %d, want 404", got)
+	}
+	if got := post(); got != http.StatusTooManyRequests {
+		t.Fatalf("second unknown pair = %d, want 429", got)
+	}
+}
+
 func TestRelease_ByPairNonce(t *testing.T) {
 	s := New(Config{ServerVersion: "0.0.0-test", TentativeTTL: time.Hour, MaxNewSessionsPerMin: 100})
 	srv := httptest.NewServer(s.Handler())

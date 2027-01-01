@@ -307,7 +307,8 @@ fsend is a command-line tool: one code, one receiver, by design.
 
 - **fsend:** this repository; see [architecture](architecture.md) and
   [security](security.md).
-- **croc** [v11.7.2](https://github.com/schollz/croc/tree/v11.7.2):
+- **croc** [v11.7.5](https://github.com/schollz/croc/tree/v11.7.5)
+  (room hashing; speed was measured on v11.7.2):
   `src/codephrase/codephrase.go` (word list, room hash),
   `src/croc/tailcat_negotiation.go` (128 MiB threshold),
   `src/croc/croc.go` (library entry points), `src/tcp/defaults.go`

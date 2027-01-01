@@ -359,14 +359,6 @@ func (c *Client) Delete(ctx context.Context, sessionID, roleToken string) error 
 	return c.do(ctx, http.MethodDelete, "/v1/session/"+sessionID, nil, nil, withAuth(roleToken))
 }
 
-// Consume ends a paired session. With room collisions there is no
-// room-level tombstone (a late receiver may still find another waiting
-// sender in the same room), so this is a plain Delete kept as a named
-// operation for callers that mark a used code.
-func (c *Client) Consume(ctx context.Context, sessionID, roleToken string) error {
-	return c.Delete(ctx, sessionID, roleToken)
-}
-
 // AllocateRelay asks the server for a relay token for this session.
 //
 // roleToken is the bearer credential the caller obtained from Create or

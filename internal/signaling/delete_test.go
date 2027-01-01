@@ -11,11 +11,11 @@ import (
 	"github.com/polius/fsend/internal/fserrors"
 )
 
-// With room collisions there is no room-level tombstone: consuming a
+// With room collisions there is no room-level tombstone: deleting a
 // session removes it, and a late receiver asking for the same room reads
 // as "no sender" (E002) unless another sender is still waiting in that
 // room.
-func TestClient_Consume_LateRoomLookupNotFound(t *testing.T) {
+func TestClient_Delete_LateRoomLookupNotFound(t *testing.T) {
 	url, _ := setupServer(t)
 	sender := New(url, "test")
 	ctx := context.Background()
@@ -24,8 +24,8 @@ func TestClient_Consume_LateRoomLookupNotFound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := sender.Consume(ctx, created.SessionID, created.RoleToken); err != nil {
-		t.Fatalf("Consume: %v", err)
+	if err := sender.Delete(ctx, created.SessionID, created.RoleToken); err != nil {
+		t.Fatalf("Delete: %v", err)
 	}
 	if _, err := New(url, "test").JoinRoom(ctx, created.Code); !errors.Is(err, fserrors.ErrCodeNotFound) {
 		t.Fatalf("late JoinRoom: got %v, want ErrCodeNotFound", err)
