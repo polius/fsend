@@ -37,8 +37,11 @@ Run the send again for a new code.
 
 ### Too old for the server (`E060`)
 
-Run `fsend --update` (or `brew update && brew upgrade polius/tap/fsend`). The other side needs a
-[compatible version](compatibility.md) too.
+The error tells you how this installation updates: `fsend --update` for a
+self-managed install, the Homebrew command for a Homebrew install, or the
+release page for a `.deb`/`.rpm`/`.apk` package. The other side needs a
+[compatible version](compatibility.md) too. (`fsend --update` itself refuses
+a managed install with the right command.)
 
 ### The server is too old (`E064`)
 

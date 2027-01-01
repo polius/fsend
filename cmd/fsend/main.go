@@ -171,6 +171,14 @@ func renderError(err error, debug bool) int {
 	if known && errorRole == "sender" {
 		entry = entry.ForSender()
 	}
+	if known {
+		switch {
+		case errors.Is(err, fserrors.ErrClientTooOld):
+			entry.Action = updateAction(false)
+		case errors.Is(err, fserrors.ErrIncompatibleVersion):
+			entry.Action = updateAction(true)
+		}
+	}
 
 	// Surface wrap context as a second line so users see WHY without
 	// having to enable --debug. Used for:
