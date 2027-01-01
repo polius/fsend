@@ -22,6 +22,7 @@ they work, what a server learns, and how fast they are
 | Default code strength | **80 bits** | ~38 bits² | 16 bits | n/a¹ | n/a |
 | Post-quantum encryption | ✓ | ~⁸ | ✗ | ✗ | ✗ |
 | Post-quantum authentication | ✓ | ~⁸ | ✗ | ✗ | ✗ |
+| PQ-only authentication (no classical fallback) | ✓ | ~⁸ | ✗ | ✗ | ✗ |
 | Optional end-to-end password | ✓ | ✗ | ✗ | ✗ | PIN only⁶ |
 | Online-guess protection | ✓ | ✓ | ✗ | n/a¹ | n/a |
 | Resume only by the original receiver | ✓ | ✗ | n/a | ✗ | n/a |
@@ -71,8 +72,10 @@ the PAKE is bound.
 
 | Property | **fsend** | **croc** |
 |---|:---:|:---:|
-| Signed Create/Join/signaling with per-epoch challenge and replay protection | ✓ | ✗ |
+| Signed Create/Join and signaling | ✓ | ✗ |
 | Code-derived signing identity; server slot is not a join credential | ✓ | ✗ |
+| Per-epoch Join challenge and signaling sequence replay protection | ✓ | ✗ |
+| Resume only by the original receiver | ✓ | ✗ |
 | PQ authentication is the default | ✓ | ~⁹ |
 | PQ end-to-end encryption is the default | ✓ | ~⁹ |
 | No classical auth fallback | ✓ | ~⁹ |
