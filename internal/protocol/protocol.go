@@ -50,10 +50,9 @@ func LP(x []byte) []byte {
 	if len(x) > MaxFieldBytes {
 		panic(fmt.Sprintf("protocol: length-prefixed field too large: %d bytes", len(x)))
 	}
-	out := make([]byte, 4+len(x))
-	binary.BigEndian.PutUint32(out[:4], uint32(len(x))) //nolint:gosec // guarded by MaxFieldBytes
-	copy(out[4:], x)
-	return out
+	out := make([]byte, 4)
+	binary.BigEndian.PutUint32(out, uint32(len(x))) //nolint:gosec // guarded by MaxFieldBytes
+	return append(out, x...)
 }
 
 // U64 returns uint64_be(n).
