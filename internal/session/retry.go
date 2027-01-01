@@ -85,6 +85,7 @@ func CreateWithRetry(ctx context.Context, client *signaling.Client, key resume.K
 		if !opts.RetryTransient ||
 			errors.Is(err, fserrors.ErrServerAuthRequired) ||
 			errors.Is(err, fserrors.ErrServerRetired) ||
+			errors.Is(err, fserrors.ErrServerTooOld) ||
 			errors.Is(err, fserrors.ErrClientTooOld) ||
 			errors.Is(err, fserrors.ErrCodeAlreadyClaimed) ||
 			errors.Is(err, fserrors.ErrPeerAuthFailed) {

@@ -77,3 +77,15 @@ func TestUpgradeActionMatchesInstallMethod(t *testing.T) {
 		})
 	}
 }
+
+func TestServerPairNotice_ServerTooOld(t *testing.T) {
+	got := serverPairNotice(fmt.Errorf("%w: x", fserrors.ErrServerTooOld))
+	for _, want := range []string{"server is too old", "Update the server", "fsend --connect"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("serverPairNotice(ErrServerTooOld) missing %q: %q", want, got)
+		}
+	}
+	if strings.Contains(got, "retrying") {
+		t.Errorf("server too old must not say retrying: %q", got)
+	}
+}

@@ -315,6 +315,30 @@ func TestCreateWithRetry_FailsFastWhenNotPersistent(t *testing.T) {
 	}
 }
 
+func TestCreateWithRetry_StopsOnServerTooOld(t *testing.T) {
+	var calls int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		// Old server: 4xx JSON error without X-Fsend-Protocol.
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"missing or malformed slot"}`))
+	}))
+	defer ts.Close()
+	var downs int32
+	_, err := CreateWithRetry(context.Background(), signaling.New(ts.URL, "test"), resume.CodeKey(testCode),
+		CreateOptions{RetryTransient: true, MaxDelay: 5 * time.Millisecond, OnDown: func(error) { atomic.AddInt32(&downs, 1) }})
+	if !errors.Is(err, fserrors.ErrServerTooOld) {
+		t.Fatalf("CreateWithRetry = %v, want ErrServerTooOld", err)
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Errorf("calls = %d, want 1 (no retries on old server)", got)
+	}
+	if got := atomic.LoadInt32(&downs); got != 0 {
+		t.Errorf("OnDown called %d times, want 0", got)
+	}
+}
+
 func TestWaitForReceiver_StopsOnPermanentErrorWithOnDown(t *testing.T) {
 	identity, err := code.Derive(testCode)
 	if err != nil {

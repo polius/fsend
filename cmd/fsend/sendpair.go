@@ -53,6 +53,8 @@ func serverPairNotice(err error) string {
 		head = "The server rate-limited this device; retrying"
 	case errors.Is(err, fserrors.ErrClientTooOld):
 		head, fix = "This fsend is too old for the server", updateFixSentence()
+	case errors.Is(err, fserrors.ErrServerTooOld):
+		head, fix = "The server is too old for this version of fsend", "Update the server, or switch with fsend --connect <host:port>. "
 	case errors.Is(err, fserrors.ErrServerCertUntrusted):
 		head = "The server's certificate isn't trusted (a Wi-Fi login page?); retrying"
 	}
