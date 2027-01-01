@@ -127,9 +127,7 @@ no password.
   status metadata only; no IP addresses, paths, codes, slots, tokens,
   signatures, bodies, or Authorization headers are logged at any level.
   Do not configure a reverse proxy to log request bodies or the
-  `Authorization` header either. Proxies must also pass `X-Fsend-Protocol`
-  through on requests and responses; stripping it makes clients report
-  `E064` or servers report `E060`.
+  `Authorization` header either.
 - **Backups:** nothing to back up. Keep the `caddy_data` volume, so
   Caddy doesn't have to request a new certificate.
 - **One server per domain.** Don't run two copies behind a load

@@ -242,9 +242,10 @@ func (s *Server) Handler() http.Handler {
 	return withSecurityHeaders(h)
 }
 
-// withProtocolHeader stamps the server's wire protocol on /v1 responses so
-// a current client can distinguish a current server's ordinary 404 from an
-// old server (which never sends this header). Probes stay version-free.
+// withProtocolHeader stamps the server's wire protocol on /v1 responses.
+// Clients use it as a fast-path version marker, but also tolerate proxies
+// stripping it (current coded errors still parse); old servers never send
+// it. Probes stay version-free.
 func withProtocolHeader(next http.Handler) http.Handler {
 	ver := strconv.Itoa(int(wire.ProtocolVersion))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

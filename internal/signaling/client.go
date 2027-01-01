@@ -598,9 +598,14 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any, opt *
 		return mapNetworkErr(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if strings.HasPrefix(path, "/v1/") && resp.Header.Get(server.ProtocolHeader) == "" {
-		// A proxy-generated error lacks the server's protocol header too;
-		// do not misreport it as an old fsend server.
+	if resp.StatusCode == http.StatusNoContent {
+		return nil
+	}
+	if strings.HasPrefix(path, "/v1/") && resp.Header.Get(server.ProtocolHeader) == "" && resp.StatusCode >= 400 {
+		// A reverse proxy may strip the response header. Current servers
+		// still send coded JSON errors; an old fsend server (or a proxy
+		// error page) does not. Do not treat current responses as old
+		// just because the header is missing.
 		if resp.StatusCode >= 500 {
 			return fmt.Errorf("%w: server returned HTTP %d", fserrors.ErrServerUnreachable, resp.StatusCode)
 		}
@@ -615,10 +620,12 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any, opt *
 			}
 			return fmt.Errorf("%w: server returned HTTP %d", fserrors.ErrServerUnreachable, resp.StatusCode)
 		}
-		return fserrors.ErrServerTooOld
-	}
-	if resp.StatusCode == http.StatusNoContent {
-		return nil
+		var er server.ErrorResponse
+		_ = json.Unmarshal(body, &er)
+		if er.Code == "" {
+			return fserrors.ErrServerTooOld
+		}
+		// A current server's coded error: fall through to normal mapping.
 	}
 	if err := statusToFsendErr(resp); err != nil {
 		return err

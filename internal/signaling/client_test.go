@@ -419,6 +419,32 @@ func TestStatusToFsendErr_UsesServerCode(t *testing.T) {
 	}
 }
 
+func TestClient_StrippedProtocolHeaderStillWorks(t *testing.T) {
+	// A proxy may strip response headers. Current server successes and
+	// coded errors must still work unchanged.
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/session":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"session_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","sender_token":"` + strings.Repeat("a", 64) + `","ttl_seconds":60}`))
+		case "/v1/session/join/challenge":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"code not found","code":"code_not_found"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	c := New(ts.URL, "test")
+	if _, err := c.Create(context.Background(), "", 0); err != nil {
+		t.Fatalf("Create with stripped response header: %v", err)
+	}
+	if _, err := c.Join(context.Background(), "7K3M9Q2X4V8BR5TZ"); !errors.Is(err, fserrors.ErrCodeNotFound) {
+		t.Fatalf("Join coded error with stripped header = %v, want ErrCodeNotFound", err)
+	}
+}
+
 func TestClient_ProxyErrorWithoutProtocolHeaderIsNotOldServer(t *testing.T) {
 	cases := []struct {
 		status int
