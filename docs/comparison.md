@@ -47,8 +47,7 @@ be copied whole, and anyone who sees it can download.
 first word and sees code-derived room material, so the relay-side search
 space is smaller than the nominal code strength; `--letters` raises
 croc's code to about 113 bits. fsend defaults to 80 bits and
-`--code-length=32` raises it to 160 bits, so croc's longer code still
-stays below fsend's option.
+`--code-length=32` raises it to 160 bits.
 ³ Under 128 MiB, croc sends data through its relay; above, through
 Tailscale's WireGuard with Tailscale's public DERP servers as fallback.
 ⁴ Distributed as a Python package on PyPI.
