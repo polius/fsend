@@ -65,18 +65,36 @@ func saveResumeKey(c string, k resume.Key) {
 	_ = atomicfile.Write(p, b, 0o600)
 }
 
+// resumeFileName reports whether name is one of resumePath's 32-hex names.
+// Anything else (dot-prefixed atomicfile temp files, stray files) is left
+// alone: a concurrent save must not have its in-progress tempfile pruned.
+func resumeFileName(name string) bool {
+	if len(name) != 32 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // pruneResumeDir removes old-format or expired records for other codes so
 // pre-v5 secrets do not linger once any new record is read or written.
 func pruneResumeDir(keep string) {
-	entries, err := os.ReadDir(filepath.Dir(keep))
+	dir := filepath.Dir(keep)
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
 	for _, e := range entries {
-		if e.IsDir() {
+		name := e.Name()
+		if e.IsDir() || !resumeFileName(name) {
 			continue
 		}
-		p := filepath.Join(filepath.Dir(keep), e.Name())
+		p := filepath.Join(dir, name)
 		if p == keep {
 			continue
 		}

@@ -88,3 +88,33 @@ func TestResumeKey_ExpiredOrOldVersionIgnored(t *testing.T) {
 		t.Fatalf("old resume record was not pruned: %v", err)
 	}
 }
+
+func TestPruneResumeDirLeavesTempAndStrayFiles(t *testing.T) {
+	useTempConfig(t)
+	const c = "7K3M9Q2X4V8BR5TZ"
+	p, err := resumePath(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A sibling's in-progress atomic tempfile and an unrelated file must
+	// survive pruning triggered by another code's load.
+	tmp := filepath.Join(dir, "."+strings.Repeat("a", 32)+".tmp-12345")
+	stray := filepath.Join(dir, "notes")
+	for _, f := range []string{tmp, stray} {
+		if err := os.WriteFile(f, []byte("partial"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := loadResumeKey(c); ok {
+		t.Fatal("unexpected resume key")
+	}
+	for _, f := range []string{tmp, stray} {
+		if _, err := os.Stat(f); err != nil {
+			t.Fatalf("pruning removed %s: %v", filepath.Base(f), err)
+		}
+	}
+}
