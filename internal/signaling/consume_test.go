@@ -45,8 +45,8 @@ func TestClient_ReleaseRequeuesEpoch(t *testing.T) {
 		t.Fatalf("Release: %v", err)
 	}
 	// The old receiver token is invalid and the new epoch has a fresh challenge.
-	if _, err := receiver.PullSignals(ctx, joined.SessionID, joined.ReceiverToken, 0); !errors.Is(err, fserrors.ErrServerAuthRequired) {
-		t.Fatalf("old receiver token after release = %v, want Unauthorized", err)
+	if _, err := receiver.PullSignals(ctx, joined.SessionID, joined.ReceiverToken, 0); !errors.Is(err, fserrors.ErrSessionConflict) {
+		t.Fatalf("old receiver token after release = %v, want ErrSessionConflict", err)
 	}
 	joined2, err := New(url, "test").Join(ctx, created.Code)
 	if err != nil {

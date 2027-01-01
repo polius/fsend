@@ -161,3 +161,27 @@ func LooksLikeCode(s string) bool {
 	}
 	return n >= 10 && n <= 34
 }
+
+// IsOldCode reports whether s has the pre-v5 10-letter shape
+// (xxx-xxxx-xxx, including uppercase/spaced variants). It exists only so the
+// CLI can reject old codes with E004 instead of treating them as paths.
+func IsOldCode(s string) bool {
+	s = strings.ToLower(strings.TrimSpace(s))
+	parts := strings.FieldsFunc(s, func(r rune) bool { return r == '-' || r == ' ' })
+	var letters string
+	switch {
+	case len(parts) == 1 && len(parts[0]) == 10:
+		letters = parts[0]
+	case len(parts) == 3 && len(parts[0]) == 3 && len(parts[1]) == 4 && len(parts[2]) == 3:
+		letters = parts[0] + parts[1] + parts[2]
+	default:
+		return false
+	}
+	for i := 0; i < len(letters); i++ {
+		c := letters[i]
+		if c < 'a' || c > 'z' || c == 'i' || c == 'l' || c == 'o' {
+			return false
+		}
+	}
+	return true
+}

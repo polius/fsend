@@ -49,7 +49,7 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, authed := s.sideForToken(sess, bearerToken(r)); !authed {
 		s.mu.Unlock()
-		writeJSONError(w, http.StatusUnauthorized, "missing or invalid role token")
+		writeJSONErrorCode(w, http.StatusUnauthorized, ErrCodeInvalidToken, "missing or invalid role token")
 		return
 	}
 	tok := sess.relayToken

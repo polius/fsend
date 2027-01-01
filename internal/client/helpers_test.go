@@ -71,7 +71,8 @@ func joinUntil(ctx context.Context, t *testing.T, c *signaling.Client, code stri
 		if ctx.Err() != nil {
 			t.Fatalf("join: %v", err)
 		}
-		if !errors.Is(err, fserrors.ErrCodeNotFound) && !errors.Is(err, fserrors.ErrCodeAlreadyClaimed) {
+		if !errors.Is(err, fserrors.ErrCodeNotFound) && !errors.Is(err, fserrors.ErrCodeAlreadyClaimed) &&
+			!errors.Is(err, fserrors.ErrSessionConflict) {
 			t.Fatalf("join: %v", err)
 		}
 		select {

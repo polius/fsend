@@ -9,6 +9,7 @@ var (
 	ErrServerUnreachable      = fserrors.ErrServerUnreachable
 	ErrCodeNotFound           = fserrors.ErrCodeNotFound
 	ErrCodeAlreadyClaimed     = fserrors.ErrCodeAlreadyClaimed
+	ErrSessionConflict        = fserrors.ErrSessionConflict
 	ErrInvalidCodeFormat      = fserrors.ErrInvalidCodeFormat
 	ErrReceiverDeclined       = fserrors.ErrReceiverDeclined
 	ErrSessionExpired         = fserrors.ErrSessionExpired

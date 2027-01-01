@@ -127,7 +127,9 @@ no password.
   status metadata only; no IP addresses, paths, codes, slots, tokens,
   signatures, bodies, or Authorization headers are logged at any level.
   Do not configure a reverse proxy to log request bodies or the
-  `Authorization` header either.
+  `Authorization` header either. Proxies must also pass `X-Fsend-Protocol`
+  through on requests and responses; stripping it makes clients report
+  `E064` or servers report `E060`.
 - **Backups:** nothing to back up. Keep the `caddy_data` volume, so
   Caddy doesn't have to request a new certificate.
 - **One server per domain.** Don't run two copies behind a load
@@ -152,16 +154,15 @@ Every setting is optional. Set them under `environment:` in
 `docker-compose.yml`, then run `docker compose up -d`. At startup the
 server logs one line for each setting you changed from its default.
 
-**Limits** (recommended on a public server; the compose file has them
-commented out):
+**Limits** (pairing caps are on by default; set 0 to make one unlimited):
 
 | Variable | Default | What it does |
 |---|---|---|
-| `FSEND_SERVER_MAX_SESSIONS_PER_IP` | unlimited | Sessions one IP address can have open at once. |
-| `FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE` | unlimited | New sessions one IP address can create per minute. |
-| `FSEND_SERVER_MAX_JOINS_PER_IP_PER_MINUTE` | unlimited | Join/challenge requests per IP per minute. |
-| `FSEND_SERVER_MAX_JOINS_PER_MINUTE` | unlimited | Join/challenge requests the whole server accepts per minute. |
-| `FSEND_SERVER_MAX_WAITING_SESSIONS` | unlimited | Waiting sessions the whole server may hold. |
+| `FSEND_SERVER_MAX_SESSIONS_PER_IP` | 30 | Sessions one IP address can have open at once. |
+| `FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE` | 60 | New sessions one IP address can create per minute. |
+| `FSEND_SERVER_MAX_JOINS_PER_IP_PER_MINUTE` | 240 | Join/challenge requests per IP per minute. |
+| `FSEND_SERVER_MAX_JOINS_PER_MINUTE` | 100000 | Join/challenge requests the whole server accepts per minute. |
+| `FSEND_SERVER_MAX_WAITING_SESSIONS` | 100000 | Waiting sessions the whole server may hold. |
 | `FSEND_RELAY_MAX_BYTES_PER_SESSION` | unlimited | Most data one relayed transfer may use, e.g. `50GB`. |
 | `FSEND_RELAY_MAX_BYTES_PER_DAY` | unlimited | Most data the relay forwards per UTC day, e.g. `1TB`. Caps your bandwidth bill. |
 | `FSEND_MIN_CLIENT_VERSION` | none | Refuses older fsend versions, e.g. `1.15.0`. They get `E060`. |

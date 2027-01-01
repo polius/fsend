@@ -115,7 +115,7 @@ func TestClient_Create_RetriesFreshCodeOnLostResponse(t *testing.T) {
 		}
 		w.Header().Set("X-Fsend-Protocol", "5")
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"session_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","sender_token":"tok"}`))
+		_, _ = w.Write([]byte(`{"session_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","sender_token":"` + strings.Repeat("a", 64) + `","ttl_seconds":60}`))
 	}))
 	t.Cleanup(ts.Close)
 	created, err := New(ts.URL, "test").Create(context.Background(), "", 32)

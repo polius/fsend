@@ -3,6 +3,7 @@ package protocol_test
 import (
 	"crypto/ed25519"
 	"encoding/hex"
+	"errors"
 	"testing"
 
 	"github.com/polius/fsend/internal/code"
@@ -30,7 +31,10 @@ func TestSignatureVectors(t *testing.T) {
 	t.Run("create", func(t *testing.T) {
 		nonce := mustHex(t, "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
 		signaling := []byte(`{"ice":"poc"}`)
-		input := protocol.CreateInput(id.Public, nonce, signaling)
+		input, err := protocol.CreateInput(id.Public, nonce, signaling)
+		if err != nil {
+			t.Fatal(err)
+		}
 		sig := ed25519.Sign(id.Private, input)
 		const wantSig = "12fc8bf8e95f8f8e832e33e0e528f76e1e6bff6057e5a4b61c5f6f4190d8cf6d9297510cff4147bc82720ea8faadb30a45ef89dd2c5c903627b453c1d1e66d06"
 		if got := hex.EncodeToString(sig); got != wantSig {
@@ -51,7 +55,10 @@ func TestSignatureVectors(t *testing.T) {
 		challenge := mustHex(t, "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f")
 		nonce := mustHex(t, "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f")
 		signaling := []byte(`{"ice":"poc"}`)
-		input := protocol.JoinInput(id.Public, sessionID, 1, challenge, nonce, signaling)
+		input, err := protocol.JoinInput(id.Public, sessionID, 1, challenge, nonce, signaling)
+		if err != nil {
+			t.Fatal(err)
+		}
 		sig := ed25519.Sign(id.Private, input)
 		const wantSig = "4d2d1512e996b135091630e4b78d1b1e3bb4a858aeccf671ae0c2fc3c083b4f90e7f93d0a98e8fc9f2f75f6073ba4373367d896ea2e496e0814c47be849afe08"
 		if got := hex.EncodeToString(sig); got != wantSig {
@@ -65,7 +72,10 @@ func TestSignatureVectors(t *testing.T) {
 	t.Run("signal", func(t *testing.T) {
 		const sessionID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 		body := []byte(`{"candidate":"poc"}`)
-		input := protocol.SignalInput(id.Public, sessionID, 1, "sender", 1, "candidate", body)
+		input, err := protocol.SignalInput(id.Public, sessionID, 1, "sender", 1, "candidate", body)
+		if err != nil {
+			t.Fatal(err)
+		}
 		sig := ed25519.Sign(id.Private, input)
 		const wantSig = "bd59facc9ff2e50327ea8e0012ec7eb8319f9eb64e323dadb5656f1ef4ae52eead9b20cbd489b3c430ebb0a4aeb57c993830445cf73fcf4a56695769dbfa890a"
 		if got := hex.EncodeToString(sig); got != wantSig {
@@ -101,10 +111,10 @@ func TestParseFields(t *testing.T) {
 }
 
 func TestLPRejectsOversizedField(t *testing.T) {
-	defer func() {
-		if recover() == nil {
-			t.Fatal("LP accepted a field over MaxFieldBytes")
-		}
-	}()
-	protocol.LP(make([]byte, protocol.MaxFieldBytes+1))
+	if _, err := protocol.LP(make([]byte, protocol.MaxFieldBytes+1)); !errors.Is(err, protocol.ErrInvalidField) {
+		t.Fatalf("LP oversized field = %v, want ErrInvalidField", err)
+	}
+	if _, err := protocol.SignalInput(make([]byte, 32), "01ARZ3NDEKTSV4RRFFQ69G5FAV", 1, "sender", 1, "candidate", make([]byte, protocol.MaxFieldBytes+1)); !errors.Is(err, protocol.ErrInvalidField) {
+		t.Fatalf("SignalInput oversized body = %v, want ErrInvalidField", err)
+	}
 }

@@ -43,72 +43,89 @@ const (
 // ErrInvalidField marks a malformed wire field (bad length or encoding).
 var ErrInvalidField = errors.New("protocol: invalid field")
 
-// LP returns uint32_be(len(x)) || x. Fields larger than MaxFieldBytes are
-// rejected by callers before signing; panicking here catches internal API
-// misuse rather than overflowing the allocation.
-func LP(x []byte) []byte {
+// LP returns uint32_be(len(x)) || x, rejecting fields larger than
+// MaxFieldBytes instead of overflowing the allocation.
+func LP(x []byte) ([]byte, error) {
 	if len(x) > MaxFieldBytes {
-		panic(fmt.Sprintf("protocol: length-prefixed field too large: %d bytes", len(x)))
+		return nil, fmt.Errorf("%w: field too large (%d bytes, max %d)", ErrInvalidField, len(x), MaxFieldBytes)
 	}
 	out := make([]byte, 4)
 	binary.BigEndian.PutUint32(out, uint32(len(x))) //nolint:gosec // guarded by MaxFieldBytes
-	return append(out, x...)
+	return append(out, x...), nil
 }
 
-// U64 returns uint64_be(n).
-func U64(n uint64) []byte {
-	var out [8]byte
-	binary.BigEndian.PutUint64(out[:], n)
-	return out[:]
+// inputBuilder appends canonical fields, deferring the first field error.
+type inputBuilder struct {
+	buf []byte
+	err error
 }
 
-func join(parts ...[]byte) []byte {
-	n := 0
-	for _, p := range parts {
-		n += len(p)
+func newInputBuilder(capacity int) *inputBuilder {
+	return &inputBuilder{buf: make([]byte, 0, capacity)}
+}
+
+func (b *inputBuilder) lp(x []byte) *inputBuilder {
+	if b.err != nil {
+		return b
 	}
-	out := make([]byte, 0, n)
-	for _, p := range parts {
-		out = append(out, p...)
+	if len(x) > MaxFieldBytes {
+		b.err = fmt.Errorf("%w: field too large (%d bytes, max %d)", ErrInvalidField, len(x), MaxFieldBytes)
+		return b
 	}
-	return out
+	b.buf = binary.BigEndian.AppendUint32(b.buf, uint32(len(x))) //nolint:gosec // guarded by MaxFieldBytes
+	b.buf = append(b.buf, x...)
+	return b
+}
+
+func (b *inputBuilder) u64(n uint64) *inputBuilder {
+	if b.err == nil {
+		b.buf = binary.BigEndian.AppendUint64(b.buf, n)
+	}
+	return b
+}
+
+func (b *inputBuilder) result() ([]byte, error) {
+	if b.err != nil {
+		return nil, b.err
+	}
+	return b.buf, nil
 }
 
 // CreateInput is the canonical Create signature input.
-func CreateInput(slot, senderNonce, senderSignaling []byte) []byte {
-	return join(
-		LP([]byte(CreateLabel)),
-		LP(slot),
-		LP(senderNonce),
-		LP(senderSignaling),
-	)
+func CreateInput(slot, senderNonce, senderSignaling []byte) ([]byte, error) {
+	return newInputBuilder(4 + len(slot) + len(senderNonce) + len(senderSignaling) + 20).
+		lp([]byte(CreateLabel)).
+		lp(slot).
+		lp(senderNonce).
+		lp(senderSignaling).
+		result()
 }
 
 // JoinInput is the canonical Join signature input.
-func JoinInput(slot []byte, sessionID string, epoch uint64, challenge, receiverNonce, receiverSignaling []byte) []byte {
-	return join(
-		LP([]byte(JoinLabel)),
-		LP(slot),
-		LP([]byte(sessionID)),
-		U64(epoch),
-		LP(challenge),
-		LP(receiverNonce),
-		LP(receiverSignaling),
-	)
+func JoinInput(slot []byte, sessionID string, epoch uint64, challenge, receiverNonce, receiverSignaling []byte) ([]byte, error) {
+	return newInputBuilder(8 + len(slot) + len(sessionID) + len(challenge) + len(receiverNonce) + len(receiverSignaling) + 32).
+		lp([]byte(JoinLabel)).
+		lp(slot).
+		lp([]byte(sessionID)).
+		u64(epoch).
+		lp(challenge).
+		lp(receiverNonce).
+		lp(receiverSignaling).
+		result()
 }
 
 // SignalInput is the canonical signaling-envelope signature input.
-func SignalInput(slot []byte, sessionID string, epoch uint64, role string, seq uint64, kind string, body []byte) []byte {
-	return join(
-		LP([]byte(SignalLabel)),
-		LP(slot),
-		LP([]byte(sessionID)),
-		U64(epoch),
-		LP([]byte(role)),
-		U64(seq),
-		LP([]byte(kind)),
-		LP(body),
-	)
+func SignalInput(slot []byte, sessionID string, epoch uint64, role string, seq uint64, kind string, body []byte) ([]byte, error) {
+	return newInputBuilder(8 + len(slot) + len(sessionID) + len(role) + len(kind) + len(body) + 40).
+		lp([]byte(SignalLabel)).
+		lp(slot).
+		lp([]byte(sessionID)).
+		u64(epoch).
+		lp([]byte(role)).
+		u64(seq).
+		lp([]byte(kind)).
+		lp(body).
+		result()
 }
 
 // Verify reports whether sig is a valid Ed25519 signature over input by pub.

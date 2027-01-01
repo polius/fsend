@@ -96,6 +96,7 @@ type Server struct {
 	mu       sync.Mutex
 	bySlot   map[string]*session
 	byID     map[string]*session
+	waiting  int
 	ipCounts map[string]int
 	ipBucket map[string]*rateBucket
 
@@ -207,7 +208,7 @@ func (s *Server) clientAllowed(w http.ResponseWriter, r *http.Request) bool {
 		ok = !update.Newer(s.cfg.MinClientVersion, v)
 	}
 	if !ok {
-		writeJSONError(w, http.StatusUpgradeRequired, clientUpgradeMsg)
+		writeJSONErrorCode(w, http.StatusUpgradeRequired, ErrCodeClientTooOld, clientUpgradeMsg)
 	}
 	return ok
 }
@@ -258,7 +259,10 @@ func withProtocolHeader(next http.Handler) http.Handler {
 // old clients get the same 426/E060 upgrade response as old senders rather
 // than a mux 404.
 func (s *Server) legacyJoin(w http.ResponseWriter, r *http.Request) {
-	s.clientAllowed(w, r)
+	if !s.clientAllowed(w, r) {
+		return
+	}
+	writeJSONErrorCode(w, http.StatusNotFound, ErrCodeCodeNotFound, "unknown endpoint")
 }
 
 func withSecurityHeaders(next http.Handler) http.Handler {
@@ -332,7 +336,7 @@ func (s *Server) withServerAuth(inner http.Handler) http.Handler {
 		if !authTokenEqual(s.cfg.ServerPassword, got) {
 			s.met.rejAuth.Add(1)
 			w.Header().Set("WWW-Authenticate", `X-Fsend-Auth realm="fsend"`)
-			writeJSONError(w, http.StatusUnauthorized, "server password required")
+			writeJSONErrorCode(w, http.StatusUnauthorized, ErrCodeServerPassword, "server password required")
 			return
 		}
 		inner.ServeHTTP(w, r)
@@ -404,12 +408,12 @@ func (s *Server) allocateRelay(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.byID[body.SessionID]
 	if !ok {
 		s.mu.Unlock()
-		writeJSONError(w, http.StatusNotFound, "session not found")
+		writeJSONErrorCode(w, http.StatusNotFound, ErrCodeSessionNotFound, "session not found")
 		return
 	}
 	if _, ok := s.sideForToken(sess, tok); !ok {
 		s.mu.Unlock()
-		writeJSONError(w, http.StatusUnauthorized, "missing or invalid role token")
+		writeJSONErrorCode(w, http.StatusUnauthorized, ErrCodeInvalidToken, "missing or invalid role token")
 		return
 	}
 	if !sess.relayTokenSet {
@@ -509,6 +513,9 @@ func (s *Server) evict(now time.Time) {
 }
 
 func (s *Server) removeSessionLocked(sess *session) {
+	if sess.State == "waiting" && s.waiting > 0 {
+		s.waiting--
+	}
 	delete(s.byID, sess.ID)
 	if s.bySlot[sess.Slot] == sess {
 		delete(s.bySlot, sess.Slot)
@@ -552,6 +559,9 @@ func (s *Server) requeueLocked(sess *session) error {
 	sess.receiverTokenSet = false
 	sess.receiverTokenHash = [32]byte{}
 	sess.ReceiverBlob = nil
+	if sess.State != "waiting" {
+		s.waiting++
+	}
 	sess.State = "waiting"
 	sess.Epoch++
 	sess.Challenge = challenge
@@ -644,7 +654,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(signaling) > maxSignalingBlobBytes {
-		writeJSONError(w, http.StatusRequestEntityTooLarge, "sender_signaling too large")
+		writeJSONErrorCode(w, http.StatusRequestEntityTooLarge, ErrCodeBodyTooLarge, "sender_signaling too large")
 		return
 	}
 	sig, err := protocol.ParseSignature(body.Signature)
@@ -652,14 +662,23 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "malformed signature")
 		return
 	}
-	if !protocol.Verify(pk, protocol.CreateInput(pk, nonce, signaling), sig) {
-		writeJSONError(w, http.StatusForbidden, "invalid signature")
+	input, err := protocol.CreateInput(pk, nonce, signaling)
+	if err != nil {
+		writeJSONErrorCode(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid create input")
 		return
 	}
-
 	clientIP := s.clientIP(r)
 	rateKey := rateLimitKey(clientIP)
 	now := time.Now()
+	if !s.allowNewSessionRate(clientIP, now) {
+		s.met.rejRate.Add(1)
+		writeJSONErrorCode(w, http.StatusTooManyRequests, ErrCodeRateLimited, "rate limit hit")
+		return
+	}
+	if !protocol.Verify(pk, input, sig) {
+		writeJSONErrorCode(w, http.StatusForbidden, ErrCodeInvalidSig, "invalid signature")
+		return
+	}
 	sid := ulid.MustNew(ulid.Now(), rand.Reader).String()
 	challenge, err := newChallenge()
 	if err != nil {
@@ -675,27 +694,21 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mu.Lock()
-	if !s.allowNewSession(clientIP, now) {
-		s.mu.Unlock()
-		s.met.rejRate.Add(1)
-		writeJSONError(w, http.StatusTooManyRequests, "rate limit hit")
-		return
-	}
 	if s.cfg.MaxSessionsPerIP > 0 && s.ipCounts[rateKey] >= s.cfg.MaxSessionsPerIP {
 		s.mu.Unlock()
 		s.met.rejConcurrency.Add(1)
-		writeJSONError(w, http.StatusTooManyRequests, "too many concurrent sessions for this IP")
+		writeJSONErrorCode(w, http.StatusTooManyRequests, ErrCodeRateLimited, "too many concurrent sessions for this IP")
 		return
 	}
 	if s.cfg.MaxWaitingSessions > 0 && s.waitingCountLocked() >= s.cfg.MaxWaitingSessions {
 		s.mu.Unlock()
 		s.met.rejRate.Add(1)
-		writeJSONError(w, http.StatusTooManyRequests, "waiting session limit reached")
+		writeJSONErrorCode(w, http.StatusTooManyRequests, ErrCodeRateLimited, "waiting session limit reached")
 		return
 	}
 	if _, taken := s.bySlot[body.Slot]; taken {
 		s.mu.Unlock()
-		writeJSONError(w, http.StatusConflict, "slot already in use")
+		writeJSONErrorCode(w, http.StatusConflict, ErrCodeSlotTaken, "slot already in use")
 		return
 	}
 	sess := &session{
@@ -721,6 +734,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	}
 	s.bySlot[sess.Slot] = sess
 	s.byID[sid] = sess
+	s.waiting++
 	s.ipCounts[rateKey]++
 	s.mu.Unlock()
 	s.met.sessionsCreated.Add(1)
@@ -736,13 +750,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) waitingCountLocked() int {
-	n := 0
-	for _, sess := range s.byID {
-		if sess.State == "waiting" {
-			n++
-		}
-	}
-	return n
+	return s.waiting
 }
 
 func (s *Server) joinChallenge(w http.ResponseWriter, r *http.Request) {
@@ -765,13 +773,13 @@ func (s *Server) joinChallenge(w http.ResponseWriter, r *http.Request) {
 	if !s.allowJoin(clientIP, time.Now()) {
 		s.mu.Unlock()
 		s.met.rejRate.Add(1)
-		writeJSONError(w, http.StatusTooManyRequests, "rate limit hit")
+		writeJSONErrorCode(w, http.StatusTooManyRequests, ErrCodeRateLimited, "rate limit hit")
 		return
 	}
 	sess, ok := s.bySlot[slotHex]
 	if !ok || sess.State != "waiting" {
 		s.mu.Unlock()
-		writeJSONError(w, http.StatusNotFound, "code not found")
+		writeJSONErrorCode(w, http.StatusNotFound, ErrCodeCodeNotFound, "code not found")
 		return
 	}
 	resp := JoinChallengeResponse{SessionID: sess.ID, Challenge: sess.Challenge, Epoch: sess.Epoch}
@@ -809,7 +817,7 @@ func (s *Server) joinSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(signaling) > maxSignalingBlobBytes {
-		writeJSONError(w, http.StatusRequestEntityTooLarge, "receiver_signaling too large")
+		writeJSONErrorCode(w, http.StatusRequestEntityTooLarge, ErrCodeBodyTooLarge, "receiver_signaling too large")
 		return
 	}
 	sig, err := protocol.ParseSignature(body.Signature)
@@ -817,17 +825,27 @@ func (s *Server) joinSession(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "malformed signature")
 		return
 	}
-	if !validSessionID(body.SessionID) {
-		writeJSONError(w, http.StatusBadRequest, "malformed session_id")
+	if !ValidSessionID(body.SessionID) {
+		writeJSONErrorCode(w, http.StatusBadRequest, ErrCodeBadRequest, "malformed session_id")
 		return
 	}
-	if !protocol.Verify(pk, protocol.JoinInput(pk, body.SessionID, body.Epoch, challenge, nonce, signaling), sig) {
-		writeJSONError(w, http.StatusForbidden, "invalid signature")
+	input, err := protocol.JoinInput(pk, body.SessionID, body.Epoch, challenge, nonce, signaling)
+	if err != nil {
+		writeJSONErrorCode(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid join input")
 		return
 	}
 	slotHex := hex.EncodeToString(pk)
 	clientIP := s.clientIP(r)
 	rateKey := rateLimitKey(clientIP)
+	if !s.allowJoinRate(clientIP, time.Now()) {
+		s.met.rejRate.Add(1)
+		writeJSONErrorCode(w, http.StatusTooManyRequests, ErrCodeRateLimited, "rate limit hit")
+		return
+	}
+	if !protocol.Verify(pk, input, sig) {
+		writeJSONErrorCode(w, http.StatusForbidden, ErrCodeInvalidSig, "invalid signature")
+		return
+	}
 
 	receiverToken, receiverHash, err := newRoleToken()
 	if err != nil {
@@ -837,27 +855,21 @@ func (s *Server) joinSession(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mu.Lock()
-	if !s.allowJoin(clientIP, time.Now()) {
-		s.mu.Unlock()
-		s.met.rejRate.Add(1)
-		writeJSONError(w, http.StatusTooManyRequests, "rate limit hit")
-		return
-	}
 	sess, ok := s.byID[body.SessionID]
 	if !ok || sess.Slot != slotHex {
 		s.mu.Unlock()
-		writeJSONError(w, http.StatusNotFound, "session not found")
+		writeJSONErrorCode(w, http.StatusNotFound, ErrCodeCodeNotFound, "session not found")
 		return
 	}
 	if sess.State != "waiting" || sess.Epoch != body.Epoch || sess.Challenge != body.Challenge {
 		s.mu.Unlock()
-		writeJSONError(w, http.StatusConflict, "session is not joinable")
+		writeJSONErrorCode(w, http.StatusConflict, ErrCodeNotJoinable, "session is not joinable")
 		return
 	}
 	if s.cfg.MaxSessionsPerIP > 0 && s.ipCounts[rateKey] >= s.cfg.MaxSessionsPerIP {
 		s.mu.Unlock()
 		s.met.rejConcurrency.Add(1)
-		writeJSONError(w, http.StatusTooManyRequests, "too many concurrent sessions for this IP")
+		writeJSONErrorCode(w, http.StatusTooManyRequests, ErrCodeRateLimited, "too many concurrent sessions for this IP")
 		return
 	}
 	blob := &ReceiverBlob{
@@ -873,6 +885,9 @@ func (s *Server) joinSession(w http.ResponseWriter, r *http.Request) {
 	sess.receiverTokenHash = receiverHash
 	sess.receiverTokenSet = true
 	sess.ReceiverBlob = blob
+	if sess.State == "waiting" && s.waiting > 0 {
+		s.waiting--
+	}
 	sess.State = "paired_unconfirmed"
 	sess.PairedAt = time.Now()
 	s.ipCounts[rateKey]++
@@ -891,7 +906,8 @@ func (s *Server) joinSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func validSessionID(id string) bool {
+// ValidSessionID reports whether id is a canonical 26-character ULID.
+func ValidSessionID(id string) bool {
 	if len(id) != maxSessionIDBytes {
 		return false
 	}
@@ -909,18 +925,18 @@ func (s *Server) waitSession(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.byID[id]
 	if !ok {
 		s.mu.Unlock()
-		writeJSONError(w, http.StatusNotFound, "session not found")
+		writeJSONErrorCode(w, http.StatusNotFound, ErrCodeSessionNotFound, "session not found")
 		return
 	}
 	side, authed := s.sideForToken(sess, tok)
 	if !authed {
 		s.mu.Unlock()
-		writeJSONError(w, http.StatusUnauthorized, "missing or invalid role token")
+		writeJSONErrorCode(w, http.StatusUnauthorized, ErrCodeInvalidToken, "missing or invalid role token")
 		return
 	}
 	if side != "sender" {
 		s.mu.Unlock()
-		writeJSONError(w, http.StatusForbidden, "sender token required")
+		writeJSONErrorCode(w, http.StatusForbidden, ErrCodeRoleForbidden, "sender token required")
 		return
 	}
 	sess.LastSeen = time.Now()
@@ -945,7 +961,7 @@ func (s *Server) waitSession(w http.ResponseWriter, r *http.Request) {
 		final, ok := s.byID[id]
 		if !ok {
 			s.mu.Unlock()
-			writeJSONError(w, http.StatusNotFound, "session expired")
+			writeJSONErrorCode(w, http.StatusNotFound, ErrCodeSessionNotFound, "session expired")
 			return
 		}
 		resp, done := waitResponseLocked(final)
@@ -985,23 +1001,23 @@ func (s *Server) confirmSession(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.byID[id]
 	if !ok {
 		s.mu.Unlock()
-		writeJSONError(w, http.StatusNotFound, "session not found")
+		writeJSONErrorCode(w, http.StatusNotFound, ErrCodeSessionNotFound, "session not found")
 		return
 	}
 	side, authed := s.sideForToken(sess, tok)
 	if !authed {
 		s.mu.Unlock()
-		writeJSONError(w, http.StatusUnauthorized, "missing or invalid role token")
+		writeJSONErrorCode(w, http.StatusUnauthorized, ErrCodeInvalidToken, "missing or invalid role token")
 		return
 	}
 	if side != "sender" {
 		s.mu.Unlock()
-		writeJSONError(w, http.StatusForbidden, "sender token required")
+		writeJSONErrorCode(w, http.StatusForbidden, ErrCodeRoleForbidden, "sender token required")
 		return
 	}
 	if sess.State != "paired_unconfirmed" || sess.Epoch != body.Epoch {
 		s.mu.Unlock()
-		writeJSONError(w, http.StatusConflict, "session is not confirmable at this epoch")
+		writeJSONErrorCode(w, http.StatusConflict, ErrCodeNotConfirmable, "session is not confirmable at this epoch")
 		return
 	}
 	sess.State = "confirmed"
@@ -1025,17 +1041,17 @@ func (s *Server) releaseSession(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.byID[id]
 	if !ok {
 		s.mu.Unlock()
-		writeJSONError(w, http.StatusNotFound, "session not found")
+		writeJSONErrorCode(w, http.StatusNotFound, ErrCodeSessionNotFound, "session not found")
 		return
 	}
 	if _, authed := s.sideForToken(sess, tok); !authed {
 		s.mu.Unlock()
-		writeJSONError(w, http.StatusUnauthorized, "missing or invalid role token")
+		writeJSONErrorCode(w, http.StatusUnauthorized, ErrCodeInvalidToken, "missing or invalid role token")
 		return
 	}
 	if sess.State != "paired_unconfirmed" || sess.Epoch != body.Epoch {
 		s.mu.Unlock()
-		writeJSONError(w, http.StatusConflict, "session is not releasable at this epoch")
+		writeJSONErrorCode(w, http.StatusConflict, ErrCodeNotReleasable, "session is not releasable at this epoch")
 		return
 	}
 	if err := s.requeueLocked(sess); err != nil {
@@ -1058,16 +1074,16 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	sess, ok := s.byID[id]
 	if !ok {
-		writeJSONError(w, http.StatusNotFound, "session not found")
+		writeJSONErrorCode(w, http.StatusNotFound, ErrCodeSessionNotFound, "session not found")
 		return
 	}
 	side, authed := s.sideForToken(sess, tok)
 	if !authed {
-		writeJSONError(w, http.StatusUnauthorized, "missing or invalid role token")
+		writeJSONErrorCode(w, http.StatusUnauthorized, ErrCodeInvalidToken, "missing or invalid role token")
 		return
 	}
 	if side != "sender" {
-		writeJSONError(w, http.StatusForbidden, "sender token required")
+		writeJSONErrorCode(w, http.StatusForbidden, ErrCodeRoleForbidden, "sender token required")
 		return
 	}
 	s.removeSessionLocked(sess)
@@ -1085,69 +1101,106 @@ func (s *Server) pushSignal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if env.SessionID != id {
-		writeJSONError(w, http.StatusBadRequest, "session_id mismatch")
+		writeJSONErrorCode(w, http.StatusBadRequest, ErrCodeBadRequest, "session_id mismatch")
 		return
 	}
 	if env.Epoch == 0 || env.Seq == 0 || env.Kind == "" || len(env.Kind) > maxSignalKindBytes {
-		writeJSONError(w, http.StatusBadRequest, "malformed signal envelope")
+		writeJSONErrorCode(w, http.StatusBadRequest, ErrCodeBadRequest, "malformed signal envelope")
 		return
 	}
 	if env.Role != "sender" && env.Role != "receiver" {
-		writeJSONError(w, http.StatusBadRequest, "malformed role")
+		writeJSONErrorCode(w, http.StatusBadRequest, ErrCodeBadRequest, "malformed role")
 		return
 	}
-	if !validSessionID(env.SessionID) {
-		writeJSONError(w, http.StatusBadRequest, "malformed session_id")
+	if !ValidSessionID(env.SessionID) {
+		writeJSONErrorCode(w, http.StatusBadRequest, ErrCodeBadRequest, "malformed session_id")
 		return
 	}
 	pk, err := protocol.ParseSlot(env.Slot)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "malformed slot")
+		writeJSONErrorCode(w, http.StatusBadRequest, ErrCodeBadRequest, "malformed slot")
 		return
 	}
 	body, err := protocol.DecodeBlob(env.Body)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "malformed body")
+		writeJSONErrorCode(w, http.StatusBadRequest, ErrCodeBadRequest, "malformed body")
 		return
 	}
 	if len(body) > maxSignalingBlobBytes {
-		writeJSONError(w, http.StatusRequestEntityTooLarge, "signal body too large")
+		writeJSONErrorCode(w, http.StatusRequestEntityTooLarge, ErrCodeBodyTooLarge, "signal body too large")
 		return
 	}
 	sig, err := protocol.ParseSignature(env.Signature)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "malformed signature")
+		writeJSONErrorCode(w, http.StatusBadRequest, ErrCodeBadRequest, "malformed signature")
+		return
+	}
+	input, err := protocol.SignalInput(pk, env.SessionID, env.Epoch, env.Role, env.Seq, env.Kind, body)
+	if err != nil {
+		writeJSONErrorCode(w, http.StatusBadRequest, ErrCodeBadRequest, "malformed signal input")
 		return
 	}
 	tok := bearerToken(r)
+
+	// Authenticate and check current session state without holding the
+	// global lock during Ed25519 verification.
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	sess, ok := s.byID[id]
 	if !ok {
-		writeJSONError(w, http.StatusNotFound, "session not found")
+		s.mu.Unlock()
+		writeJSONErrorCode(w, http.StatusNotFound, ErrCodeSessionNotFound, "session not found")
 		return
 	}
 	side, authed := s.sideForToken(sess, tok)
 	if !authed {
-		writeJSONError(w, http.StatusUnauthorized, "missing or invalid role token")
+		s.mu.Unlock()
+		writeJSONErrorCode(w, http.StatusUnauthorized, ErrCodeInvalidToken, "missing or invalid role token")
 		return
 	}
 	if side != env.Role {
-		writeJSONError(w, http.StatusForbidden, "token role mismatch")
+		s.mu.Unlock()
+		writeJSONErrorCode(w, http.StatusForbidden, ErrCodeRoleForbidden, "token role mismatch")
 		return
 	}
 	if sess.Slot != env.Slot || sess.Epoch != env.Epoch ||
 		(sess.State != "paired_unconfirmed" && sess.State != "confirmed") {
-		writeJSONError(w, http.StatusConflict, "signal epoch or state mismatch")
+		s.mu.Unlock()
+		writeJSONErrorCode(w, http.StatusConflict, ErrCodeSignalConflict, "signal epoch or state mismatch")
 		return
 	}
-	if !protocol.Verify(pk, protocol.SignalInput(pk, env.SessionID, env.Epoch, env.Role, env.Seq, env.Kind, body), sig) {
-		writeJSONError(w, http.StatusForbidden, "invalid signature")
+	s.mu.Unlock()
+
+	if !protocol.Verify(pk, input, sig) {
+		writeJSONErrorCode(w, http.StatusForbidden, ErrCodeInvalidSig, "invalid signature")
+		return
+	}
+
+	// Re-check state after verification (a release/requeue may have raced)
+	// before mutating the session under the lock.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok = s.byID[id]
+	if !ok {
+		writeJSONErrorCode(w, http.StatusNotFound, ErrCodeSessionNotFound, "session not found")
+		return
+	}
+	side, authed = s.sideForToken(sess, tok)
+	if !authed {
+		writeJSONErrorCode(w, http.StatusUnauthorized, ErrCodeInvalidToken, "missing or invalid role token")
+		return
+	}
+	if side != env.Role {
+		writeJSONErrorCode(w, http.StatusForbidden, ErrCodeRoleForbidden, "token role mismatch")
+		return
+	}
+	if sess.Slot != env.Slot || sess.Epoch != env.Epoch ||
+		(sess.State != "paired_unconfirmed" && sess.State != "confirmed") {
+		writeJSONErrorCode(w, http.StatusConflict, ErrCodeSignalConflict, "signal epoch or state mismatch")
 		return
 	}
 	if maxSeq := sess.maxSeq[env.Role]; env.Seq > maxSeq {
 		if len(sess.signals[env.Role]) >= maxSignalEnvelopesPerRolePerEpoch {
-			writeJSONError(w, http.StatusRequestEntityTooLarge, "signal envelope limit reached")
+			writeJSONErrorCode(w, http.StatusRequestEntityTooLarge, ErrCodeBodyTooLarge, "signal envelope limit reached")
 			return
 		}
 		sess.signals[env.Role] = append(sess.signals[env.Role], env)
@@ -1161,11 +1214,11 @@ func (s *Server) pushSignal(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
-			writeJSONError(w, http.StatusConflict, "signal sequence conflict")
+			writeJSONErrorCode(w, http.StatusConflict, ErrCodeSignalConflict, "signal sequence conflict")
 			return
 		}
 	}
-	writeJSONError(w, http.StatusConflict, "stale signal sequence")
+	writeJSONErrorCode(w, http.StatusConflict, ErrCodeSignalConflict, "stale signal sequence")
 }
 
 func (s *Server) pullSignals(w http.ResponseWriter, r *http.Request) {
@@ -1184,13 +1237,13 @@ func (s *Server) pullSignals(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.byID[id]
 	if !ok {
 		s.mu.Unlock()
-		writeJSONError(w, http.StatusNotFound, "session not found")
+		writeJSONErrorCode(w, http.StatusNotFound, ErrCodeSessionNotFound, "session not found")
 		return
 	}
 	side, authed := s.sideForToken(sess, tok)
 	if !authed {
 		s.mu.Unlock()
-		writeJSONError(w, http.StatusUnauthorized, "missing or invalid role token")
+		writeJSONErrorCode(w, http.StatusUnauthorized, ErrCodeInvalidToken, "missing or invalid role token")
 		return
 	}
 	other := "receiver"
@@ -1209,6 +1262,18 @@ func (s *Server) pullSignals(w http.ResponseWriter, r *http.Request) {
 
 // v6SiteFactor scales the per-minute budget for an IPv6 /48.
 const v6SiteFactor = 4
+
+func (s *Server) allowNewSessionRate(ip string, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.allowNewSession(ip, now)
+}
+
+func (s *Server) allowJoinRate(ip string, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.allowJoin(ip, now)
+}
 
 func (s *Server) allowNewSession(ip string, now time.Time) bool {
 	limit := s.cfg.MaxNewSessionsPerMin
@@ -1366,6 +1431,10 @@ func writeJSONError(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, ErrorResponse{Error: msg})
 }
 
+func writeJSONErrorCode(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, ErrorResponse{Error: msg, Code: code})
+}
+
 func decodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBodyBytes))
 	if err != nil {
@@ -1377,8 +1446,8 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
 func writeDecodeError(w http.ResponseWriter, err error) {
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
-		writeJSONError(w, http.StatusRequestEntityTooLarge, "request body too large")
+		writeJSONErrorCode(w, http.StatusRequestEntityTooLarge, ErrCodeBodyTooLarge, "request body too large")
 		return
 	}
-	writeJSONError(w, http.StatusBadRequest, "bad json")
+	writeJSONErrorCode(w, http.StatusBadRequest, ErrCodeBadRequest, "bad json")
 }

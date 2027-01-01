@@ -293,12 +293,15 @@ func TestServerLoadConfigDefaults(t *testing.T) {
 	if cfg.udpAddr != ":443" {
 		t.Errorf("udpAddr: got %q, want :443", cfg.udpAddr)
 	}
-	// The three caps default to 0 = unlimited when unset.
-	if cfg.maxSessionsPerIP != 0 {
-		t.Errorf("maxSessionsPerIP: got %d, want 0 (unlimited)", cfg.maxSessionsPerIP)
+	if cfg.maxSessionsPerIP != 30 || defaultMaxSessionsPerIP != 30 {
+		t.Errorf("maxSessionsPerIP: got %d (default %d), want 30", cfg.maxSessionsPerIP, defaultMaxSessionsPerIP)
 	}
-	if cfg.maxNewSessionsPerMin != 0 {
-		t.Errorf("maxNewSessionsPerMin: got %d, want 0 (unlimited)", cfg.maxNewSessionsPerMin)
+	if cfg.maxNewSessionsPerMin != 60 || defaultMaxNewSessionsPerMin != 60 {
+		t.Errorf("maxNewSessionsPerMin: got %d (default %d), want 60", cfg.maxNewSessionsPerMin, defaultMaxNewSessionsPerMin)
+	}
+	if cfg.maxJoinsPerIPPerMin != 240 || cfg.maxJoinsPerMin != 100000 || cfg.maxWaitingSessions != 100000 {
+		t.Errorf("join/waiting defaults: got %d/%d/%d",
+			cfg.maxJoinsPerIPPerMin, cfg.maxJoinsPerMin, cfg.maxWaitingSessions)
 	}
 	if cfg.maxBytesPerSession != 0 {
 		t.Errorf("maxBytesPerSession: got %d, want 0 (unlimited)", cfg.maxBytesPerSession)
@@ -465,12 +468,14 @@ func TestLogServerOverrides_Changed(t *testing.T) {
 	}
 }
 
-// The server help page must state the real default caps: 0 = unlimited,
-// matching the startup defaults and self-hosting docs.
+// The server help page must state the real default caps, matching the
+// startup defaults and self-hosting docs.
 func TestServerHelpDefaultsMatchCode(t *testing.T) {
 	for _, want := range []string{
-		fmt.Sprintf("Default %d =", defaultMaxSessionsPerIP),
-		fmt.Sprintf("Default %d =", defaultMaxNewSessionsPerMin),
+		fmt.Sprintf("Default %d;", defaultMaxSessionsPerIP),
+		fmt.Sprintf("Default %d;", defaultMaxNewSessionsPerMin),
+		fmt.Sprintf("Default %d; 0 = unlimited.", defaultMaxJoinsPerMin),
+		fmt.Sprintf("Default %d; 0 = unlimited.", defaultMaxWaitingSessions),
 	} {
 		if !strings.Contains(serverHelpTemplate, want) {
 			t.Errorf("server help missing %q", want)

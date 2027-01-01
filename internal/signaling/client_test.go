@@ -3,6 +3,7 @@ package signaling
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/polius/fsend/internal/code"
 	"github.com/polius/fsend/internal/fserrors"
+	"github.com/polius/fsend/internal/protocol"
 	"github.com/polius/fsend/internal/server"
 	"github.com/polius/fsend/internal/wire"
 )
@@ -174,7 +176,7 @@ func TestClient_Create_RetriesFreshCodeOn409(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"session_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","sender_token":"tok"}`))
+		_, _ = w.Write([]byte(`{"session_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","sender_token":"` + strings.Repeat("a", 64) + `","ttl_seconds":60}`))
 	}))
 	t.Cleanup(ts.Close)
 
@@ -381,5 +383,85 @@ func TestProtocolHeaderIsV5(t *testing.T) {
 	_, _ = New(ts.URL, "test").Join(context.Background(), "7K3M9Q2X4V8BR5TZ")
 	if got != strconv.Itoa(int(wire.ProtocolVersion)) || got != "5" {
 		t.Fatalf("X-Fsend-Protocol = %q, want 5", got)
+	}
+}
+
+func TestStatusToFsendErr_UsesServerCode(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		want   error
+	}{
+		{"server_password", 401, `{"error":"server password required","code":"server_password_required"}`, fserrors.ErrServerAuthRequired},
+		{"invalid_role_token", 401, `{"error":"missing or invalid role token","code":"invalid_role_token"}`, fserrors.ErrSessionConflict},
+		{"not_joinable", 409, `{"error":"session is not joinable","code":"not_joinable"}`, fserrors.ErrSessionConflict},
+		{"not_confirmable", 409, `{"error":"session is not confirmable at this epoch","code":"not_confirmable"}`, fserrors.ErrSessionConflict},
+		{"slot_taken", 409, `{"error":"slot already in use","code":"slot_taken"}`, fserrors.ErrCodeAlreadyClaimed},
+		{"session_not_found", 404, `{"error":"session not found","code":"session_not_found"}`, fserrors.ErrSessionExpired},
+		{"code_not_found", 404, `{"error":"code not found","code":"code_not_found"}`, fserrors.ErrCodeNotFound},
+		{"body_too_large", 413, `{"error":"signal body too large","code":"body_too_large"}`, fserrors.ErrProtocolError},
+		{"invalid_signature", 403, `{"error":"invalid signature","code":"invalid_signature"}`, fserrors.ErrPeerAuthFailed},
+		{"legacy_401_fallback", 401, `{"error":"server password required"}`, fserrors.ErrServerAuthRequired},
+		{"legacy_409_fallback", 409, `{"error":"slot already in use"}`, fserrors.ErrCodeAlreadyClaimed},
+		{"proxy_502", 502, `<html>bad gateway</html>`, fserrors.ErrServerUnreachable},
+		{"bad_request", 400, `{"error":"malformed"`, fserrors.ErrProtocolError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}
+			err := statusToFsendErr(resp)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("status %d body %q -> %v, want %v", tc.status, tc.body, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestClient_ProxyErrorWithoutProtocolHeaderIsNotOldServer(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte("bad gateway"))
+	}))
+	t.Cleanup(ts.Close)
+	_, err := New(ts.URL, "test").Join(context.Background(), "7K3M9Q2X4V8BR5TZ")
+	if errors.Is(err, fserrors.ErrServerTooOld) {
+		t.Fatalf("502 proxy error misclassified as old server: %v", err)
+	}
+	if !errors.Is(err, fserrors.ErrServerUnreachable) {
+		t.Fatalf("502 proxy error = %v, want ErrServerUnreachable", err)
+	}
+}
+
+func TestClient_RejectsOversizedServerSessionID(t *testing.T) {
+	bigID := strings.Repeat("A", protocol.MaxFieldBytes+100)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(server.ProtocolHeader, strconv.Itoa(int(wire.ProtocolVersion)))
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(server.CreateSessionResponse{
+			SessionID:   bigID,
+			SenderToken: strings.Repeat("a", 64),
+			TTLSeconds:  60,
+		})
+	}))
+	t.Cleanup(ts.Close)
+	_, err := New(ts.URL, "test").Create(context.Background(), "", 0)
+	if !errors.Is(err, fserrors.ErrProtocolError) {
+		t.Fatalf("Create with oversized server session_id = %v, want ErrProtocolError", err)
+	}
+}
+
+func TestClient_WaitRejectsHugeSessionIDBeforeSigningInput(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("Wait should reject the malformed session_id before making a request")
+		w.Header().Set(server.ProtocolHeader, strconv.Itoa(int(wire.ProtocolVersion)))
+	}))
+	t.Cleanup(ts.Close)
+	id, err := code.Derive("7K3M9Q2X4V8BR5TZ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(ts.URL, "test").Wait(context.Background(), strings.Repeat("A", protocol.MaxFieldBytes+1), strings.Repeat("a", 64), id); !errors.Is(err, fserrors.ErrProtocolError) {
+		t.Fatalf("Wait with huge session id = %v, want ErrProtocolError", err)
 	}
 }

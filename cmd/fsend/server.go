@@ -492,14 +492,14 @@ const (
 
 	defaultServerAddr = ":8080"
 	defaultRelayAddr  = ":443"
-	// The caps default to 0 = unlimited: an unconfigured server imposes no
-	// per-IP session limits and no relay byte caps. Operators opt into
-	// protection by setting a positive value.
-	defaultMaxSessionsPerIP     = 0
-	defaultMaxNewSessionsPerMin = 0
-	defaultMaxJoinsPerIPPerMin  = 0
-	defaultMaxJoinsPerMin       = 0
-	defaultMaxWaitingSessions   = 0
+	// Pairing caps default to the design's abuse-resistant values. 0 still
+	// means unlimited when an operator explicitly sets it. Relay byte caps
+	// stay 0 (unlimited) because they bound egress cost, not memory/CPU.
+	defaultMaxSessionsPerIP     = 30
+	defaultMaxNewSessionsPerMin = 60
+	defaultMaxJoinsPerIPPerMin  = 240
+	defaultMaxJoinsPerMin       = 100000
+	defaultMaxWaitingSessions   = 100000
 	defaultMaxBytesPerSession   = 0
 	defaultMaxBytesPerDay       = 0
 	defaultRelayEnabled         = true
@@ -960,20 +960,20 @@ CONFIGURATION (environment variables — all optional)
                                       none: forwarded headers are ignored.
     FSEND_SERVER_MAX_SESSIONS_PER_IP  How many sessions one IP may have
                                       alive at once (concurrency cap; gates
-                                      relay access too). Default 0 =
-                                      unlimited; set a positive value to cap.
+                                      relay access too). Default 30; 0 =
+                                      unlimited.
     FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE
                                       How many new sessions one IP may create
-                                      per minute (rate cap). Default 0 =
-                                      unlimited; set a positive value to cap.
+                                      per minute (rate cap). Default 60; 0 =
+                                      unlimited.
     FSEND_SERVER_MAX_JOINS_PER_IP_PER_MINUTE
                                       Join/challenge requests per IP per minute.
-                                      Default 0 = unlimited.
+                                      Default 240; 0 = unlimited.
     FSEND_SERVER_MAX_JOINS_PER_MINUTE How many join/challenge requests the
                                       whole server accepts per minute.
-                                      Default 0 = unlimited.
+                                      Default 100000; 0 = unlimited.
     FSEND_SERVER_MAX_WAITING_SESSIONS Global cap on waiting sessions.
-                                      Default 0 = unlimited.
+                                      Default 100000; 0 = unlimited.
     FSEND_MIN_CLIENT_VERSION          Refuse fsend releases below this
                                       version (e.g. 1.15.0) with E060.
                                       Clients on an older wire protocol are

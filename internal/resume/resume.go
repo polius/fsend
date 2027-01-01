@@ -104,9 +104,22 @@ func (k Key) Identity() (*code.Identity, error) {
 	}
 	cacheMu.Unlock()
 
-	input := protocol.LP([]byte("fsend-resume-master-v1"))
-	input = append(input, protocol.LP([]byte(k.Rendezvous))...)
-	input = append(input, protocol.LP(k.SecretBytes())...)
+	label, err := protocol.LP([]byte("fsend-resume-master-v1"))
+	if err != nil {
+		return nil, err
+	}
+	rendezvous, err := protocol.LP([]byte(k.Rendezvous))
+	if err != nil {
+		return nil, err
+	}
+	secret, err := protocol.LP(k.SecretBytes())
+	if err != nil {
+		return nil, err
+	}
+	input := make([]byte, 0, len(label)+len(rendezvous)+len(secret))
+	input = append(input, label...)
+	input = append(input, rendezvous...)
+	input = append(input, secret...)
 	master := code.Argon2Master(input)
 	id := code.IdentityFromMaster(master, "fsend-resume-sign-v1")
 

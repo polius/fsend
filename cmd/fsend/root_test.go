@@ -770,3 +770,26 @@ func TestResolveSubcommandCollision(t *testing.T) {
 		}
 	})
 }
+
+func TestDispatch_OldTenLetterCodeGivesE004(t *testing.T) {
+	t.Chdir(t.TempDir())
+	cmd := rootCmd()
+	cmd.SetArgs([]string{"abc-defg-jkm"})
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	err := cmd.Execute()
+	if !errors.Is(err, fserrors.ErrInvalidCodeFormat) {
+		t.Fatalf("old 10-letter code = %v, want ErrInvalidCodeFormat (E004)", err)
+	}
+	// An existing file with the same shape still sends instead of being rejected.
+	if werr := os.WriteFile("abc-defg-jkm", []byte("x"), 0o600); werr != nil {
+		t.Fatal(werr)
+	}
+	cmd2 := rootCmd()
+	cmd2.SetArgs([]string{"--preview", "abc-defg-jkm"})
+	cmd2.SetOut(io.Discard)
+	cmd2.SetErr(io.Discard)
+	if err := cmd2.Execute(); errors.Is(err, fserrors.ErrInvalidCodeFormat) {
+		t.Fatalf("existing old-code-named file rejected as E004: %v", err)
+	}
+}

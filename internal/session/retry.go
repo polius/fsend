@@ -137,6 +137,8 @@ func WaitForReceiver(ctx context.Context, client *signaling.Client, sessionID, s
 			return nil, ctx.Err()
 		case errors.Is(err, fserrors.ErrCodeNotFound):
 			return nil, fserrors.ErrSessionExpired
+		case errors.Is(err, fserrors.ErrSessionExpired):
+			return nil, err
 		default:
 			consecFails++
 			if consecFails >= maxFails {
@@ -212,6 +214,7 @@ func JoinRace(ctx context.Context, client *signaling.Client, key resume.Key, opt
 		}
 		retryable := !throttled && (errors.Is(err, fserrors.ErrCodeNotFound) ||
 			errors.Is(err, fserrors.ErrCodeAlreadyClaimed) ||
+			errors.Is(err, fserrors.ErrSessionConflict) ||
 			errors.Is(err, signaling.ErrJoinOutcomeUnknown))
 		if !retryable || time.Now().After(deadline) {
 			if lan != nil && ctx.Err() == nil {

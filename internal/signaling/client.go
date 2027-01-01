@@ -224,7 +224,10 @@ func (c *Client) createOnceWithIdentity(ctx context.Context, canonical string, i
 	if err != nil {
 		return nil, err
 	}
-	sig := signCreate(id, nonce, signalingBytes)
+	sig, err := signCreate(id, nonce, signalingBytes)
+	if err != nil {
+		return nil, err
+	}
 	var out server.CreateSessionResponse
 	req := server.CreateSessionRequest{
 		ClientVersion:   c.version,
@@ -236,6 +239,9 @@ func (c *Client) createOnceWithIdentity(ctx context.Context, canonical string, i
 	if err := c.do(ctx, http.MethodPost, "/v1/session", req, &out, nil); err != nil {
 		return nil, err
 	}
+	if err := validateCreateResponse(out); err != nil {
+		return nil, err
+	}
 	return &CreateResult{
 		CreateSessionResponse: out,
 		Code:                  canonical,
@@ -244,12 +250,33 @@ func (c *Client) createOnceWithIdentity(ctx context.Context, canonical string, i
 	}, nil
 }
 
-func signCreate(id *code.Identity, nonce, signaling []byte) []byte {
-	return ed25519.Sign(id.Private, protocol.CreateInput(id.Public, nonce, signaling))
+func validateCreateResponse(out server.CreateSessionResponse) error {
+	if !server.ValidSessionID(out.SessionID) {
+		return malformedResponse("session id")
+	}
+	if _, err := protocol.ParseNonce(out.SenderToken); err != nil {
+		return malformedResponse("sender token")
+	}
+	if out.TTLSeconds <= 0 {
+		return malformedResponse("ttl")
+	}
+	return nil
 }
 
-func signJoin(id *code.Identity, sessionID string, epoch uint64, challenge, nonce, signaling []byte) []byte {
-	return ed25519.Sign(id.Private, protocol.JoinInput(id.Public, sessionID, epoch, challenge, nonce, signaling))
+func signCreate(id *code.Identity, nonce, signaling []byte) ([]byte, error) {
+	input, err := protocol.CreateInput(id.Public, nonce, signaling)
+	if err != nil {
+		return nil, err
+	}
+	return ed25519.Sign(id.Private, input), nil
+}
+
+func signJoin(id *code.Identity, sessionID string, epoch uint64, challenge, nonce, signaling []byte) ([]byte, error) {
+	input, err := protocol.JoinInput(id.Public, sessionID, epoch, challenge, nonce, signaling)
+	if err != nil {
+		return nil, err
+	}
+	return ed25519.Sign(id.Private, input), nil
 }
 
 // Join performs the challenge + signed Join flow for a share code.
@@ -281,7 +308,7 @@ func (c *Client) JoinIdentity(ctx context.Context, id *code.Identity) (*JoinResu
 		server.JoinChallengeRequest{ClientVersion: c.version, Slot: id.Slot}, &challenge, nil); err != nil {
 		return nil, err
 	}
-	if len(challenge.SessionID) != 26 || challenge.Epoch == 0 {
+	if !server.ValidSessionID(challenge.SessionID) || challenge.Epoch == 0 {
 		return nil, malformedResponse("challenge state")
 	}
 	challengeBytes, err := protocol.ParseNonce(challenge.Challenge)
@@ -300,7 +327,10 @@ func (c *Client) JoinIdentity(ctx context.Context, id *code.Identity) (*JoinResu
 	if err != nil {
 		return nil, err
 	}
-	sig := signJoin(id, challenge.SessionID, challenge.Epoch, challengeBytes, nonce, signalingBytes)
+	sig, err := signJoin(id, challenge.SessionID, challenge.Epoch, challengeBytes, nonce, signalingBytes)
+	if err != nil {
+		return nil, err
+	}
 	var out server.JoinSessionResponse
 	req := server.JoinSessionRequest{
 		ClientVersion:     c.version,
@@ -321,6 +351,9 @@ func (c *Client) JoinIdentity(ctx context.Context, id *code.Identity) (*JoinResu
 	if out.SessionID != challenge.SessionID || out.Epoch != challenge.Epoch || out.Challenge != challenge.Challenge {
 		return nil, malformedResponse("join state")
 	}
+	if _, err := protocol.ParseNonce(out.ReceiverToken); err != nil {
+		return nil, malformedResponse("receiver token")
+	}
 	peerICE, err := verifySenderBlob(id.Public, out.SenderBlob)
 	if err != nil {
 		return nil, err
@@ -336,6 +369,9 @@ func (c *Client) JoinIdentity(ctx context.Context, id *code.Identity) (*JoinResu
 // Wait long-polls the sender's session. A waiting timeout is returned as a
 // WaitResponse with State "waiting"; callers re-poll.
 func (c *Client) Wait(ctx context.Context, sessionID, senderToken string, id *code.Identity) (*WaitResult, error) {
+	if !server.ValidSessionID(sessionID) {
+		return nil, malformedResponse("session id")
+	}
 	var out server.WaitResponse
 	if err := c.do(ctx, http.MethodPost, "/v1/session/"+sessionID+"/wait",
 		server.WaitRequest{}, &out, withAuth(senderToken)); err != nil {
@@ -345,7 +381,7 @@ func (c *Client) Wait(ctx context.Context, sessionID, senderToken string, id *co
 	if out.State == "waiting" {
 		return result, nil
 	}
-	if out.State != "paired" || out.ReceiverBlob == nil {
+	if out.State != "paired" || out.ReceiverBlob == nil || out.Epoch == 0 {
 		return nil, malformedResponse("wait state")
 	}
 	challenge, err := protocol.ParseNonce(out.Challenge)
@@ -466,7 +502,11 @@ func verifySenderBlob(pk []byte, blob server.SenderBlob) (server.IceCreds, error
 	if err != nil {
 		return server.IceCreds{}, malformedResponse("sender signature")
 	}
-	if !protocol.Verify(pk, protocol.CreateInput(pk, nonce, signalingBytes), sig) {
+	input, err := protocol.CreateInput(pk, nonce, signalingBytes)
+	if err != nil {
+		return server.IceCreds{}, malformedResponse("sender input")
+	}
+	if !protocol.Verify(pk, input, sig) {
 		return server.IceCreds{}, fmt.Errorf("%w: sender Create signature", fserrors.ErrPeerAuthFailed)
 	}
 	return parseIceCreds(signalingBytes)
@@ -492,7 +532,11 @@ func verifyReceiverBlob(pk []byte, sessionID string, epoch uint64, challengeHex 
 	if err != nil {
 		return server.IceCreds{}, malformedResponse("receiver signature")
 	}
-	if !protocol.Verify(pk, protocol.JoinInput(pk, sessionID, epoch, challenge, nonce, signalingBytes), sig) {
+	input, err := protocol.JoinInput(pk, sessionID, epoch, challenge, nonce, signalingBytes)
+	if err != nil {
+		return server.IceCreds{}, malformedResponse("receiver input")
+	}
+	if !protocol.Verify(pk, input, sig) {
 		return server.IceCreds{}, fmt.Errorf("%w: receiver Join signature", fserrors.ErrPeerAuthFailed)
 	}
 	return parseIceCreds(signalingBytes)
@@ -540,6 +584,14 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any, opt *
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if strings.HasPrefix(path, "/v1/") && resp.Header.Get(server.ProtocolHeader) == "" {
+		// A proxy-generated error lacks the server's protocol header too;
+		// do not misreport it as an old fsend server.
+		if resp.StatusCode >= 500 {
+			return fmt.Errorf("%w: server returned HTTP %d", fserrors.ErrServerUnreachable, resp.StatusCode)
+		}
+		if resp.StatusCode == http.StatusRequestEntityTooLarge {
+			return fmt.Errorf("%w: request too large (HTTP 413)", fserrors.ErrProtocolError)
+		}
 		return fserrors.ErrServerTooOld
 	}
 	if resp.StatusCode == http.StatusNoContent {
@@ -561,23 +613,52 @@ func statusToFsendErr(resp *http.Response) error {
 	if resp.StatusCode < 400 {
 		return nil
 	}
-	switch resp.StatusCode {
-	case http.StatusNotFound:
-		return fserrors.ErrCodeNotFound
-	case http.StatusConflict:
-		return fserrors.ErrCodeAlreadyClaimed
-	case http.StatusGone:
-		return fserrors.ErrServerRetired
-	case http.StatusUpgradeRequired:
-		return fserrors.ErrClientTooOld
-	case http.StatusTooManyRequests:
-		return fserrors.ErrRateLimited
-	case http.StatusUnauthorized:
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+	var er server.ErrorResponse
+	_ = json.Unmarshal(body, &er)
+	switch er.Code {
+	case server.ErrCodeServerPassword:
 		return fserrors.ErrServerAuthRequired
-	case http.StatusForbidden:
+	case server.ErrCodeClientTooOld:
+		return fserrors.ErrClientTooOld
+	case server.ErrCodeRateLimited:
+		return fserrors.ErrRateLimited
+	case server.ErrCodeSlotTaken:
+		return fserrors.ErrCodeAlreadyClaimed
+	case server.ErrCodeCodeNotFound:
+		return fserrors.ErrCodeNotFound
+	case server.ErrCodeSessionNotFound:
+		return fserrors.ErrSessionExpired
+	case server.ErrCodeNotJoinable, server.ErrCodeNotConfirmable,
+		server.ErrCodeNotReleasable, server.ErrCodeSignalConflict,
+		server.ErrCodeInvalidToken:
+		return fserrors.ErrSessionConflict
+	case server.ErrCodeRoleForbidden, server.ErrCodeBodyTooLarge,
+		server.ErrCodeBadRequest:
+		return fmt.Errorf("%w: server rejected request", fserrors.ErrProtocolError)
+	case server.ErrCodeInvalidSig:
 		return fserrors.ErrPeerAuthFailed
 	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	switch {
+	case resp.StatusCode >= 500:
+		return fmt.Errorf("%w: server returned HTTP %d", fserrors.ErrServerUnreachable, resp.StatusCode)
+	case resp.StatusCode == http.StatusNotFound:
+		return fserrors.ErrCodeNotFound
+	case resp.StatusCode == http.StatusConflict:
+		return fserrors.ErrCodeAlreadyClaimed
+	case resp.StatusCode == http.StatusGone:
+		return fserrors.ErrServerRetired
+	case resp.StatusCode == http.StatusUpgradeRequired:
+		return fserrors.ErrClientTooOld
+	case resp.StatusCode == http.StatusTooManyRequests:
+		return fserrors.ErrRateLimited
+	case resp.StatusCode == http.StatusUnauthorized:
+		return fserrors.ErrServerAuthRequired
+	case resp.StatusCode == http.StatusForbidden:
+		return fserrors.ErrPeerAuthFailed
+	case resp.StatusCode == http.StatusBadRequest:
+		return fmt.Errorf("%w: server rejected request", fserrors.ErrProtocolError)
+	}
 	return fmt.Errorf("signaling: status %d: %s", resp.StatusCode, bytes.TrimSpace(body))
 }
 

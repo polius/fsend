@@ -93,6 +93,33 @@ func slotOf(priv ed25519.PrivateKey) string {
 	return hex.EncodeToString(priv.Public().(ed25519.PublicKey))
 }
 
+func mustCreateInput(t *testing.T, pub []byte, nonce, signaling []byte) []byte {
+	t.Helper()
+	in, err := protocol.CreateInput(pub, nonce, signaling)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return in
+}
+
+func mustJoinInput(t *testing.T, pub []byte, sessionID string, epoch uint64, challenge, nonce, signaling []byte) []byte {
+	t.Helper()
+	in, err := protocol.JoinInput(pub, sessionID, epoch, challenge, nonce, signaling)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return in
+}
+
+func mustSignalInput(t *testing.T, pub []byte, sessionID string, epoch uint64, role string, seq uint64, kind string, body []byte) []byte {
+	t.Helper()
+	in, err := protocol.SignalInput(pub, sessionID, epoch, role, seq, kind, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return in
+}
+
 func createRequest(t *testing.T, priv ed25519.PrivateKey, signaling string) CreateSessionRequest {
 	t.Helper()
 	pub := priv.Public().(ed25519.PublicKey)
@@ -100,7 +127,7 @@ func createRequest(t *testing.T, priv ed25519.PrivateKey, signaling string) Crea
 	if err != nil {
 		t.Fatal(err)
 	}
-	sig := ed25519.Sign(priv, protocol.CreateInput(pub, nonce, []byte(signaling)))
+	sig := ed25519.Sign(priv, mustCreateInput(t, pub, nonce, []byte(signaling)))
 	return CreateSessionRequest{
 		ClientVersion:   "test",
 		Slot:            hex.EncodeToString(pub),
@@ -164,7 +191,7 @@ func signedJoinRequest(t *testing.T, priv ed25519.PrivateKey, ch JoinChallengeRe
 	if err != nil {
 		t.Fatal(err)
 	}
-	sig := ed25519.Sign(priv, protocol.JoinInput(pub, ch.SessionID, ch.Epoch, challenge, nonce, []byte(signaling)))
+	sig := ed25519.Sign(priv, mustJoinInput(t, pub, ch.SessionID, ch.Epoch, challenge, nonce, []byte(signaling)))
 	return JoinSessionRequest{
 		ClientVersion:     "test",
 		Slot:              hex.EncodeToString(pub),
@@ -201,7 +228,7 @@ func joinSessionKey(t *testing.T, baseURL string, priv ed25519.PrivateKey, creat
 func signalEnvelope(t *testing.T, priv ed25519.PrivateKey, sessionID string, epoch uint64, role string, seq uint64, kind, body string) SignalEnvelope {
 	t.Helper()
 	pub := priv.Public().(ed25519.PublicKey)
-	sig := ed25519.Sign(priv, protocol.SignalInput(pub, sessionID, epoch, role, seq, kind, []byte(body)))
+	sig := ed25519.Sign(priv, mustSignalInput(t, pub, sessionID, epoch, role, seq, kind, []byte(body)))
 	return SignalEnvelope{
 		Slot:      hex.EncodeToString(pub),
 		SessionID: sessionID,
@@ -245,6 +272,14 @@ func TestProtocolHeaderAndLegacyJoinUpgrade(t *testing.T) {
 	}
 	if got := rec.Header().Get(ProtocolHeader); got != "5" {
 		t.Errorf("426 protocol header = %q, want 5", got)
+	}
+	// A current client must not get an empty 200 from the removed route.
+	req2 := httptest.NewRequest(http.MethodPost, "/v1/session/"+testSlot+"/join", nil)
+	setClientHeaders(req2)
+	rec2 := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusNotFound {
+		t.Errorf("current client on legacy join path = %d, want 404", rec2.Code)
 	}
 }
 
@@ -1184,4 +1219,87 @@ func (f *fakeRelay) Healthy() bool               { return !f.dead }
 func (f *fakeRelay) Forwarding() bool            { return !f.noForward }
 func (f *fakeRelay) Metrics() relay.Metrics {
 	return relay.Metrics{Forwarding: !f.noForward, Healthy: !f.dead}
+}
+
+func TestRateLimit_BeforeSignatureVerification(t *testing.T) {
+	s := New(Config{MaxNewSessionsPerMin: 1, LongPollTimeout: time.Millisecond})
+	h := s.Handler()
+	priv := newTestKey(t)
+	bad := createRequest(t, priv, testSenderSignaling)
+	bad.Signature = strings.Repeat("0", 128)
+	body, _ := json.Marshal(bad)
+	makeReq := func() *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/v1/session", bytes.NewReader(body))
+		r.RemoteAddr = "203.0.113.44:1234"
+		r.Header.Set("Content-Type", "application/json")
+		setClientHeaders(r)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+	if got := makeReq().Code; got != http.StatusForbidden {
+		t.Fatalf("invalid signature status = %d, want 403", got)
+	}
+	// The failed attempt consumed the IP's rate budget; the next Create must
+	// be rejected before signature verification.
+	valid := createRequest(t, priv, testSenderSignaling)
+	body, _ = json.Marshal(valid)
+	if got := makeReq().Code; got != http.StatusTooManyRequests {
+		t.Fatalf("valid Create after invalid attempt = %d, want 429", got)
+	}
+}
+
+func TestWaitingSessionCapTracksState(t *testing.T) {
+	s := New(Config{
+		ServerVersion:        "0.0.0-test",
+		UnpairedTTL:          time.Hour,
+		PairedTTL:            time.Hour,
+		TentativeTTL:         time.Hour,
+		LongPollTimeout:      50 * time.Millisecond,
+		MaxWaitingSessions:   1,
+		MaxNewSessionsPerMin: 100,
+	})
+	srv := httptest.NewServer(s.Handler())
+	t.Cleanup(srv.Close)
+
+	first := createSessionKey(t, srv.URL, testKey)
+	resp := postJSON(t, srv.URL+"/v1/session", createRequest(t, testKey2, testSenderSignaling))
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("second waiting session = %d, want 429", resp.StatusCode)
+	}
+
+	joined := joinSessionKey(t, srv.URL, testKey, first)
+	// Joining moves the session out of waiting, freeing the slot.
+	second := createSessionKey(t, srv.URL, testKey2)
+	// Deleting one frees the slot again.
+	del := func(sid, tok string) {
+		delReq, _ := http.NewRequest(http.MethodDelete, srv.URL+"/v1/session/"+sid, nil)
+		setClientHeaders(delReq)
+		delReq.Header.Set("Authorization", "Bearer "+tok)
+		delResp, err := http.DefaultClient.Do(delReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		delResp.Body.Close()
+		if delResp.StatusCode != http.StatusNoContent {
+			t.Fatalf("delete = %d, want 204", delResp.StatusCode)
+		}
+	}
+	del(second.SessionID, second.SenderToken)
+	third := createSessionKey(t, srv.URL, newTestKey(t))
+	// Releasing a paired session requeues it (waiting count rises again).
+	rel := postJSONAuth(t, srv.URL+"/v1/session/"+first.SessionID+"/release", ReleaseRequest{Epoch: joined.Epoch}, first.SenderToken)
+	rel.Body.Close()
+	if rel.StatusCode != http.StatusNoContent {
+		t.Fatalf("release = %d, want 204", rel.StatusCode)
+	}
+	resp3 := postJSON(t, srv.URL+"/v1/session", createRequest(t, newTestKey(t), testSenderSignaling))
+	resp3.Body.Close()
+	if resp3.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("waiting create after requeue = %d, want 429", resp3.StatusCode)
+	}
+	del(first.SessionID, first.SenderToken)
+	del(third.SessionID, third.SenderToken)
+	createSessionKey(t, srv.URL, newTestKey(t))
 }

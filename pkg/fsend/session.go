@@ -75,7 +75,9 @@ type SendOptions struct {
 	// CodeLength selects the generated share-code length: 16 (default, 80
 	// bits) or 32 (160 bits).
 	CodeLength int
-	// OnCode fires once when the share code is ready, before pairing starts.
+	// OnCode fires once when the share code is ready to share: after the
+	// pairing server accepted it, or when local-network pairing begins/wins.
+	// It may not fire if the send fails before either path succeeds.
 	OnCode func(shareCode string)
 	// OnPeer fires when a receiver answers the greeting. accepted reports
 	// whether the receiver agreed to receive.

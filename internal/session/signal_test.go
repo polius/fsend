@@ -10,13 +10,18 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/polius/fsend/internal/code"
 	"github.com/polius/fsend/internal/fserrors"
 	"github.com/polius/fsend/internal/protocol"
 	"github.com/polius/fsend/internal/server"
 	"github.com/polius/fsend/internal/signaling"
+	"github.com/polius/fsend/internal/wire"
 )
 
 func TestSignalChannel_SendsAndVerifies(t *testing.T) {
@@ -143,4 +148,62 @@ func signalMutatingProxy(t *testing.T, baseURL string, mutate func([]server.Sign
 	ts := httptest.NewServer(proxy)
 	t.Cleanup(ts.Close)
 	return ts.URL
+}
+
+func TestSignalChannel_SendSerializesSequence(t *testing.T) {
+	id, err := code.Derive(testCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var order []uint64
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(server.ProtocolHeader, strconv.Itoa(int(wire.ProtocolVersion)))
+		if r.Header.Get(server.ProtocolHeader) == "" {
+			t.Error("missing protocol header")
+		}
+		var env server.SignalEnvelope
+		if err := json.NewDecoder(r.Body).Decode(&env); err != nil {
+			t.Errorf("decode signal: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if env.Seq == 1 {
+			// If two uploads race, seq 2 overtakes this one and the real
+			// server would reject the delayed seq 1 as stale.
+			time.Sleep(100 * time.Millisecond)
+		}
+		mu.Lock()
+		order = append(order, env.Seq)
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer ts.Close()
+	ch := NewSignalChannel(signaling.New(ts.URL, "test"), "01ARZ3NDEKTSV4RRFFQ69G5FAV", strings.Repeat("a", 64), 1, "sender", id)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for _, body := range [][]byte{[]byte("one"), []byte("two")} {
+		wg.Add(1)
+		go func(b []byte) {
+			defer wg.Done()
+			<-start
+			errs <- ch.Send(ctx, SignalKindCandidate, b)
+		}(body)
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("Send: %v", err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(order) != 2 || order[0] != 1 || order[1] != 2 {
+		t.Fatalf("server saw sequence order %v, want [1 2]", order)
+	}
 }

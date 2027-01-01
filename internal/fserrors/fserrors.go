@@ -27,6 +27,10 @@ var (
 	ErrCodeNotFound = errors.New("code not found")
 	// E003
 	ErrCodeAlreadyClaimed = errors.New("code already claimed")
+	// E065 — a signaling request hit a different pairing state/epoch than
+	// the one it was signed for (e.g. the session was requeued or its role
+	// token was replaced). Retryable protocol churn, not a password error.
+	ErrSessionConflict = errors.New("pairing session conflict")
 	// E004
 	ErrInvalidCodeFormat = errors.New("invalid code format")
 	// E006
@@ -266,6 +270,12 @@ var catalog = map[error]Entry{
 		Code: "E003", Exit: 3,
 		Message: "That code has already been claimed by another receiver.",
 		Action:  "Ask the sender to generate a fresh code.",
+	},
+	ErrSessionConflict: {
+		Code: "E065", Exit: 65,
+		Message: "The pairing session changed state.",
+		Action: "If the sender is still running, try again; otherwise ask for a new\n" +
+			"  code and start a fresh transfer.",
 	},
 	ErrInvalidCodeFormat: {
 		Code: "E004", Exit: 4,

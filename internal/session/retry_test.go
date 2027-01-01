@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -177,7 +178,11 @@ func waitResponseFor(t *testing.T, identity *code.Identity, sessionID string) se
 	nonce, _ := protocol.Random32()
 	nonceHex := protocol.Hex(nonce)
 	signalingBytes := []byte(`{"ufrag":"u","pwd":"p"}`)
-	sig := ed25519.Sign(identity.Private, protocol.JoinInput(identity.Public, sessionID, 1, challenge, nonce, signalingBytes))
+	input, err := protocol.JoinInput(identity.Public, sessionID, 1, challenge, nonce, signalingBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := ed25519.Sign(identity.Private, input)
 	blob := server.ReceiverBlob{
 		Slot: identity.Slot, SessionID: sessionID, Epoch: 1, Challenge: challengeHex,
 		ReceiverNonce: nonceHex, ReceiverSignaling: protocol.EncodeBlob(signalingBytes),
@@ -279,7 +284,7 @@ func TestCreateWithRetry_RecoversAfterOutage(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"session_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","sender_token":"t"}`))
+		_, _ = w.Write([]byte(`{"session_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV","sender_token":"` + strings.Repeat("a", 64) + `","ttl_seconds":60}`))
 	}))
 	defer ts.Close()
 	var downs int32

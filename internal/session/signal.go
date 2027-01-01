@@ -34,6 +34,7 @@ type SignalChannel struct {
 	id        *code.Identity
 
 	mu       sync.Mutex
+	sendMu   sync.Mutex // serializes seq assignment + upload so the server sees strictly increasing seq
 	nextSeq  uint64
 	lastSeen map[string]uint64
 }
@@ -60,15 +61,23 @@ type Signal struct {
 }
 
 // Send signs body under kind with the next sequence number and uploads it.
+// Sends are serialized: the server rejects any envelope whose seq is not
+// above the highest already accepted for the role/epoch, so letting two
+// concurrent uploads race would silently drop the lower-seq one.
 func (c *SignalChannel) Send(ctx context.Context, kind string, body []byte) error {
 	if len(body) > protocol.MaxSignalingBlobBytes {
 		return fmt.Errorf("signaling body too large: %d bytes", len(body))
 	}
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
 	c.mu.Lock()
 	c.nextSeq++
 	seq := c.nextSeq
 	c.mu.Unlock()
-	input := protocol.SignalInput(c.id.Public, c.sessionID, c.epoch, c.role, seq, kind, body)
+	input, err := protocol.SignalInput(c.id.Public, c.sessionID, c.epoch, c.role, seq, kind, body)
+	if err != nil {
+		return err
+	}
 	sig := ed25519.Sign(c.id.Private, input)
 	env := server.SignalEnvelope{
 		Slot:      c.id.Slot,
@@ -119,7 +128,10 @@ func (c *SignalChannel) Pull(ctx context.Context) ([]Signal, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: malformed signaling signature", fserrors.ErrPeerAuthFailed)
 		}
-		input := protocol.SignalInput(pk, c.sessionID, c.epoch, env.Role, env.Seq, env.Kind, body)
+		input, err := protocol.SignalInput(pk, c.sessionID, c.epoch, env.Role, env.Seq, env.Kind, body)
+		if err != nil {
+			return nil, fmt.Errorf("%w: malformed signaling input", fserrors.ErrPeerAuthFailed)
+		}
 		if !protocol.Verify(pk, input, sig) {
 			return nil, fmt.Errorf("%w: invalid signaling signature", fserrors.ErrPeerAuthFailed)
 		}

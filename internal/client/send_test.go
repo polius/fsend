@@ -1,9 +1,12 @@
 package client
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +19,7 @@ import (
 	"github.com/polius/fsend/internal/code"
 	"github.com/polius/fsend/internal/fserrors"
 	"github.com/polius/fsend/internal/resume"
+	"github.com/polius/fsend/internal/server"
 	"github.com/polius/fsend/internal/signaling"
 )
 
@@ -369,5 +373,142 @@ func TestWatchSessionGone_IgnoresUnreachableThenCancels(t *testing.T) {
 	case <-cancelled:
 	case <-time.After(5 * time.Second):
 		t.Fatal("deleted session did not cancel watch")
+	}
+}
+
+func TestSenderTimingFitsTentativeWindow(t *testing.T) {
+	// Server default TentativeTTL is 45s; path setup + accept + confirm must
+	// finish before the server auto-requeues the epoch.
+	if defaultFirstAcceptTimeout >= defaultTentativeConfirmBudget {
+		t.Fatalf("accept timeout %v must be below confirm budget %v", defaultFirstAcceptTimeout, defaultTentativeConfirmBudget)
+	}
+	if defaultTentativeConfirmBudget+defaultSessionDeleteTimeout >= 45*time.Second {
+		t.Fatalf("confirm budget %v + final confirm timeout %v must stay below 45s TentativeTTL",
+			defaultTentativeConfirmBudget, defaultSessionDeleteTimeout)
+	}
+}
+
+func TestCodeGate_PublishesWhenLANWinsOrServerUnavailable(t *testing.T) {
+	var got []string
+	cb := func(c string) { got = append(got, c) }
+
+	// Server still pending (Create not 2xx): LAN becoming ready alone does
+	// not publish.
+	g := newCodeGate(testCode, cb, false)
+	g.markLANReady()
+	if len(got) != 0 {
+		t.Fatalf("published before server 2xx/LAN winner: %v", got)
+	}
+	// runSendRound calls publish() once LAN pairing wins.
+	g.publish()
+	if len(got) != 1 || got[0] != testCode {
+		t.Fatalf("LAN winner publish = %v, want [%s]", got, testCode)
+	}
+	g.serverReady()
+	g.publish()
+	if len(got) != 1 {
+		t.Fatalf("OnCode fired more than once: %v", got)
+	}
+
+	// Server disabled/unavailable + LAN ready publishes immediately.
+	got = nil
+	g2 := newCodeGate(testCode, cb, true)
+	g2.markLANReady()
+	if len(got) != 1 {
+		t.Fatalf("local/unavailable publish = %v, want one", got)
+	}
+}
+
+// A Confirm rejected because the server requeued the epoch must not kill or
+// replace the send; the sender waits for the next Join and confirms that one.
+func TestPairInternet_RecoversFromConfirmConflict(t *testing.T) {
+	_, baseURL := newSignalingTestServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	confirmHit := make(chan struct{})
+	var once atomic.Bool
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/confirm") && once.CompareAndSwap(false, true) {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			var req server.ConfirmRequest
+			_ = json.Unmarshal(body, &req)
+			relURL := baseURL + strings.TrimSuffix(r.URL.Path, "/confirm") + "/release"
+			relBody, _ := json.Marshal(server.ReleaseRequest(req))
+			relReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, relURL, bytes.NewReader(relBody))
+			relReq.Header.Set("Content-Type", "application/json")
+			relReq.Header.Set(server.ProtocolHeader, "5")
+			relReq.Header.Set("Authorization", r.Header.Get("Authorization"))
+			resp, err := http.DefaultClient.Do(relReq)
+			if err == nil {
+				resp.Body.Close()
+			}
+			w.Header().Set(server.ProtocolHeader, "5")
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_, _ = io.WriteString(w, `{"error":"session is not confirmable at this epoch","code":"not_confirmable"}`)
+			close(confirmHit)
+			return
+		}
+		proxyTo(t, baseURL, w, r)
+	}))
+	defer ts.Close()
+
+	req := sendRequestFor(ts.URL, func(r *SendRequest) {
+		r.PathMode = PathDirect
+		r.Timing.WaitRetryStep = 10 * time.Millisecond
+		r.Timing.ServerRetryMax = 50 * time.Millisecond
+	})
+	gate := newCodeGate(testCode, nil, false)
+	type pairResult struct {
+		p   *internetPairing
+		err error
+	}
+	done := make(chan pairResult, 1)
+	go func() {
+		p, err := pairInternet(ctx, req, &senderRound{key: resume.CodeKey(testCode)}, gate, func(error) {}, nil)
+		done <- pairResult{p, err}
+	}()
+
+	// First receiver joins epoch 1 and connects; the proxy turns Confirm
+	// into a requeue + 409 not_confirmable.
+	r1 := signaling.New(baseURL, "test")
+	j1 := joinUntil(ctx, t, r1, testCode)
+	link1, err := linkViaInternet(ctx, ReceiveRequest{PathMode: PathDirect}, r1, j1)
+	if err != nil {
+		t.Fatalf("link1: %v", err)
+	}
+	defer link1.Close()
+	if res1, err := link1.Dial(ctx, resume.CodeKey(testCode).PAKEString()); err == nil {
+		defer res1.Close()
+	}
+	select {
+	case <-confirmHit:
+	case <-time.After(10 * time.Second):
+		t.Fatal("sender never reached Confirm")
+	}
+
+	// Second receiver joins the requeued epoch 2; Confirm now succeeds.
+	r2 := signaling.New(baseURL, "test")
+	j2 := joinUntil(ctx, t, r2, testCode)
+	link2, err := linkViaInternet(ctx, ReceiveRequest{PathMode: PathDirect}, r2, j2)
+	if err != nil {
+		t.Fatalf("link2: %v", err)
+	}
+	defer link2.Close()
+	res2, err := link2.Dial(ctx, resume.CodeKey(testCode).PAKEString())
+	if err != nil {
+		t.Fatalf("second Dial: %v", err)
+	}
+	defer res2.Close()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("pairInternet after confirm conflict: %v", r.err)
+		}
+		r.p.cleanup()
+	case <-ctx.Done():
+		t.Fatal("sender never paired after confirm conflict")
 	}
 }

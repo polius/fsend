@@ -173,3 +173,16 @@ func TestTruncatedLongCodeIsDifferent(t *testing.T) {
 		t.Fatal("truncating a 32-char code reused the long code's slot")
 	}
 }
+
+func TestIsOldCode(t *testing.T) {
+	for _, s := range []string{"abc-defg-jkm", "ABC-DEFG-JKM", "abc defg jkm", "abcdefgjkm"} {
+		if !IsOldCode(s) {
+			t.Errorf("IsOldCode(%q) = false", s)
+		}
+	}
+	for _, s := range []string{"7K3M-9Q2X-4V8B-R5TZ", "report.pdf", "abc-defg", "abc-defg-jkmi"} {
+		if IsOldCode(s) {
+			t.Errorf("IsOldCode(%q) = true", s)
+		}
+	}
+}

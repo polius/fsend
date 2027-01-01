@@ -857,6 +857,11 @@ func dispatch(cmd *cobra.Command, f *flags) error {
 			return startReceive(f, c)
 		}
 	}
+	if code.IsOldCode(arg) {
+		if _, err := os.Lstat(arg); err != nil {
+			return fserrors.ErrInvalidCodeFormat
+		}
+	}
 	return runSend(f, []string{arg})
 }
 

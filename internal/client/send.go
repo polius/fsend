@@ -200,6 +200,10 @@ func durationOr(v, def time.Duration) time.Duration {
 // conflict and retry the round with a fresh code of the same length.
 var errFreshCode = errors.New("fresh code required")
 
+func sessionGone(err error) bool {
+	return errors.Is(err, fserrors.ErrCodeNotFound) || errors.Is(err, fserrors.ErrSessionExpired)
+}
+
 // Send runs the complete pairing and transfer-retry policy.
 func Send(ctx context.Context, req SendRequest) (*SendResult, error) {
 	hooks := req.Hooks
@@ -278,7 +282,7 @@ func newCodeGate(codeStr string, onCode func(string), serverUnavailable bool) *c
 	return &codeGate{code: codeStr, onCode: onCode, serverDown: serverUnavailable}
 }
 
-func (g *codeGate) serverReady() {
+func (g *codeGate) publish() {
 	if g == nil {
 		return
 	}
@@ -294,6 +298,8 @@ func (g *codeGate) serverReady() {
 		cb(codeStr)
 	}
 }
+
+func (g *codeGate) serverReady() { g.publish() }
 
 func (g *codeGate) serverUnavailable() {
 	if g == nil {
@@ -565,6 +571,9 @@ func runSendRound(ctx context.Context, req SendRequest, hooks SendHooks, sess *s
 
 	newKey := sess.paired(winner.firstRes().Streams.Binding)
 	winner.listener().SetSecret(newKey.PAKEString())
+	// If the LAN path won before Create returned 2xx, the code was never
+	// published; publish now that pairing is established so OnCode fires once.
+	gate.publish()
 
 	cancelPair()
 	var loserDone sync.WaitGroup
@@ -774,17 +783,19 @@ func pairInternet(ctx context.Context, req SendRequest, round *senderRound, gate
 		}
 		epoch := waitResp.Epoch
 		channel := session.NewSignalChannel(client, created.SessionID, created.SenderToken, epoch, "sender", created.Identity)
-		pc, pathInfo, err := establishInternetDataPath(ctx, req, client, created, waitResp, channel)
+		dataCtx, cancelData := context.WithTimeout(ctx, defaultTentativeConfirmBudget)
+		pc, pathInfo, err := establishInternetDataPath(dataCtx, req, client, created, waitResp, channel)
 		if err == nil {
 			pc = wrapPC(pc)
 		}
 		if err != nil {
+			cancelData()
 			if errors.Is(err, fserrors.ErrRelayBudgetExhausted) {
 				endSession()
 				return nil, err
 			}
 			relErr := release(epoch)
-			if errors.Is(relErr, fserrors.ErrCodeNotFound) && ctx.Err() == nil {
+			if sessionGone(relErr) && ctx.Err() == nil {
 				if err := recreate(); err != nil {
 					return nil, err
 				}
@@ -799,7 +810,7 @@ func pairInternet(ctx context.Context, req SendRequest, round *senderRound, gate
 			}
 			continue
 		}
-		acceptCtx, cancelAccept := context.WithTimeout(ctx, defaultFirstAcceptTimeout)
+		acceptCtx, cancelAccept := context.WithTimeout(dataCtx, defaultFirstAcceptTimeout)
 		watched := make(chan struct{})
 		go func() {
 			defer close(watched)
@@ -809,9 +820,10 @@ func pairInternet(ctx context.Context, req SendRequest, round *senderRound, gate
 		cancelAccept()
 		<-watched
 		if err != nil {
+			cancelData()
 			_ = pc.Close()
 			relErr := release(epoch)
-			if errors.Is(relErr, fserrors.ErrCodeNotFound) && ctx.Err() == nil {
+			if sessionGone(relErr) && ctx.Err() == nil {
 				if err := recreate(); err != nil {
 					return nil, err
 				}
@@ -829,10 +841,31 @@ func pairInternet(ctx context.Context, req SendRequest, round *senderRound, gate
 		cctx, cancel := context.WithTimeout(context.Background(), defaultSessionDeleteTimeout)
 		confirmErr := client.Confirm(cctx, created.SessionID, created.SenderToken, epoch)
 		cancel()
+		cancelData()
 		if confirmErr != nil {
 			teardown()
-			endSession()
-			return nil, confirmErr
+			switch {
+			case errors.Is(confirmErr, fserrors.ErrSessionConflict):
+				// The server requeued/changed epoch while we were finishing
+				// the handshake; keep waiting for the next Join instead of
+				// discarding the session or treating it as a code conflict.
+				if onVanished != nil {
+					onVanished()
+				}
+				continue
+			case errors.Is(confirmErr, fserrors.ErrSessionExpired):
+				if ctx.Err() != nil {
+					endSession()
+					return nil, ctx.Err()
+				}
+				if err := recreate(); err != nil {
+					return nil, err
+				}
+				continue
+			default:
+				endSession()
+				return nil, confirmErr
+			}
 		}
 		return &internetPairing{
 			listener:  ln,
@@ -863,7 +896,7 @@ func watchSessionGone(ctx context.Context, client *signaling.Client, created *si
 		rctx, rcancel := context.WithTimeout(ctx, defaultSessionDeleteTimeout)
 		_, err := client.PullSignals(rctx, created.SessionID, created.SenderToken, ^uint64(0))
 		rcancel()
-		if !errors.Is(err, fserrors.ErrCodeNotFound) {
+		if !sessionGone(err) {
 			continue
 		}
 		select {

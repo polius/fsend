@@ -496,6 +496,7 @@ declining a transfer. A prompt that gets no input at all (cron, CI,
 | `61` | `E061` `fsend server` stopped: its relay socket failed. |
 | `62` | `E062` Could not save the config file. |
 | `64` | `E064` The pairing server is too old; update it or switch servers. |
+| `65` | `E065` The pairing session changed state; retry or start a fresh transfer. |
 | `99` | `E099` Unexpected error. Run with `--debug` and open an issue. |
 | `130` | `E026` Cancelled (Ctrl-C). |
 | `141` | The output pipe closed early (e.g. `\| head`). |

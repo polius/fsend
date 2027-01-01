@@ -161,10 +161,32 @@ type RelayStatusResponse struct {
 	LimitBytes uint64 `json:"limit_bytes,omitempty"`
 }
 
-// ErrorResponse is the body of any 4xx/5xx response.
+// ErrorResponse is the body of any 4xx/5xx response. Code is a stable,
+// machine-readable reason so clients do not have to infer meaning from the
+// HTTP status alone.
 type ErrorResponse struct {
 	Error string `json:"error"`
+	Code  string `json:"code,omitempty"`
 }
+
+// Stable error codes carried in ErrorResponse.Code.
+const (
+	ErrCodeServerPassword  = "server_password_required"
+	ErrCodeClientTooOld    = "client_too_old"
+	ErrCodeRateLimited     = "rate_limited"
+	ErrCodeSlotTaken       = "slot_taken"
+	ErrCodeCodeNotFound    = "code_not_found"
+	ErrCodeSessionNotFound = "session_not_found"
+	ErrCodeNotJoinable     = "not_joinable"
+	ErrCodeNotConfirmable  = "not_confirmable"
+	ErrCodeNotReleasable   = "not_releasable"
+	ErrCodeSignalConflict  = "signal_conflict"
+	ErrCodeInvalidToken    = "invalid_role_token"
+	ErrCodeRoleForbidden   = "role_forbidden"
+	ErrCodeInvalidSig      = "invalid_signature"
+	ErrCodeBodyTooLarge    = "body_too_large"
+	ErrCodeBadRequest      = "bad_request"
+)
 
 // IceCreds is the inner sender_signaling / receiver_signaling payload.
 type IceCreds struct {
