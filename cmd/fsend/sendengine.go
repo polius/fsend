@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/polius/fsend/internal/client"
@@ -28,6 +29,7 @@ type cliSendAdapter struct {
 	cfg  *config.Config
 	code string
 
+	waitMu   sync.Mutex
 	waitSpin *uxlog.Spinner
 	waitMsg  string
 
@@ -60,6 +62,13 @@ func newCLISendAdapter(f *flags, plan *sendPlan, cfg *config.Config) *cliSendAda
 
 func (a *cliSendAdapter) onCode(canonical string) {
 	display := code.Format(canonical)
+	// The code is published asynchronously once pairing allows it, so
+	// onWaiting may already have started the waiting spinner. Stop that
+	// one before replacing the artifact; two live spinners would keep
+	// redrawing over later lines.
+	a.waitMu.Lock()
+	defer a.waitMu.Unlock()
+	a.stopWaitLocked()
 	a.code = display
 	a.waitSpin = printSendArtifact(a.f, display, a.plan, withServerOverride(a.cfg).IsDefault())
 }
@@ -78,6 +87,8 @@ func (a *cliSendAdapter) onWaiting(kind client.WaitKind, remaining time.Duration
 	if remaining <= expiryWarn {
 		msg = expiringLabel(msg, remaining)
 	}
+	a.waitMu.Lock()
+	defer a.waitMu.Unlock()
 	if a.waitSpin == nil {
 		a.waitSpin = startWaitSpinner(a.f, msg)
 	} else if a.waitMsg != msg {
@@ -87,6 +98,12 @@ func (a *cliSendAdapter) onWaiting(kind client.WaitKind, remaining time.Duration
 }
 
 func (a *cliSendAdapter) stopWait() {
+	a.waitMu.Lock()
+	defer a.waitMu.Unlock()
+	a.stopWaitLocked()
+}
+
+func (a *cliSendAdapter) stopWaitLocked() {
 	a.waitSpin.Stop()
 	a.waitSpin = nil
 }
