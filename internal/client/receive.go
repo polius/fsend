@@ -99,13 +99,14 @@ type RelayProbe struct {
 
 // Link is one route to the sender.
 type Link struct {
-	Path  connpath.Info
-	First *quicconn.AcceptResult
-	Dial  func(ctx context.Context, secret string) (*quicconn.AcceptResult, error)
-	Close func()
-	Relay *RelayProbe
-	LAN   bool
-	Leave func()
+	Path    connpath.Info
+	First   *quicconn.AcceptResult
+	Dial    func(ctx context.Context, secret string) (*quicconn.AcceptResult, error)
+	Close   func()
+	Relay   *RelayProbe
+	LAN     bool
+	Leave   func()
+	Release func()
 }
 
 // ReceiveRequest is the policy input for a receiver.
@@ -296,7 +297,9 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 		if m.Close != nil {
 			m.Close()
 		}
-		if m.Leave != nil {
+		if m.Release != nil {
+			m.Release()
+		} else if m.Leave != nil {
 			m.Leave()
 		}
 	}
@@ -373,6 +376,7 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 			}
 			link.First = res
 			link.Leave = func() { leaveSession(client, joined, req) }
+			link.Release = func() { releaseCandidate(client, joined) }
 			trialMu.Lock()
 			if matched == nil {
 				matched = link
