@@ -5,7 +5,8 @@ they work, what a server learns, and how fast they are
 ([Speed](#speed)).
 
 > Behaviour checked against source code on 24 October 2026 (fsend PAKE
-> rows updated 12 December 2026); speed and memory measured on
+> rows updated 12 December 2026; croc relay logging and caps checked
+> 1 January 2027); speed and memory measured on
 > 14 December 2026 against the latest releases: fsend (CPaceOQUAKE, wire
 > protocol 5), croc v11.7.2, magic-wormhole 0.25.0, sendme v0.37.3,
 > LocalSend CLI v1.19.1. Out of date?
@@ -82,6 +83,7 @@ the PAKE is bound.
 | PQ TLS group enforced on control and data | ✓ | ✗¹⁰ |
 | PAKE bound to the TLS session | ✓ | ~¹¹ |
 | Relay/server never learns a code word | ✓ | ✗ |
+| Server logs omit client IPs and secrets by default | ✓ | ✗¹⁹ |
 | Default code strength | **80 bits** | 38 bits |
 | Optional end-to-end password factor | ✓ | ✗¹² |
 | Peer confirmation part of the handshake | ✓ | ~¹³ |
@@ -121,6 +123,11 @@ code-derived Ed25519 identity, per-epoch challenges, and replay
 protection; croc's relay learns code-derived room material and has no
 equivalent signed rendezvous layer. The other tools use PAKE, ticket, or
 multicast models without code-derived signed signaling.
+¹⁹ fsend access logs carry route and status metadata only at every
+level, with no client IPs, paths, tokens, or bodies. croc's relay
+defaults to debug logging and logs connecting client IP addresses
+(`src/tcp/tcp.go`); it does redact room and password values from
+client-side errors.
 
 **Bottom line:** fsend is the stronger security design: PQ is mandatory
 for the end-to-end content and peer authentication, the PAKE is bound to
