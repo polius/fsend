@@ -80,7 +80,7 @@ func withServerOverride(cfg *config.Config) *config.Config {
 	if serverOverride == "" {
 		return cfg
 	}
-	return &config.Config{SchemaVersion: cfg.SchemaVersion, Server: serverOverride}
+	return &config.Config{SchemaVersion: cfg.SchemaVersion, Server: serverOverride, CodeLength: cfg.CodeLength}
 }
 
 // runConnect implements `fsend --connect ...`:

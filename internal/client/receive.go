@@ -186,8 +186,9 @@ func discoverSender(ctx context.Context, req ReceiveRequest, rs *recvSessionStat
 		cancelLAN = cancel
 		lanCh := make(chan session.LANResult, 1)
 		window := defaultLANQueryWindow
+		key := rs.key
 		go func() {
-			q, err := landisc.Query(lanCtx, rs.key.Master(), window)
+			q, err := landisc.Query(lanCtx, key.Master(), window)
 			lanCh <- session.LANResult{Query: q, Err: err}
 		}()
 		if req.PathMode == PathLocal {

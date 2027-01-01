@@ -209,7 +209,6 @@ type ControlMessage struct {
 type session struct {
 	ID                string
 	Slot              string // 64 lowercase hex Ed25519 public key
-	PublicKey         []byte // raw 32-byte Ed25519 public key
 	SenderRateKey     string
 	ReceiverRateKey   string
 	SenderBlob        SenderBlob

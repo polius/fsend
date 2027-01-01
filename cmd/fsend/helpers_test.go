@@ -317,14 +317,14 @@ func TestNormalizeServer(t *testing.T) {
 // and its password (which belongs to the saved server) is not sent.
 func TestServerOverride(t *testing.T) {
 	t.Cleanup(func() { serverOverride = "" })
-	saved := &config.Config{Server: "saved.example.com:443", ServerPassword: "pw"}
+	saved := &config.Config{Server: "saved.example.com:443", ServerPassword: "pw", CodeLength: 32}
 
 	t.Setenv("FSEND_SERVER", "env.example.com")
 	if err := setServerOverride(""); err != nil {
 		t.Fatal(err)
 	}
 	got := withServerOverride(saved)
-	if got.EffectiveServer() != "env.example.com:443" || got.ServerPassword != "" {
+	if got.EffectiveServer() != "env.example.com:443" || got.ServerPassword != "" || got.CodeLength != 32 {
 		t.Errorf("FSEND_SERVER: got %+v", got)
 	}
 	if saved.Server != "saved.example.com:443" {

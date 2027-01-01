@@ -36,7 +36,7 @@ type Config struct {
 	PairedTTL            time.Duration // default 600s
 	TentativeTTL         time.Duration // default 45s
 	LongPollTimeout      time.Duration // default 25s
-	MaxSessionsPerIP     int           // 0 = unlimited (opt-in caps)
+	MaxSessionsPerIP     int           // 0 = unlimited
 	MaxNewSessionsPerMin int           // 0 = unlimited
 	MaxJoinsPerIPPerMin  int           // 0 = unlimited
 	MaxJoinsPerMin       int           // 0 = unlimited
@@ -720,7 +720,6 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	sess := &session{
 		ID:            sid,
 		Slot:          body.Slot,
-		PublicKey:     append([]byte(nil), pk...),
 		SenderRateKey: rateKey,
 		SenderBlob: SenderBlob{
 			Slot:            body.Slot,

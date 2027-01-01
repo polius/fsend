@@ -91,6 +91,8 @@ type SendRequest struct {
 }
 
 // SendHooks are behavior callbacks. They do not know about terminal UI.
+// OnCode and OnWaiting may be called from different goroutines; adapters
+// must synchronize shared UI state.
 type SendHooks struct {
 	OnCode        func(code string)
 	OnWaiting     func(kind WaitKind, remaining time.Duration)
@@ -142,15 +144,7 @@ func (s *senderSession) resetFreshCode(codeStr string) {
 }
 
 type senderRound struct {
-	key    resume.Key
-	resume bool
-	mu     sync.Mutex
-}
-
-func (r *senderRound) currentKey() resume.Key {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.key
+	key resume.Key
 }
 
 type lanPairing struct {
@@ -412,7 +406,7 @@ func runSendRound(ctx context.Context, req SendRequest, hooks SendHooks, sess *s
 
 	charge := func() bool { return sess.budget.Fail() }
 	key, resumed := sess.current()
-	roundInfo := &senderRound{key: key, resume: resumed}
+	roundInfo := &senderRound{key: key}
 
 	lanCh := make(chan pairOutcome, 1)
 	serverCh := make(chan pairOutcome, 1)
@@ -752,7 +746,7 @@ func pairInternet(ctx context.Context, req SendRequest, round *senderRound, gate
 	if err != nil {
 		return nil, err
 	}
-	key := round.currentKey()
+	key := round.key
 	var created *signaling.CreateResult
 	create := func() error {
 		c, err := session.CreateWithRetry(ctx, client, key, session.CreateOptions{
