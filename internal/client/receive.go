@@ -147,9 +147,6 @@ func Receive(ctx context.Context, req ReceiveRequest) error {
 		if req.Hooks.OnLink != nil {
 			req.Hooks.OnLink(link.Path, link.LAN)
 		}
-		if req.Hooks.OnPhase != nil {
-			req.Hooks.OnPhase(PhaseChecking)
-		}
 		err = receiveOver(ctx, req, rs, link, round < maxRounds)
 		if err != nil && !rs.resumed && link.Leave != nil {
 			link.Leave()
@@ -419,6 +416,12 @@ func receiveOver(ctx context.Context, req ReceiveRequest, rs *recvSessionState, 
 		}
 		defer res.Close()
 		rs.paired(res.Streams.Binding)
+		// The connection is up now; only here does classification start.
+		// Announcing this phase before the dial made a stalled connection
+		// look like a slow "Checking existing files" scan.
+		if req.Hooks.OnPhase != nil {
+			req.Hooks.OnPhase(PhaseChecking)
+		}
 		if req.Hooks.RunReceive == nil {
 			return errors.New("client: RunReceive hook is required")
 		}
