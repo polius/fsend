@@ -810,12 +810,17 @@ func TestDispatch_OldTenLetterCodeGivesE004(t *testing.T) {
 
 func TestReceiveRejectsCodeLengthFlag(t *testing.T) {
 	t.Chdir(t.TempDir())
-	cmd := rootCmd()
-	cmd.SetArgs([]string{"--receive", "--code-length=32", "7K3M-9Q2X-4V8B-R5TZ"})
-	cmd.SetOut(io.Discard)
-	cmd.SetErr(io.Discard)
-	err := cmd.Execute()
-	if !errors.Is(err, fserrors.ErrUsage) || !strings.Contains(err.Error(), "--code-length only applies when sending") {
-		t.Fatalf("--receive --code-length=32 = %v, want usage error", err)
+	for _, args := range [][]string{
+		{"--receive", "--code-length=32", "7K3M-9Q2X-4V8B-R5TZ"},
+		{"--receive", "--code-length=32"},
+	} {
+		cmd := rootCmd()
+		cmd.SetArgs(args)
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		err := cmd.Execute()
+		if !errors.Is(err, fserrors.ErrUsage) || !strings.Contains(err.Error(), "--code-length only applies when sending") {
+			t.Fatalf("%v = %v, want usage error", args, err)
+		}
 	}
 }

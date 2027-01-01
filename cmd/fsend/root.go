@@ -674,6 +674,9 @@ func dispatch(cmd *cobra.Command, f *flags) error {
 	if !code.ValidLength(f.codeLength) {
 		return fmt.Errorf("%w: invalid --code-length %d (expected 16 or 32)", fserrors.ErrUsage, f.codeLength)
 	}
+	if f.forceReceive && f.codeLengthSet {
+		return fmt.Errorf("%w: --code-length only applies when sending (the receiver accepts 16 or 32)", fserrors.ErrUsage)
+	}
 	if !validMode(f.mode) {
 		return fmt.Errorf("%w: invalid --mode %q (expected: local, direct, or relay)", fserrors.ErrUsage, f.mode)
 	}

@@ -85,7 +85,7 @@ fsend [file|dir]... [flags]
 | `-p, --password[=<pw>]` | Requires a password. Bare `-p`/`--password` suggests a 256-bit default; press Enter to use it. The receiver uses the same value. Also `FSEND_PASSWORD`. |
 | `--exclude <glob,…>` | Skips matching entries in a folder: `--exclude 'node_modules,*.log'`. |
 | `--as <name>` | Name for a piped stream: `pg_dump db \| fsend --as db.sql`. |
-| `--code-length <16\|32>` | Share-code length to generate: 16 Crockford characters (default, 80 bits) or 32 (160 bits). The receiver accepts either length. |
+| `--code-length <16\|32>` | Share-code length to generate when sending: 16 Crockford characters (default, 80 bits) or 32 (160 bits). The receiver accepts either length; the flag is rejected on receive. |
 | `--preview` | Lists what would be sent (CSV: `path,size`) and exits. Cells starting with spreadsheet formula characters get a leading apostrophe, like `--manifest`. |
 
 **Files that can't be sent:**
