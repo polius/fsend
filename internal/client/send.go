@@ -196,9 +196,21 @@ func durationOr(v, def time.Duration) time.Duration {
 	return v
 }
 
-// errFreshCode tells Send to discard an unpublished code after a Create
-// conflict and retry the round with a fresh code of the same length.
-var errFreshCode = errors.New("fresh code required")
+// freshCodeError tells Send to discard an unpublished code after a Create
+// conflict or uncertain outcome and retry with a fresh code of the same
+// length, preserving the underlying cause for the final error.
+type freshCodeError struct{ cause error }
+
+func (e *freshCodeError) Error() string {
+	if e.cause != nil {
+		return "fresh code required: " + e.cause.Error()
+	}
+	return "fresh code required"
+}
+
+func (e *freshCodeError) Unwrap() error { return e.cause }
+
+func newFreshCodeError(cause error) error { return &freshCodeError{cause: cause} }
 
 func sessionGone(err error) bool {
 	return errors.Is(err, fserrors.ErrCodeNotFound) || errors.Is(err, fserrors.ErrSessionExpired)
@@ -228,7 +240,8 @@ func Send(ctx context.Context, req SendRequest) (*SendResult, error) {
 		if path != (connpath.Info{}) {
 			lastPath = path
 		}
-		if ctx.Err() == nil && errors.Is(err, errFreshCode) {
+		var freshErr *freshCodeError
+		if ctx.Err() == nil && errors.As(err, &freshErr) {
 			if freshTries < freshCodeAttempts {
 				freshTries++
 				shareCode, err = code.Generate(codeLength)
@@ -238,7 +251,11 @@ func Send(ctx context.Context, req SendRequest) (*SendResult, error) {
 				sess.resetFreshCode(shareCode)
 				continue
 			}
-			err = fserrors.ErrCodeAlreadyClaimed
+			if errors.Is(freshErr.cause, fserrors.ErrCodeAlreadyClaimed) {
+				err = fserrors.ErrCodeAlreadyClaimed
+			} else {
+				err = freshErr.cause
+			}
 		}
 		if ctx.Err() == nil && sess.budget.Failures() >= session.MaxPasswordFailures {
 			return nil, fserrors.ErrTooManyPairingFailures
@@ -264,8 +281,9 @@ func Send(ctx context.Context, req SendRequest) (*SendResult, error) {
 	}
 }
 
-// codeGate controls when the share code may be displayed: only after server
-// Create returned 2xx, or on LAN when the server path is unavailable/disabled.
+// codeGate controls when the share code may be published: after server
+// Create returned 2xx, when LAN pairing wins, or on LAN when the server path
+// is unavailable/disabled.
 type codeGate struct {
 	mu         sync.Mutex
 	code       string
@@ -556,9 +574,12 @@ func runSendRound(ctx context.Context, req SendRequest, hooks SendHooks, sess *s
 			if errors.Is(serverErr, context.Canceled) {
 				continue
 			}
-			if errors.Is(serverErr, errFreshCode) ||
-				(!resumed && errors.Is(serverErr, fserrors.ErrCodeAlreadyClaimed)) {
-				return abort(errFreshCode)
+			var freshErr *freshCodeError
+			if errors.As(serverErr, &freshErr) {
+				return abort(serverErr)
+			}
+			if !resumed && errors.Is(serverErr, fserrors.ErrCodeAlreadyClaimed) {
+				return abort(newFreshCodeError(serverErr))
 			}
 			if errors.Is(serverErr, fserrors.ErrTooManyPairingFailures) {
 				return abort(serverErr)
@@ -742,7 +763,7 @@ func pairInternet(ctx context.Context, req SendRequest, round *senderRound, gate
 		})
 		if err != nil {
 			if !key.IsResume() && errors.Is(err, signaling.ErrCreateOutcomeUnknown) {
-				return errFreshCode
+				return newFreshCodeError(err)
 			}
 			return err
 		}

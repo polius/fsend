@@ -101,6 +101,8 @@ func TestParseFields(t *testing.T) {
 		"0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef",
 		"g123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		"0200000000000000000000000000000000000000000000000000000000000000",
+		"0100000000000000000000000000000000000000000000000000000000000000", // identity (small order)
+		"edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", // non-canonical
 	} {
 		if _, err := protocol.ParseSlot(s); err == nil {
 			t.Errorf("ParseSlot(%q) succeeded", s)
@@ -120,5 +122,19 @@ func TestLPRejectsOversizedField(t *testing.T) {
 	}
 	if _, err := protocol.SignalInput(make([]byte, 32), "01ARZ3NDEKTSV4RRFFQ69G5FAV", 1, "sender", 1, "candidate", make([]byte, protocol.MaxFieldBytes+1)); !errors.Is(err, protocol.ErrInvalidField) {
 		t.Fatalf("SignalInput oversized body = %v, want ErrInvalidField", err)
+	}
+}
+
+func TestVerifyRejectsSmallOrderIdentityForgery(t *testing.T) {
+	pub, _ := hex.DecodeString("0100000000000000000000000000000000000000000000000000000000000000")
+	// For A = identity, [S]B = R + [k]A reduces to [S]B = R. With S=1,
+	// R = basepoint encoding, this verifies under raw crypto/ed25519.Verify.
+	R, _ := hex.DecodeString("5866666666666666666666666666666666666666666666666666666666666666")
+	sig := append(R, append([]byte{1}, make([]byte, 31)...)...)
+	if !ed25519.Verify(ed25519.PublicKey(pub), []byte("hello"), sig) {
+		t.Fatal("test setup: standard Verify should accept the identity forgery")
+	}
+	if protocol.Verify(pub, []byte("hello"), sig) {
+		t.Fatal("protocol.Verify accepted an identity-key forgery")
 	}
 }

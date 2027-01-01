@@ -972,7 +972,7 @@ def s7_errors():
     two = PtyRun([H.bin, '--receive', '7K3M', '9Q2X'], d, runtime=6)
     two.start(); two.join()
     has_text(s, '--receive with words that spell no code says what it takes', two.text,
-             '--receive takes one code (7K3M-9Q2X-4V8B-R5TZ, or its four words) [E024]')
+             '--receive takes one code (7K3M-9Q2X-4V8B-R5TZ, or its words) [E024]')
     glob_ok(s, 'that is still a usage error (24)', two.status == 24, f'exit {two.status}')
     out2 = PtyRun([H.bin, '7K3M-9Q2X-4V8B-R5T'], d, runtime=6)
     out2.start(); out2.join()

@@ -85,7 +85,7 @@ func TestRootCmd_RejectsInvalidFlagCombinations(t *testing.T) {
 		{
 			"force_receive_two_args",
 			[]string{"--receive", "7K3M-9Q2X-4V8B-R5TZ", "extra"},
-			"--receive takes one code (7K3M-9Q2X-4V8B-R5TZ, or its four words)",
+			"--receive takes one code (7K3M-9Q2X-4V8B-R5TZ, or its words)",
 		},
 		{
 			"text_empty_string",
@@ -707,7 +707,7 @@ func TestDispatch_ForceReceiveCodeAsSeparateWords(t *testing.T) {
 	} {
 		err := run(args...)
 		if !errors.Is(err, fserrors.ErrUsage) ||
-			!strings.HasSuffix(err.Error(), "--receive takes one code (7K3M-9Q2X-4V8B-R5TZ, or its four words)") {
+			!strings.HasSuffix(err.Error(), "--receive takes one code (7K3M-9Q2X-4V8B-R5TZ, or its words)") {
 			t.Errorf("fsend --receive %q: got %v, want the usage error", args, err)
 		}
 	}
@@ -805,5 +805,17 @@ func TestDispatch_OldTenLetterCodeGivesE004(t *testing.T) {
 	cmd4.SetErr(io.Discard)
 	if err := cmd4.Execute(); !errors.Is(err, fserrors.ErrInvalidCodeFormat) {
 		t.Fatalf("--receive old three-word code = %v, want ErrInvalidCodeFormat (E004)", err)
+	}
+}
+
+func TestReceiveRejectsCodeLengthFlag(t *testing.T) {
+	t.Chdir(t.TempDir())
+	cmd := rootCmd()
+	cmd.SetArgs([]string{"--receive", "--code-length=32", "7K3M-9Q2X-4V8B-R5TZ"})
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	err := cmd.Execute()
+	if !errors.Is(err, fserrors.ErrUsage) || !strings.Contains(err.Error(), "--code-length only applies when sending") {
+		t.Fatalf("--receive --code-length=32 = %v, want usage error", err)
 	}
 }

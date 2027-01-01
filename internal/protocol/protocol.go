@@ -4,6 +4,7 @@
 package protocol
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
@@ -131,8 +132,13 @@ func SignalInput(slot []byte, sessionID string, epoch uint64, role string, seq u
 }
 
 // Verify reports whether sig is a valid Ed25519 signature over input by pub.
+// The public key must be a canonical prime-order point: Go's ed25519.Verify
+// accepts small-order keys (e.g. the identity) with forged signatures.
 func Verify(pub, input, sig []byte) bool {
 	if len(pub) != ed25519.PublicKeySize || len(sig) != ed25519.SignatureSize {
+		return false
+	}
+	if _, err := parsePoint(pub); err != nil {
 		return false
 	}
 	return ed25519.Verify(ed25519.PublicKey(pub), input, sig)
@@ -162,15 +168,31 @@ func Random32() ([]byte, error) {
 	return b, nil
 }
 
+// parsePoint parses a canonical compressed Ed25519 point and rejects
+// non-canonical encodings and small-order points (including the identity).
+func parsePoint(b []byte) (*edwards25519.Point, error) {
+	p, err := new(edwards25519.Point).SetBytes(b)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(p.Bytes(), b) {
+		return nil, errors.New("non-canonical point encoding")
+	}
+	if new(edwards25519.Point).MultByCofactor(p).Equal(edwards25519.NewIdentityPoint()) == 1 {
+		return nil, errors.New("small-order point")
+	}
+	return p, nil
+}
+
 // ParseSlot parses a canonical 64-char lowercase hex Ed25519 public key and
-// checks that it is a valid compressed Edwards point.
+// checks that it is a canonical prime-order compressed Edwards point.
 func ParseSlot(s string) (ed25519.PublicKey, error) {
 	b, err := ParseHex(s, SlotSize)
 	if err != nil {
 		return nil, fmt.Errorf("slot: %w", err)
 	}
-	if _, err := new(edwards25519.Point).SetBytes(b); err != nil {
-		return nil, fmt.Errorf("slot: %w: invalid Ed25519 point", ErrInvalidField)
+	if _, err := parsePoint(b); err != nil {
+		return nil, fmt.Errorf("slot: %w: %v", ErrInvalidField, err)
 	}
 	return ed25519.PublicKey(b), nil
 }

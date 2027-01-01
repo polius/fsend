@@ -578,3 +578,32 @@ func TestSend_LostCreateResponseRetriesFreshCode(t *testing.T) {
 	cancel()
 	<-done
 }
+
+// Exhausting fresh-code retries after uncertain Create responses keeps the
+// underlying network error instead of misreporting E003 code-claimed.
+func TestSend_LostCreateExhaustedKeepsNetworkError(t *testing.T) {
+	var creates int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/session" {
+			atomic.AddInt32(&creates, 1)
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer ts.Close()
+	req := sendRequestFor(ts.URL, func(r *SendRequest) { r.PathMode = PathDirect })
+	_, err := Send(context.Background(), req)
+	if errors.Is(err, fserrors.ErrCodeAlreadyClaimed) {
+		t.Fatalf("lost Create exhausted misreported as E003: %v", err)
+	}
+	if !errors.Is(err, fserrors.ErrServerUnreachable) {
+		t.Fatalf("lost Create exhausted = %v, want ErrServerUnreachable", err)
+	}
+	if got := atomic.LoadInt32(&creates); got != 3 {
+		t.Errorf("Create attempts = %d, want 3", got)
+	}
+}

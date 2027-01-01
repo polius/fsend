@@ -789,7 +789,7 @@ func dispatch(cmd *cobra.Command, f *flags) error {
 		// Says what is accepted and no more: counting the arguments back
 		// ("not 3 arguments") would puzzle someone who typed three words
 		// with a typo in one. One line at 80 columns.
-		return fmt.Errorf("%w: --receive takes one code (7K3M-9Q2X-4V8B-R5TZ, or its four words)", fserrors.ErrUsage)
+		return fmt.Errorf("%w: --receive takes one code (7K3M-9Q2X-4V8B-R5TZ, or its words)", fserrors.ErrUsage)
 	}
 
 	// --text is unambiguously send mode. An explicitly empty value
@@ -954,6 +954,9 @@ func applyEnvFallbacks(f *flags, cmd *cobra.Command) error {
 // ignoring the flag.
 func startReceive(f *flags, c string) error {
 	errorRole = "receiver"
+	if f.codeLengthSet {
+		return fmt.Errorf("%w: --code-length only applies when sending (the receiver accepts 16 or 32)", fserrors.ErrUsage)
+	}
 	if len(f.excludes) > 0 {
 		return errExcludeMisuse()
 	}
