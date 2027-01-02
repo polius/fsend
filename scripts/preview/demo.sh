@@ -165,9 +165,11 @@ await() { # pane, extended-regex — wait until the pane's text matches
   return 1
 }
 
+# Crockford Base32: digits and uppercase letters without I, L, O, U.
+CODE_RE='[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){3}'
+
 grab_code() { # pane — extract the first fsend share code visible in the pane
-  tmux capture-pane -p -t "$1" \
-    | grep -oE '[a-hjkmnp-z]{3}-[a-hjkmnp-z]{4}-[a-hjkmnp-z]{3}' | head -1
+  tmux capture-pane -p -t "$1" | grep -oE "$CODE_RE" | head -1
 }
 
 director() {
@@ -193,7 +195,7 @@ director() {
   typewriter "$P0" "fsend ${FILE}"
   sleep 0.7 # show the full command before it runs
   enter "$P0"
-  await "$P0" 'fsend [a-z]{3}-[a-z]{4}-[a-z]{3}' || true
+  await "$P0" "fsend $CODE_RE" || true
   local code; code="$(grab_code "$P0")"
   sleep 2.8 # time to read "on the other machine, run: fsend <code>"
 
