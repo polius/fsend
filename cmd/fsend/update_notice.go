@@ -179,13 +179,12 @@ func whatsNew(latest string) string {
 
 // brewUpgrade updates a Homebrew install. `brew update` comes first on
 // purpose: `brew upgrade` refreshes a third-party tap only if the last
-// refresh is older than 24 hours (5 minutes when the argument is fully
-// qualified), so right after a release it reads a stale cask and answers
-// "already installed". The explicit update is the only form that always
-// fetches — including when HOMEBREW_NO_AUTO_UPDATE is set. Keeping the
-// fully qualified name also leaves the shorter window in place for anyone
-// who runs the upgrade half alone.
-const brewUpgrade = "brew update && brew upgrade polius/tap/fsend"
+// refresh is older than 24 hours, so right after a release it reads a
+// stale cask and answers "already installed". The explicit update is the
+// only form that always fetches — including when HOMEBREW_NO_AUTO_UPDATE
+// is set. The bare name works whether fsend came from the project tap or
+// from homebrew/core (where the fully qualified tap name would be wrong).
+const brewUpgrade = "brew update && brew upgrade fsend"
 
 // installer says what owns the running binary, which decides how it is
 // updated: Homebrew, a Linux package (pkg is "deb", "rpm" or "apk"), or —

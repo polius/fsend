@@ -153,7 +153,7 @@ To check a download is genuine, see
 | Installed with | Update | Uninstall |
 |---|---|---|
 | Install script | `fsend --update` (uses `cosign`; prints a notice and continues without it) | `fsend --uninstall` |
-| Homebrew | `brew update && brew upgrade polius/tap/fsend` | `brew uninstall fsend` |
+| Homebrew | `brew update && brew upgrade fsend` | `brew uninstall fsend` |
 | `.deb` / `.rpm` / `.apk` | Install the new package | `apt remove` / `dnf remove` / `apk del fsend` |
 | `go install` | Run `go install github.com/polius/fsend/cmd/fsend@latest` again | Delete the binary |
 | Your own server | `docker compose pull && docker compose up -d` | `docker compose down` |

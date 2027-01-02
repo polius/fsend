@@ -1642,8 +1642,8 @@ def s27_update_notice():
         ('install script', 'own/bin/fsend', None, None,
          'Update anytime with: fsend --update', 'fsend --update', False),
         ('Homebrew', 'brew/Cellar/fsend/1.0.0/bin/fsend', 'brew/bin/fsend', None,
-         'Update anytime with: brew update && brew upgrade polius/tap/fsend',
-         'brew update && brew upgrade polius/tap/fsend', False),
+         'Update anytime with: brew update && brew upgrade fsend',
+         'brew update && brew upgrade fsend', False),
         ('deb', 'deb/usr/bin/fsend', None, 'deb',
          'Update anytime with the new .deb:', None, True),
         ('rpm', 'rpm/usr/bin/fsend', None, 'rpm',
@@ -1718,7 +1718,7 @@ def s27_update_notice():
             has_text(s, f'{label}: accepting names the brew command', t2,
                      'This fsend is managed by Homebrew; update it with:')
             check(s, f'{label}: accepting prints the brew command', t2, None,
-                  'brew update && brew upgrade polius/tap/fsend', ORANGE, True)
+                  'brew update && brew upgrade fsend', ORANGE, True)
             glob_ok(s, f'{label}: accepting exits 0', snd2.status == 0, f'exit {snd2.status}')
         else:
             has_text(s, f'{label}: a failed update is E033', t2, '[E033]')
