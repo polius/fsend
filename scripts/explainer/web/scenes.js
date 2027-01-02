@@ -13,7 +13,7 @@
           outBack, spring, reveal, hide, el, svg, at, setText, setHTML, words, kin, afterFonts } = A;
 
   const SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
-  const CODE = "abc-defg-jkm";
+  const CODE = "7K3M-9Q2X-4V8B-R5TZ";
 
   /* ------------------------------------------------------------------ *
    *  icons — drawn, never typeset
