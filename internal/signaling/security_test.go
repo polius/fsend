@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/polius/fsend/internal/fserrors"
+	"github.com/polius/fsend/internal/protocol"
 	"github.com/polius/fsend/internal/server"
 )
 
@@ -58,7 +59,7 @@ func TestClient_RejectsTamperedPeerBlobs(t *testing.T) {
 			if path == "/v1/session/join" {
 				var out server.JoinSessionResponse
 				if json.Unmarshal(body, &out) == nil {
-					out.SenderBlob.Signature = strings.Repeat("0", 128)
+					out.SenderBlob.Signature = strings.Repeat("0", 2*protocol.SignatureSize)
 					body, _ = json.Marshal(out)
 				}
 			}
@@ -75,7 +76,7 @@ func TestClient_RejectsTamperedPeerBlobs(t *testing.T) {
 			if strings.HasSuffix(path, "/wait") {
 				var out server.WaitResponse
 				if json.Unmarshal(body, &out) == nil && out.ReceiverBlob != nil {
-					out.ReceiverBlob.Signature = strings.Repeat("0", 128)
+					out.ReceiverBlob.Signature = strings.Repeat("0", 2*protocol.SignatureSize)
 					body, _ = json.Marshal(out)
 				}
 			}

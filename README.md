@@ -251,7 +251,7 @@ Prefer reading? See <a href="docs/architecture.md">Architecture</a>.</em></p>
   post-quantum hybrid, with no classical fallback and the negotiated group
   enforced on control and data connections.
 - **Authentication:** CPaceOQUAKE binds the share code to the TLS session,
-  and a code-derived Ed25519 identity signs rendezvous and signaling. Codes
+  and a code-derived ML-DSA-87 identity signs rendezvous and signaling. Codes
   are 16 Crockford characters (80 bits), or 32 with `--code-length=32`
   (160 bits). The optional `--password` is a 256-bit PSK (Argon2id + HMAC)
   and an independent second factor.
@@ -259,9 +259,9 @@ Prefer reading? See <a href="docs/architecture.md">Architecture</a>.</em></p>
   check; only local discovery and the direct LAN connection remain.
 - **Integrity:** a BLAKE3 hash per file, checked before the file is kept, and
   the count reported in the summary on both sides.
-- **What the server sees:** IP addresses, the fsend version, the public-key
-  slot, and signed signaling payloads. It stores nothing on disk and keeps
-  bearer tokens only as hashes.
+- **What the server sees:** IP addresses, the fsend version, the ML-DSA-87
+  public key and its hashed slot, and signed signaling payloads. It stores
+  nothing on disk and keeps bearer tokens only as hashes.
 - **Releases:** reproducible builds, a Sigstore signature, build attestations
   and an SBOM.
 

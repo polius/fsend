@@ -10,11 +10,13 @@ import (
 )
 
 // CreateSessionRequest is the body of POST /v1/session. The sender proves
-// possession of the code-derived Ed25519 private key by signing the Create
-// input; the server stores the public key as the slot.
+// possession of the code-derived ML-DSA-87 private key by signing the Create
+// input; the server checks that Slot is the hash of SenderPublicKey and stores
+// the public key for verifying later Join and signaling signatures.
 type CreateSessionRequest struct {
 	ClientVersion   string `json:"client_version"`
 	Slot            string `json:"slot"`
+	SenderPublicKey string `json:"sender_public_key"`
 	SenderNonce     string `json:"sender_nonce"`
 	SenderSignaling string `json:"sender_signaling"`
 	Signature       string `json:"signature"`
@@ -208,7 +210,8 @@ type ControlMessage struct {
 // signatures, signaling blobs, and hashed bearer tokens are stored.
 type session struct {
 	ID                string
-	Slot              string // 64 lowercase hex Ed25519 public key
+	Slot              string // 64 lowercase hex SHA-256 hash of PublicKey
+	PublicKey         []byte // raw ML-DSA-87 public key
 	SenderRateKey     string
 	ReceiverRateKey   string
 	SenderBlob        SenderBlob

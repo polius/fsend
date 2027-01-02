@@ -2,7 +2,6 @@ package session
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"net"
@@ -178,11 +177,14 @@ func waitResponseFor(t *testing.T, identity *code.Identity, sessionID string) se
 	nonce, _ := protocol.Random32()
 	nonceHex := protocol.Hex(nonce)
 	signalingBytes := []byte(`{"ufrag":"u","pwd":"p"}`)
-	input, err := protocol.JoinInput(identity.Public, sessionID, 1, challenge, nonce, signalingBytes)
+	input, err := protocol.JoinInput(identity.SlotBytes, sessionID, 1, challenge, nonce, signalingBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sig := ed25519.Sign(identity.Private, input)
+	sig, err := protocol.Sign(identity.Private, input)
+	if err != nil {
+		t.Fatal(err)
+	}
 	blob := server.ReceiverBlob{
 		Slot: identity.Slot, SessionID: sessionID, Epoch: 1, Challenge: challengeHex,
 		ReceiverNonce: nonceHex, ReceiverSignaling: protocol.EncodeBlob(signalingBytes),

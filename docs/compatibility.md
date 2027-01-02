@@ -20,7 +20,7 @@ Within a group, every pair works. Across groups the transfer fails
 before any data moves:
 
 - **Protocol 5 (this release) with an older release:** protocol 5 uses
-  16/32-character Crockford codes, code-derived Ed25519 authentication,
+  16/32-character Crockford codes, code-derived ML-DSA-87 authentication,
   signed Create/Join/signaling, and CPaceOQUAKE — a hard cut. It does not
   pair with an older peer or talk to an older pairing server. Both devices
   and the server must be updated. Old clients get `E060` from a new

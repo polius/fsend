@@ -18,9 +18,10 @@ On one network, devices find each other over mDNS. Across the internet
 they can't: NATs hide them. The server is a meeting point where both
 sides get introduced.
 
-They meet at a **slot**, the code-derived Ed25519 public key. The server
-matches equal slots and stores the signed Create/Join/signaling blobs; it
-never learns the code, password, or anything about your files
+They meet at a **slot**, a hash of the code-derived ML-DSA-87 public key.
+The server matches equal slots and stores the public key (sent once on
+Create) plus the signed Create/Join/signaling blobs; it never learns the
+code, password, or anything about your files
 ([Security](security.md#what-the-pairing-server-can-see)).
 
 The server has two jobs:

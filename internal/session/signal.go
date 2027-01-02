@@ -3,7 +3,6 @@ package session
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
 	"sync"
@@ -74,11 +73,14 @@ func (c *SignalChannel) Send(ctx context.Context, kind string, body []byte) erro
 	c.nextSeq++
 	seq := c.nextSeq
 	c.mu.Unlock()
-	input, err := protocol.SignalInput(c.id.Public, c.sessionID, c.epoch, c.role, seq, kind, body)
+	input, err := protocol.SignalInput(c.id.SlotBytes, c.sessionID, c.epoch, c.role, seq, kind, body)
 	if err != nil {
 		return err
 	}
-	sig := ed25519.Sign(c.id.Private, input)
+	sig, err := protocol.Sign(c.id.Private, input)
+	if err != nil {
+		return err
+	}
 	env := server.SignalEnvelope{
 		Slot:      c.id.Slot,
 		SessionID: c.sessionID,
@@ -116,8 +118,8 @@ func (c *SignalChannel) Pull(ctx context.Context) ([]Signal, error) {
 		if env.Seq <= last {
 			return nil, fmt.Errorf("%w: stale or duplicate signaling sequence", fserrors.ErrPeerAuthFailed)
 		}
-		pk, err := protocol.ParseSlot(env.Slot)
-		if err != nil || !bytes.Equal(pk, c.id.Public) {
+		slot, err := protocol.ParseSlot(env.Slot)
+		if err != nil || !bytes.Equal(slot, c.id.SlotBytes) {
 			return nil, fmt.Errorf("%w: signaling slot mismatch", fserrors.ErrPeerAuthFailed)
 		}
 		body, err := protocol.DecodeBlob(env.Body)
@@ -128,11 +130,11 @@ func (c *SignalChannel) Pull(ctx context.Context) ([]Signal, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: malformed signaling signature", fserrors.ErrPeerAuthFailed)
 		}
-		input, err := protocol.SignalInput(pk, c.sessionID, c.epoch, env.Role, env.Seq, env.Kind, body)
+		input, err := protocol.SignalInput(slot, c.sessionID, c.epoch, env.Role, env.Seq, env.Kind, body)
 		if err != nil {
 			return nil, fmt.Errorf("%w: malformed signaling input", fserrors.ErrPeerAuthFailed)
 		}
-		if !protocol.Verify(pk, input, sig) {
+		if !protocol.Verify(c.id.Public, input, sig) {
 			return nil, fmt.Errorf("%w: invalid signaling signature", fserrors.ErrPeerAuthFailed)
 		}
 		last = env.Seq

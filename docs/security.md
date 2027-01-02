@@ -7,7 +7,7 @@
 - The share code authenticates both sides through CPaceOQUAKE, a hybrid
   post-quantum PAKE, bound to the TLS session. A man in the middle, even
   the server, can't get in.
-- The share code is also the seed of a code-derived Ed25519 identity.
+- The share code is also the seed of a code-derived ML-DSA-87 identity.
   Create, Join, and every signaling message (ICE credentials, candidates,
   control) are signed end to end; the server cannot forge or modify them.
 - The optional `--password` is a high-entropy PSK and an independent
@@ -43,20 +43,23 @@ transcript and the direction. A man in the middle has a different TLS
 session with each side, so the tags can't match, and the handshake fails
 before any data moves.
 
-**Signed rendezvous and signaling.** A code determines an Ed25519 keypair
-in the client; the server slot is the 32-byte public key. The sender
-signs Create over the slot, sender nonce, and raw sender signaling bytes.
-The receiver signs Join over the slot, session ID, epoch, server
-challenge, receiver nonce, and raw receiver signaling bytes. Every
-signaling envelope (ICE credentials/candidates/control) is signed over
-slot, session ID, epoch, role, sequence, kind, and raw body. Peers verify
-these signatures before parsing or using any value; server verification
-is only an honest-server abuse control, not trust. A Join challenge is
-fresh per epoch and single-use, and sequence numbers are strictly
-increasing, so replayed or reordered envelopes are rejected. Signaling
-payloads are **signed, not encrypted**: the server sees their contents
-(ICE credentials, candidates, control messages) and metadata. It cannot
-alter or forge them.
+**Signed rendezvous and signaling.** A code determines an ML-DSA-87
+(FIPS 204) keypair in the client; the server slot is a 32-byte SHA-256
+hash of the public key. The public key itself is sent once in Create and
+stored by the server for verifying later signatures; both clients derive
+it locally from the code. The sender signs Create over the slot, sender
+nonce, and raw sender signaling bytes. The receiver signs Join over the
+slot, session ID, epoch, server challenge, receiver nonce, and raw
+receiver signaling bytes. Every signaling envelope
+(ICE credentials/candidates/control) is signed over slot, session ID,
+epoch, role, sequence, kind, and raw body. Peers verify these signatures
+before parsing or using any value; server verification is only an
+honest-server abuse control, not trust. A Join challenge is fresh per
+epoch and single-use, and sequence numbers are strictly increasing, so
+replayed or reordered envelopes are rejected. Signaling payloads are
+**signed, not encrypted**: the server sees their contents (ICE
+credentials, candidates, control messages) and metadata. It cannot alter
+or forge them.
 
 **`--password`** is a second, symmetric factor. The sender draws a fresh
 nonce; both sides derive a key with Argon2id over the password and the
@@ -95,12 +98,12 @@ session binding, then HMAC tags — not as a PAKE. Even an attacker who
 breaks the code PAKE has to guess the password. The receiver refuses a
 sender that claims no password when it expects one.
 
-**Classical signature layer.** Ed25519 is used for Create/Join/signaling
-authentication and is not post-quantum. Its private key is derived from
-the code through Argon2id; an active quantum attacker with the code can
-break signing authenticity, though the TLS/CPaceOQUAKE layer still
-protects data confidentiality and peer authentication. Post-quantum
-signature migration is a future protocol decision.
+**Post-quantum signatures.** Create, Join, and signaling are signed with
+**ML-DSA-87** (FIPS 204, NIST category 5), matching ML-KEM-1024 and
+CNSA 2.0. Its private key is derived from the code through Argon2id. The
+ephemeral self-signed TLS certificate also uses ML-DSA-87; it is not
+trusted, only used as a transport carrier. There is no classical signing
+fallback; clients and servers share one signature suite.
 
 **Status.** CPaceOQUAKE is new and has not been independently audited.
 The implementation and vectors are in the repository; an independent
@@ -111,16 +114,20 @@ review remains a release gate.
 - **Code-derived identity.** For canonical code `C`, `master =
   Argon2id(C, SHA-256("fsend-master-salt-v1")[:16], 32 MiB, time=3,
   lanes=4, 32 bytes)`. `sign_seed = HKDF-SHA256(master, SHA-256(
-  "fsend-kdf-salt-v1"), "fsend-sign-v1", 32)`; Ed25519 keypair comes from
-  that seed. Parameters are fixed protocol-wide, with no clock or UTC-day
-  salt, and the derivation is cached once per process. The password is
-  never an input.
+  "fsend-kdf-salt-v1"), "fsend-sign-v1", 32)`; the ML-DSA-87 keypair comes
+  from that seed, and `slot = SHA-256("fsend-slot-v1" || public key)`.
+  Parameters are fixed protocol-wide, with no clock or UTC-day salt, and
+  the derivation is cached once per process. The password is never an
+  input.
 - **Slot is a verifier, not a capability.** The server slot is the
-  Ed25519 public key. Knowing it does not let an attacker Join or sign
-  anything; possessing the code lets them derive the private key and is
-  authorization to disrupt the transfer.
+  SHA-256 hash of the ML-DSA-87 public key; the public key itself is sent
+  once on Create and stored on the server. Knowing the slot or public key
+  does not let an attacker Join or sign anything; possessing the code
+  lets them derive the private key and is authorization to disrupt the
+  transfer.
 - **Fresh transport identity per session.** The sender makes a new
-  transport key and one-hour self-signed certificate, kept in memory only.
+  ML-DSA-87 transport key and one-hour self-signed certificate, kept in
+  memory only.
 - **TCP route.** File data travels on a second TLS connection that counts
   only after both sides send a tag tying it to the session.
 - **Integrity.** TLS protects every byte in transit. Each file also
@@ -142,7 +149,7 @@ outbound call at all.
 | Device names | Never |
 | The share code | Never |
 | `--password` | Never |
-| Slot (Ed25519 public key), session ID, signed Create/Join/signaling blobs | Yes, in memory, while the session lasts |
+| Slot (SHA-256 of the ML-DSA-87 public key), public key (sent once on Create), session ID, signed Create/Join/signaling blobs | Yes, in memory, while the session lasts |
 | ICE candidates and control signaling | Yes, readable but signed; the server cannot alter them undetected |
 | Bearer role tokens | Only SHA-256 hashes in memory; raw tokens appear transiently on live request headers |
 | Your public IP | Yes, in memory; rate-limit key only |
@@ -176,7 +183,7 @@ are rejected. A truncated 32-character code is a different valid 16
 character code with a different slot, not a downgrade.
 
 - **The server sees a public-key verifier, not the code.** Each guess of
-  the code requires one Argon2id (32 MiB, 3 passes, 4 lanes) plus Ed25519
+  the code requires one Argon2id (32 MiB, 3 passes, 4 lanes) plus ML-DSA-87
   key generation. The first check is 80 bits in default mode, or 160 bits
   in 32-character mode.
 - **Server verifier retention is an accepted limitation.** An honest
@@ -234,7 +241,7 @@ secret     = HMAC-SHA256(B, "fsend-resume-secret-v3")  // 32 bytes / 256 bits
 resume_input = LP("fsend-resume-master-v1") || LP(rendezvous_ASCII) || LP(secret)
 resume_master = Argon2id(resume_input, master_salt, 32 MiB, time=3, lanes=4, 32 bytes)
 resume_sign_seed = HKDF-SHA256(resume_master, kdf_salt, "fsend-resume-sign-v1", 32)
-resume_sk/pk = Ed25519(resume_sign_seed); resume_slot = pk
+resume_sk/pk = ML-DSA-87(resume_sign_seed); resume_slot = SHA-256("fsend-slot-v1" || pk)
 resume_pake_secret = secret (32 raw bytes)
 ```
 

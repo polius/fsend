@@ -26,7 +26,7 @@ package wire
 // every later frame carries the negotiated version (see Stamp; the transfer
 // layer marks its control stream Versioned once the hellos are exchanged).
 // v4: CPaceOQUAKE replaces CPace and is the only authentication flow.
-// v5: 16/32-character Crockford codes, code-derived Ed25519 authentication,
+// v5: 16/32-character Crockford codes, code-derived ML-DSA-87 authentication,
 // signed Create/Join/signaling, and password as a separate PSK gate.
 //
 // When raising it, update transfer's

@@ -1,5 +1,5 @@
 // Package code implements fsend's 16/32-character Crockford Base32 share
-// codes and their code-derived Ed25519 identity.
+// codes and their code-derived ML-DSA-87 identity.
 package code
 
 import (

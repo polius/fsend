@@ -4,17 +4,15 @@
 package protocol
 
 import (
-	"bytes"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
-
-	"filippo.io/edwards25519"
 )
 
 const (
@@ -24,15 +22,21 @@ const (
 	JoinLabel = "fsend-join-v1"
 	// SignalLabel domain-separates signaling-envelope signatures.
 	SignalLabel = "fsend-signal-v1"
+	// SlotLabel domain-separates the server slot hash from other hashes of
+	// the signing public key.
+	SlotLabel = "fsend-slot-v1"
 
-	// SlotSize is the raw Ed25519 public key size in bytes.
-	SlotSize = ed25519.PublicKeySize
+	// SlotSize is the size of the opaque server slot, a SHA-256 hash of the
+	// code-derived ML-DSA-87 public key.
+	SlotSize = 32
 	// NonceSize is the size of random nonces in bytes.
 	NonceSize = 32
 	// ChallengeSize is the size of a Join challenge in bytes.
 	ChallengeSize = 32
-	// SignatureSize is the raw Ed25519 signature size in bytes.
-	SignatureSize = ed25519.SignatureSize
+	// PublicKeySize is the raw ML-DSA-87 public key size in bytes.
+	PublicKeySize = mldsa.MLDSA87PublicKeySize
+	// SignatureSize is the raw ML-DSA-87 signature size in bytes.
+	SignatureSize = mldsa.MLDSA87SignatureSize
 
 	// MaxFieldBytes bounds every length-prefixed field. Control/join fields
 	// are tiny and signaling blobs are capped at 12 KiB on the wire; keeping
@@ -131,17 +135,25 @@ func SignalInput(slot []byte, sessionID string, epoch uint64, role string, seq u
 		result()
 }
 
-// Verify reports whether sig is a valid Ed25519 signature over input by pub.
-// The public key must be a canonical prime-order point: Go's ed25519.Verify
-// accepts small-order keys (e.g. the identity) with forged signatures.
+// Sign signs input with an ML-DSA-87 private key using the deterministic
+// FIPS 204 variant, so a retried envelope is byte-identical.
+func Sign(priv *mldsa.PrivateKey, input []byte) ([]byte, error) {
+	if priv == nil {
+		return nil, errors.New("protocol: nil private key")
+	}
+	return priv.SignDeterministic(input, nil)
+}
+
+// Verify reports whether sig is a valid ML-DSA-87 signature over input by pub.
 func Verify(pub, input, sig []byte) bool {
-	if len(pub) != ed25519.PublicKeySize || len(sig) != ed25519.SignatureSize {
+	if len(pub) != PublicKeySize || len(sig) != SignatureSize {
 		return false
 	}
-	if _, err := parsePoint(pub); err != nil {
+	pk, err := mldsa.NewPublicKey(mldsa.MLDSA87(), pub)
+	if err != nil {
 		return false
 	}
-	return ed25519.Verify(ed25519.PublicKey(pub), input, sig)
+	return mldsa.Verify(pk, input, sig, nil) == nil
 }
 
 // Hex encodes b as canonical lowercase hex.
@@ -168,36 +180,40 @@ func Random32() ([]byte, error) {
 	return b, nil
 }
 
-// parsePoint parses a canonical compressed Ed25519 point and rejects
-// non-canonical encodings and small-order points (including the identity).
-func parsePoint(b []byte) (*edwards25519.Point, error) {
-	p, err := new(edwards25519.Point).SetBytes(b)
-	if err != nil {
-		return nil, err
+// SlotForPublicKey returns the 32-byte server slot for an ML-DSA-87 public
+// key: SHA-256("fsend-slot-v1" || public key).
+func SlotForPublicKey(pub []byte) ([]byte, error) {
+	if len(pub) != PublicKeySize {
+		return nil, fmt.Errorf("%w: want %d-byte ML-DSA-87 public key", ErrInvalidField, PublicKeySize)
 	}
-	if !bytes.Equal(p.Bytes(), b) {
-		return nil, errors.New("non-canonical point encoding")
-	}
-	if new(edwards25519.Point).MultByCofactor(p).Equal(edwards25519.NewIdentityPoint()) == 1 {
-		return nil, errors.New("small-order point")
-	}
-	return p, nil
+	h := sha256.New()
+	h.Write([]byte(SlotLabel))
+	h.Write(pub)
+	return h.Sum(nil), nil
 }
 
-// ParseSlot parses a canonical 64-char lowercase hex Ed25519 public key and
-// checks that it is a canonical prime-order compressed Edwards point.
-func ParseSlot(s string) (ed25519.PublicKey, error) {
+// ParsePublicKey parses a canonical hex-encoded ML-DSA-87 public key.
+func ParsePublicKey(s string) ([]byte, error) {
+	b, err := ParseHex(s, PublicKeySize)
+	if err != nil {
+		return nil, fmt.Errorf("public key: %w", err)
+	}
+	if _, err := mldsa.NewPublicKey(mldsa.MLDSA87(), b); err != nil {
+		return nil, fmt.Errorf("public key: %w: %v", ErrInvalidField, err)
+	}
+	return b, nil
+}
+
+// ParseSlot parses a canonical 64-char lowercase hex opaque slot hash.
+func ParseSlot(s string) ([]byte, error) {
 	b, err := ParseHex(s, SlotSize)
 	if err != nil {
 		return nil, fmt.Errorf("slot: %w", err)
 	}
-	if _, err := parsePoint(b); err != nil {
-		return nil, fmt.Errorf("slot: %w: %v", ErrInvalidField, err)
-	}
-	return ed25519.PublicKey(b), nil
+	return b, nil
 }
 
-// ParseSignature parses a canonical 128-char lowercase hex signature.
+// ParseSignature parses a canonical lowercase hex ML-DSA-87 signature.
 func ParseSignature(s string) ([]byte, error) {
 	return ParseHex(s, SignatureSize)
 }

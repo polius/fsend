@@ -122,7 +122,7 @@ send/receive negotiation themselves.
 official CLI has a headless `send --to` mode, but the core Rust crate is
 an unpublished path dependency inside the LocalSend repository.
 ¹⁸ fsend signs Create, Join, and every signaling envelope with a
-code-derived Ed25519 identity, per-epoch challenges, and replay
+code-derived ML-DSA-87 identity, per-epoch challenges, and replay
 protection; croc's relay learns code-derived room material and has no
 equivalent signed rendezvous layer. The other tools use PAKE, ticket, or
 multicast models without code-derived signed signaling.
@@ -148,8 +148,9 @@ implementation assurance.
 ## What sets fsend apart
 
 - **The server never learns the code.** It sees only the code-derived
-  Ed25519 public-key slot and signed rendezvous/signaling blobs, never the
-  code or password. Default fsend codes have 80 bits of entropy (160 with
+  ML-DSA-87 public key and its hashed slot, and signed
+  rendezvous/signaling blobs, never the code or password. Default fsend
+  codes have 80 bits of entropy (160 with
   `--code-length=32`). By contrast, croc's relay learns the first of its
   three code words and code-derived room material (see ²), so the
   relay-side search space is already narrower than the nominal 38 bits;

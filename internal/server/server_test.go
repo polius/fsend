@@ -2,7 +2,7 @@ package server
 
 import (
 	"bytes"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -68,11 +68,27 @@ func setClientHeaders(req *http.Request) {
 	req.Header.Set(ProtocolHeader, strconv.Itoa(int(wire.ProtocolVersion)))
 }
 
+func mustTestKey(seed []byte) *mldsa.PrivateKey {
+	priv, err := mldsa.NewPrivateKey(mldsa.MLDSA87(), seed)
+	if err != nil {
+		panic(err)
+	}
+	return priv
+}
+
+func mustSlot(pub []byte) string {
+	slot, err := protocol.SlotForPublicKey(pub)
+	if err != nil {
+		panic(err)
+	}
+	return protocol.Hex(slot)
+}
+
 var (
-	testKey   = ed25519.NewKeyFromSeed(bytes.Repeat([]byte{1}, ed25519.SeedSize))
-	testKey2  = ed25519.NewKeyFromSeed(bytes.Repeat([]byte{2}, ed25519.SeedSize))
-	testSlot  = hex.EncodeToString(testKey.Public().(ed25519.PublicKey))
-	testSlot2 = hex.EncodeToString(testKey2.Public().(ed25519.PublicKey))
+	testKey   = mustTestKey(bytes.Repeat([]byte{1}, mldsa.PrivateKeySize))
+	testKey2  = mustTestKey(bytes.Repeat([]byte{2}, mldsa.PrivateKeySize))
+	testSlot  = mustSlot(testKey.PublicKey().Bytes())
+	testSlot2 = mustSlot(testKey2.PublicKey().Bytes())
 )
 
 const (
@@ -80,17 +96,21 @@ const (
 	testReceiverSignaling = `{"ufrag":"recv-ufrag","pwd":"recv-password-0123456789ab"}`
 )
 
-func newTestKey(t *testing.T) ed25519.PrivateKey {
+func newTestKey(t *testing.T) *mldsa.PrivateKey {
 	t.Helper()
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	seed := make([]byte, mldsa.PrivateKeySize)
+	if _, err := rand.Read(seed); err != nil {
+		t.Fatal(err)
+	}
+	priv, err := mldsa.NewPrivateKey(mldsa.MLDSA87(), seed)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return priv
 }
 
-func slotOf(priv ed25519.PrivateKey) string {
-	return hex.EncodeToString(priv.Public().(ed25519.PublicKey))
+func slotOf(priv *mldsa.PrivateKey) string {
+	return mustSlot(priv.PublicKey().Bytes())
 }
 
 func mustCreateInput(t *testing.T, pub []byte, nonce, signaling []byte) []byte {
@@ -120,24 +140,32 @@ func mustSignalInput(t *testing.T, pub []byte, sessionID string, epoch uint64, r
 	return in
 }
 
-func createRequest(t *testing.T, priv ed25519.PrivateKey, signaling string) CreateSessionRequest {
+func createRequest(t *testing.T, priv *mldsa.PrivateKey, signaling string) CreateSessionRequest {
 	t.Helper()
-	pub := priv.Public().(ed25519.PublicKey)
+	pub := priv.PublicKey().Bytes()
+	slot, err := protocol.SlotForPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
 	nonce, err := protocol.Random32()
 	if err != nil {
 		t.Fatal(err)
 	}
-	sig := ed25519.Sign(priv, mustCreateInput(t, pub, nonce, []byte(signaling)))
+	sig, err := protocol.Sign(priv, mustCreateInput(t, slot, nonce, []byte(signaling)))
+	if err != nil {
+		t.Fatal(err)
+	}
 	return CreateSessionRequest{
 		ClientVersion:   "test",
-		Slot:            hex.EncodeToString(pub),
+		Slot:            protocol.Hex(slot),
+		SenderPublicKey: protocol.Hex(pub),
 		SenderNonce:     protocol.Hex(nonce),
 		SenderSignaling: protocol.EncodeBlob([]byte(signaling)),
 		Signature:       protocol.Hex(sig),
 	}
 }
 
-func createSessionKey(t *testing.T, baseURL string, priv ed25519.PrivateKey) CreateSessionResponse {
+func createSessionKey(t *testing.T, baseURL string, priv *mldsa.PrivateKey) CreateSessionResponse {
 	t.Helper()
 	resp := postJSON(t, baseURL+"/v1/session", createRequest(t, priv, testSenderSignaling))
 	defer resp.Body.Close()
@@ -180,9 +208,12 @@ func joinChallenge(t *testing.T, baseURL string, slot string) (int, JoinChalleng
 	return resp.StatusCode, out
 }
 
-func signedJoinRequest(t *testing.T, priv ed25519.PrivateKey, ch JoinChallengeResponse, signaling string) JoinSessionRequest {
+func signedJoinRequest(t *testing.T, priv *mldsa.PrivateKey, ch JoinChallengeResponse, signaling string) JoinSessionRequest {
 	t.Helper()
-	pub := priv.Public().(ed25519.PublicKey)
+	slot, err := protocol.SlotForPublicKey(priv.PublicKey().Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
 	challenge, err := protocol.ParseNonce(ch.Challenge)
 	if err != nil {
 		t.Fatal(err)
@@ -191,10 +222,13 @@ func signedJoinRequest(t *testing.T, priv ed25519.PrivateKey, ch JoinChallengeRe
 	if err != nil {
 		t.Fatal(err)
 	}
-	sig := ed25519.Sign(priv, mustJoinInput(t, pub, ch.SessionID, ch.Epoch, challenge, nonce, []byte(signaling)))
+	sig, err := protocol.Sign(priv, mustJoinInput(t, slot, ch.SessionID, ch.Epoch, challenge, nonce, []byte(signaling)))
+	if err != nil {
+		t.Fatal(err)
+	}
 	return JoinSessionRequest{
 		ClientVersion:     "test",
-		Slot:              hex.EncodeToString(pub),
+		Slot:              protocol.Hex(slot),
 		SessionID:         ch.SessionID,
 		Epoch:             ch.Epoch,
 		Challenge:         ch.Challenge,
@@ -204,7 +238,7 @@ func signedJoinRequest(t *testing.T, priv ed25519.PrivateKey, ch JoinChallengeRe
 	}
 }
 
-func joinSessionKey(t *testing.T, baseURL string, priv ed25519.PrivateKey, created CreateSessionResponse) JoinSessionResponse {
+func joinSessionKey(t *testing.T, baseURL string, priv *mldsa.PrivateKey, created CreateSessionResponse) JoinSessionResponse {
 	t.Helper()
 	status, ch := joinChallenge(t, baseURL, slotOf(priv))
 	if status != http.StatusOK {
@@ -225,12 +259,18 @@ func joinSessionKey(t *testing.T, baseURL string, priv ed25519.PrivateKey, creat
 	return joined
 }
 
-func signalEnvelope(t *testing.T, priv ed25519.PrivateKey, sessionID string, epoch uint64, role string, seq uint64, kind, body string) SignalEnvelope {
+func signalEnvelope(t *testing.T, priv *mldsa.PrivateKey, sessionID string, epoch uint64, role string, seq uint64, kind, body string) SignalEnvelope {
 	t.Helper()
-	pub := priv.Public().(ed25519.PublicKey)
-	sig := ed25519.Sign(priv, mustSignalInput(t, pub, sessionID, epoch, role, seq, kind, []byte(body)))
+	slot, err := protocol.SlotForPublicKey(priv.PublicKey().Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := protocol.Sign(priv, mustSignalInput(t, slot, sessionID, epoch, role, seq, kind, []byte(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
 	return SignalEnvelope{
-		Slot:      hex.EncodeToString(pub),
+		Slot:      protocol.Hex(slot),
 		SessionID: sessionID,
 		Epoch:     epoch,
 		Role:      role,
@@ -307,7 +347,8 @@ func TestCreateSession_RejectsMalformedAndTampered(t *testing.T) {
 	}{
 		{"missing slot", func(r *CreateSessionRequest) { r.Slot = "" }, 400},
 		{"raw code instead of slot", func(r *CreateSessionRequest) { r.Slot = "7K3M9Q2X4V8BR5TZ" }, 400},
-		{"old slot length", func(r *CreateSessionRequest) { r.Slot = "0123456789abcdef0123456789abcdef" }, 200}, // arbitrary 32-byte key needs signature; fixed below
+		{"missing public key", func(r *CreateSessionRequest) { r.SenderPublicKey = "" }, 400},
+		{"public key does not match slot", func(r *CreateSessionRequest) { r.SenderPublicKey = protocol.Hex(testKey2.PublicKey().Bytes()) }, 400},
 		{"uppercase signature", func(r *CreateSessionRequest) { r.Signature = strings.ToUpper(r.Signature) }, 400},
 		{"short nonce", func(r *CreateSessionRequest) { r.SenderNonce = "00" }, 400},
 		{"padded base64", func(r *CreateSessionRequest) { r.SenderSignaling += "=" }, 400},
@@ -322,9 +363,6 @@ func TestCreateSession_RejectsMalformedAndTampered(t *testing.T) {
 		}, 403},
 	}
 	for _, tc := range cases {
-		if tc.name == "old slot length" {
-			continue
-		}
 		t.Run(tc.name, func(t *testing.T) {
 			req := valid
 			tc.mod(&req)
@@ -437,8 +475,8 @@ func TestJoin_StaleChallengeAndWrongSignatureRejected(t *testing.T) {
 	bad2.Slot = testSlot2
 	resp2 := postJSON(t, srv.URL+"/v1/session/join", bad2)
 	resp2.Body.Close()
-	if resp2.StatusCode != http.StatusForbidden {
-		t.Errorf("wrong slot signature status = %d, want 403", resp2.StatusCode)
+	if resp2.StatusCode != http.StatusNotFound {
+		t.Errorf("wrong slot status = %d, want 404", resp2.StatusCode)
 	}
 	// Valid join still works.
 	joined := joinSessionKey(t, srv.URL, testKey, created)
@@ -687,7 +725,7 @@ func TestSignals_RejectForgedWrongRoleAndLimits(t *testing.T) {
 	}
 	// Tampered signature.
 	tampered := valid
-	tampered.Signature = strings.Repeat("0", 128)
+	tampered.Signature = strings.Repeat("0", 2*protocol.SignatureSize)
 	if resp := postJSONAuth(t, srv.URL+"/v1/session/"+created.SessionID+"/signal", tampered, created.SenderToken); resp.StatusCode != http.StatusForbidden {
 		t.Errorf("tampered signature = %d, want 403", resp.StatusCode)
 	} else {
@@ -745,6 +783,31 @@ func TestSignals_RejectForgedWrongRoleAndLimits(t *testing.T) {
 		}
 	}
 	t.Fatal("signal envelope cap never triggered")
+}
+
+func TestMaxSizedRequestsFitRequestCap(t *testing.T) {
+	srv := newTestServer(t)
+	// Create carries the large public key and signature alongside a
+	// max-sized signaling blob; it must still fit under the request cap.
+	big := createRequest(t, testKey, strings.Repeat("x", maxSignalingBlobBytes))
+	resp := postJSON(t, srv.URL+"/v1/session", big)
+	if resp.StatusCode != http.StatusOK {
+		var b bytes.Buffer
+		_, _ = b.ReadFrom(resp.Body)
+		resp.Body.Close()
+		t.Fatalf("max-sized Create = %d: %s", resp.StatusCode, b.String())
+	}
+	resp.Body.Close()
+	// A fresh server gives the signaling half a clean session.
+	srv2 := newTestServer(t)
+	created := createSessionKey(t, srv2.URL, testKey)
+	_ = joinSessionKey(t, srv2.URL, testKey, created)
+	env := signalEnvelope(t, testKey, created.SessionID, 1, "sender", 1, "candidate", strings.Repeat("x", maxSignalingBlobBytes))
+	sresp := postJSONAuth(t, srv2.URL+"/v1/session/"+created.SessionID+"/signal", env, created.SenderToken)
+	sresp.Body.Close()
+	if sresp.StatusCode != http.StatusNoContent {
+		t.Fatalf("max-sized signal = %d, want 204", sresp.StatusCode)
+	}
 }
 
 func TestSignalRequestTooLarge(t *testing.T) {
@@ -1010,7 +1073,7 @@ func TestRateLimitKey(t *testing.T) {
 	}
 }
 
-func postCreateDirect(t *testing.T, h http.Handler, remote string, priv ed25519.PrivateKey) int {
+func postCreateDirect(t *testing.T, h http.Handler, remote string, priv *mldsa.PrivateKey) int {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodPost, "/v1/session",
 		bytes.NewReader(mustJSON(t, createRequest(t, priv, testSenderSignaling))))
@@ -1226,7 +1289,7 @@ func TestRateLimit_BeforeSignatureVerification(t *testing.T) {
 	h := s.Handler()
 	priv := newTestKey(t)
 	bad := createRequest(t, priv, testSenderSignaling)
-	bad.Signature = strings.Repeat("0", 128)
+	bad.Signature = strings.Repeat("0", 2*protocol.SignatureSize)
 	body, _ := json.Marshal(bad)
 	makeReq := func() *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodPost, "/v1/session", bytes.NewReader(body))
