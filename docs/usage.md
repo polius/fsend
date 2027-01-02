@@ -101,6 +101,30 @@ fsend [file|dir]... [flags]
 A broken link inside a folder is skipped (`E050`). A broken link named on
 the command line, or a link loop, stops the send with `E036`.
 
+### Sending in the background
+
+The sender has to keep running until the receiver finishes (up to an
+hour). Closing the terminal normally stops it. In an SSH session, run
+fsend inside `tmux` or `screen` and detach (`Ctrl-b d` in tmux, `Ctrl-a
+d` in screen); the sender keeps running if the connection drops.
+
+Without a terminal, detach the sender with `nohup` and `--quiet`. The
+code goes to a file instead of the screen:
+
+```console
+$ umask 077
+$ nohup fsend report.pdf --quiet >code.txt 2>fsend.log &
+$ cat code.txt
+7K3M-9Q2X-4V8B-R5TZ
+```
+
+Wait until `code.txt` is non-empty, share the code, then close the
+terminal. The sender still stops after the one-hour limit or when the
+transfer finishes. Check `fsend.log` for errors; an early failure leaves
+`code.txt` empty. Remove `code.txt` once the code has been shared. With a
+password, use `--password=...` or `FSEND_PASSWORD`, not bare
+`--password`, so the detached sender does not wait for a prompt.
+
 ## Receiving
 
 ```text
