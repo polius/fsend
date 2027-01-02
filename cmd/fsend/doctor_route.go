@@ -112,7 +112,9 @@ func mask4(ones int) uint32 {
 }
 
 func addr4(v uint32) net.IP {
-	return net.IPv4(byte(v>>24), byte(v>>16), byte(v>>8), byte(v))
+	ip := make(net.IP, net.IPv4len)
+	binary.BigEndian.PutUint32(ip, v)
+	return ip
 }
 
 // lanIPv4 returns the network and broadcast bounds of lan's IPv4 subnet
