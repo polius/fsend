@@ -149,6 +149,7 @@ Install fsend on the other computer first, then run the code. See
 | Direct transfer, whatever the size | ✓ | ✗ | ✗ | ✓ | LAN only |
 | Works with only port 443 open | ✓ | ✗ | ✗ | ✓ | — |
 | Post-quantum encryption | ✓ | ~¹ | ✗ | ✗ | ✗ |
+| Post-quantum signatures | ✓ | ✗ | ✗ | ✗ | ✗ |
 | No part of the code reaches a server | ✓ | ✗ | ✗ | — | — |
 | Strength of the default code | 80 bits | ~38 bits¹ | 16 bits | — | — |
 | Optional stronger code | **160 bits** (`--code-length=32`) | ~113 bits (`--letters`)¹ | — | — | — |

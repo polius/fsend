@@ -25,6 +25,7 @@ they work, what a server learns, and how fast they are
 | Post-quantum encryption | ✓ | ~⁸ | ✗ | ✗ | ✗ |
 | Post-quantum authentication | ✓ | ~⁸ | ✗ | ✗ | ✗ |
 | PQ-only authentication (no classical fallback) | ✓ | ~⁸ | ✗ | ✗ | ✗ |
+| Post-quantum signatures (ML-DSA-87) | ✓ | ✗ | ✗ | ✗ | ✗²⁰ |
 | Optional end-to-end password | ✓ | ✗ | ✗ | ✗ | PIN only⁶ |
 | Online-guess protection | ✓ | ✓ | ✗ | n/a¹ | n/a |
 | Resume only by the original receiver | ✓ | ✗ | n/a | ✗ | n/a |
@@ -82,6 +83,7 @@ the PAKE is bound.
 | PQ authentication is the default | ✓ | ~⁹ |
 | PQ end-to-end encryption is the default | ✓ | ~⁹ |
 | No classical auth fallback | ✓ | ~⁹ |
+| Post-quantum signatures (ML-DSA-87) | ✓ | ✗ |
 | PQ TLS group enforced on control and data | ✓ | ✗¹⁰ |
 | PAKE bound to the TLS session | ✓ | ~¹¹ |
 | Relay/server never learns a code word | ✓ | ✗ |
@@ -131,6 +133,10 @@ level, with no client IPs, paths, tokens, or bodies. croc's relay
 defaults to debug logging and logs connecting client IP addresses
 (`src/tcp/tcp.go`); it does redact room and password values from
 client-side errors.
+²⁰ fsend signs Create/Join/signaling and its ephemeral self-signed TLS
+certificate with ML-DSA-87 (FIPS 204, NIST category 5); no classical
+signature algorithms remain. The other tools have no post-quantum
+signature layer.
 
 **Bottom line:** fsend is the stronger security design: PQ is mandatory
 for the end-to-end content and peer authentication, the PAKE is bound to
