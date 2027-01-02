@@ -2,14 +2,13 @@
 //
 // It speaks the v5 signed HTTP API and hides URL paths, JSON shapes and
 // long-poll mechanics from the rest of fsend. The share code never leaves
-// the client; the server sees only the code-derived Ed25519 public key
-// ("slot") and signed payloads.
+// the client; the server sees only the code-derived ML-DSA-87 public key
+// (sent once on Create), its hashed "slot", and signed payloads.
 package signaling
 
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/subtle"
 	"crypto/tls"
@@ -51,9 +50,9 @@ var ErrJoinOutcomeUnknown = errors.New("signaling: join outcome unknown")
 var ErrCreateOutcomeUnknown = errors.New("signaling: create outcome unknown")
 
 // maxResponseBytes bounds response decoding. A signal pull can carry 128
-// signed envelopes of up to 12 KiB each (about 2.1 MiB as JSON), so the
-// limit must exceed the smallest request/response while still bounding a
-// hostile endpoint.
+// signed envelopes of up to 12 KiB body plus an ML-DSA-87 signature each
+// (about 3.3 MiB as JSON), so the limit must exceed the smallest
+// request/response while still bounding a hostile endpoint.
 const maxResponseBytes = 4 << 20
 
 // Client talks to a fsend signaling endpoint.
@@ -243,6 +242,7 @@ func (c *Client) createOnceWithIdentity(ctx context.Context, canonical string, i
 	req := server.CreateSessionRequest{
 		ClientVersion:   c.version,
 		Slot:            id.Slot,
+		SenderPublicKey: protocol.Hex(id.Public),
 		SenderNonce:     protocol.Hex(nonce),
 		SenderSignaling: protocol.EncodeBlob(signalingBytes),
 		Signature:       protocol.Hex(sig),
@@ -279,19 +279,19 @@ func validateCreateResponse(out server.CreateSessionResponse) error {
 }
 
 func signCreate(id *code.Identity, nonce, signaling []byte) ([]byte, error) {
-	input, err := protocol.CreateInput(id.Public, nonce, signaling)
+	input, err := protocol.CreateInput(id.SlotBytes, nonce, signaling)
 	if err != nil {
 		return nil, err
 	}
-	return ed25519.Sign(id.Private, input), nil
+	return protocol.Sign(id.Private, input)
 }
 
 func signJoin(id *code.Identity, sessionID string, epoch uint64, challenge, nonce, signaling []byte) ([]byte, error) {
-	input, err := protocol.JoinInput(id.Public, sessionID, epoch, challenge, nonce, signaling)
+	input, err := protocol.JoinInput(id.SlotBytes, sessionID, epoch, challenge, nonce, signaling)
 	if err != nil {
 		return nil, err
 	}
-	return ed25519.Sign(id.Private, input), nil
+	return protocol.Sign(id.Private, input)
 }
 
 // Join performs the challenge + signed Join flow for a share code.
@@ -369,7 +369,7 @@ func (c *Client) JoinIdentity(ctx context.Context, id *code.Identity) (*JoinResu
 	if _, err := protocol.ParseNonce(out.ReceiverToken); err != nil {
 		return nil, malformedResponse("receiver token")
 	}
-	peerICE, err := verifySenderBlob(id.Public, out.SenderBlob)
+	peerICE, err := verifySenderBlob(id, out.SenderBlob)
 	if err != nil {
 		return nil, err
 	}
@@ -403,7 +403,7 @@ func (c *Client) Wait(ctx context.Context, sessionID, senderToken string, id *co
 	if err != nil {
 		return nil, malformedResponse("wait challenge")
 	}
-	peerICE, err := verifyReceiverBlob(id.Public, sessionID, out.Epoch, out.Challenge, challenge, *out.ReceiverBlob)
+	peerICE, err := verifyReceiverBlob(id, sessionID, out.Epoch, out.Challenge, challenge, *out.ReceiverBlob)
 	if err != nil {
 		return nil, err
 	}
@@ -500,9 +500,9 @@ func parseIceCreds(raw []byte) (server.IceCreds, error) {
 	return c, nil
 }
 
-func verifySenderBlob(pk []byte, blob server.SenderBlob) (server.IceCreds, error) {
+func verifySenderBlob(id *code.Identity, blob server.SenderBlob) (server.IceCreds, error) {
 	slot, err := protocol.ParseSlot(blob.Slot)
-	if err != nil || subtle.ConstantTimeCompare(slot, pk) != 1 {
+	if err != nil || subtle.ConstantTimeCompare(slot, id.SlotBytes) != 1 {
 		return server.IceCreds{}, malformedResponse("sender slot")
 	}
 	nonce, err := protocol.ParseNonce(blob.SenderNonce)
@@ -517,22 +517,22 @@ func verifySenderBlob(pk []byte, blob server.SenderBlob) (server.IceCreds, error
 	if err != nil {
 		return server.IceCreds{}, malformedResponse("sender signature")
 	}
-	input, err := protocol.CreateInput(pk, nonce, signalingBytes)
+	input, err := protocol.CreateInput(slot, nonce, signalingBytes)
 	if err != nil {
 		return server.IceCreds{}, malformedResponse("sender input")
 	}
-	if !protocol.Verify(pk, input, sig) {
+	if !protocol.Verify(id.Public, input, sig) {
 		return server.IceCreds{}, fmt.Errorf("%w: sender Create signature", fserrors.ErrPeerAuthFailed)
 	}
 	return parseIceCreds(signalingBytes)
 }
 
-func verifyReceiverBlob(pk []byte, sessionID string, epoch uint64, challengeHex string, challenge []byte, blob server.ReceiverBlob) (server.IceCreds, error) {
+func verifyReceiverBlob(id *code.Identity, sessionID string, epoch uint64, challengeHex string, challenge []byte, blob server.ReceiverBlob) (server.IceCreds, error) {
 	if blob.SessionID != sessionID || blob.Epoch != epoch || blob.Challenge != challengeHex {
 		return server.IceCreds{}, malformedResponse("receiver blob state")
 	}
 	slot, err := protocol.ParseSlot(blob.Slot)
-	if err != nil || subtle.ConstantTimeCompare(slot, pk) != 1 {
+	if err != nil || subtle.ConstantTimeCompare(slot, id.SlotBytes) != 1 {
 		return server.IceCreds{}, malformedResponse("receiver slot")
 	}
 	nonce, err := protocol.ParseNonce(blob.ReceiverNonce)
@@ -547,11 +547,11 @@ func verifyReceiverBlob(pk []byte, sessionID string, epoch uint64, challengeHex 
 	if err != nil {
 		return server.IceCreds{}, malformedResponse("receiver signature")
 	}
-	input, err := protocol.JoinInput(pk, sessionID, epoch, challenge, nonce, signalingBytes)
+	input, err := protocol.JoinInput(slot, sessionID, epoch, challenge, nonce, signalingBytes)
 	if err != nil {
 		return server.IceCreds{}, malformedResponse("receiver input")
 	}
-	if !protocol.Verify(pk, input, sig) {
+	if !protocol.Verify(id.Public, input, sig) {
 		return server.IceCreds{}, fmt.Errorf("%w: receiver Join signature", fserrors.ErrPeerAuthFailed)
 	}
 	return parseIceCreds(signalingBytes)

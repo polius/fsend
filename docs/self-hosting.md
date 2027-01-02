@@ -7,8 +7,9 @@ guarantee). On the same network, fsend doesn't need a server at all.
 The server does two jobs:
 
 - **Pairing.** It helps two devices find each other across the internet.
-  It never learns the code or your password; it sees the public-key slot,
-  signed signaling payloads, and session metadata.
+  It never learns the code or your password; it sees the ML-DSA-87 public
+  key (sent once on Create), its hashed slot, signed signaling payloads,
+  and session metadata.
 - **Relay.** When no direct path exists, it forwards the encrypted data.
   It can't read it.
 

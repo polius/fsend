@@ -88,7 +88,7 @@ const cacheMax = 8
 
 func (k Key) cacheKey() string { return k.Code + "|" + k.Rendezvous + "|" + k.Secret }
 
-// Identity returns the code-derived or resume-derived Ed25519 identity.
+// Identity returns the code-derived or resume-derived ML-DSA-87 identity.
 func (k Key) Identity() (*code.Identity, error) {
 	if k.Code != "" {
 		return code.Derive(k.Code)

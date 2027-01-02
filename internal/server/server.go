@@ -644,9 +644,19 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		writeDecodeError(w, err)
 		return
 	}
-	pk, err := protocol.ParseSlot(body.Slot)
+	slot, err := protocol.ParseSlot(body.Slot)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "missing or malformed slot")
+		return
+	}
+	pk, err := protocol.ParsePublicKey(body.SenderPublicKey)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "missing or malformed sender_public_key")
+		return
+	}
+	wantSlot, err := protocol.SlotForPublicKey(pk)
+	if err != nil || protocol.Hex(wantSlot) != body.Slot {
+		writeJSONError(w, http.StatusBadRequest, "slot does not match sender_public_key")
 		return
 	}
 	nonce, err := protocol.ParseNonce(body.SenderNonce)
@@ -668,7 +678,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "malformed signature")
 		return
 	}
-	input, err := protocol.CreateInput(pk, nonce, signaling)
+	input, err := protocol.CreateInput(slot, nonce, signaling)
 	if err != nil {
 		writeJSONErrorCode(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid create input")
 		return
@@ -720,6 +730,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	sess := &session{
 		ID:            sid,
 		Slot:          body.Slot,
+		PublicKey:     pk,
 		SenderRateKey: rateKey,
 		SenderBlob: SenderBlob{
 			Slot:            body.Slot,
@@ -801,7 +812,7 @@ func (s *Server) joinSession(w http.ResponseWriter, r *http.Request) {
 		writeDecodeError(w, err)
 		return
 	}
-	pk, err := protocol.ParseSlot(body.Slot)
+	slot, err := protocol.ParseSlot(body.Slot)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "missing or malformed slot")
 		return
@@ -834,12 +845,12 @@ func (s *Server) joinSession(w http.ResponseWriter, r *http.Request) {
 		writeJSONErrorCode(w, http.StatusBadRequest, ErrCodeBadRequest, "malformed session_id")
 		return
 	}
-	input, err := protocol.JoinInput(pk, body.SessionID, body.Epoch, challenge, nonce, signaling)
+	input, err := protocol.JoinInput(slot, body.SessionID, body.Epoch, challenge, nonce, signaling)
 	if err != nil {
 		writeJSONErrorCode(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid join input")
 		return
 	}
-	slotHex := hex.EncodeToString(pk)
+	slotHex := hex.EncodeToString(slot)
 	clientIP := s.clientIP(r)
 	rateKey := rateLimitKey(clientIP)
 	if !s.allowJoinRate(clientIP, time.Now()) {
@@ -847,7 +858,18 @@ func (s *Server) joinSession(w http.ResponseWriter, r *http.Request) {
 		writeJSONErrorCode(w, http.StatusTooManyRequests, ErrCodeRateLimited, "rate limit hit")
 		return
 	}
-	if !protocol.Verify(pk, input, sig) {
+	// The session holds the public key; look it up before verifying so the
+	// ML-DSA-87 check stays outside the global lock.
+	s.mu.Lock()
+	sess, ok := s.byID[body.SessionID]
+	if !ok || sess.Slot != slotHex {
+		s.mu.Unlock()
+		writeJSONErrorCode(w, http.StatusNotFound, ErrCodeCodeNotFound, "session not found")
+		return
+	}
+	publicKey := sess.PublicKey
+	s.mu.Unlock()
+	if !protocol.Verify(publicKey, input, sig) {
 		writeJSONErrorCode(w, http.StatusForbidden, ErrCodeInvalidSig, "invalid signature")
 		return
 	}
@@ -860,7 +882,7 @@ func (s *Server) joinSession(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mu.Lock()
-	sess, ok := s.byID[body.SessionID]
+	sess, ok = s.byID[body.SessionID]
 	if !ok || sess.Slot != slotHex {
 		s.mu.Unlock()
 		writeJSONErrorCode(w, http.StatusNotFound, ErrCodeCodeNotFound, "session not found")
@@ -1128,7 +1150,7 @@ func (s *Server) pushSignal(w http.ResponseWriter, r *http.Request) {
 		writeJSONErrorCode(w, http.StatusBadRequest, ErrCodeBadRequest, "malformed session_id")
 		return
 	}
-	pk, err := protocol.ParseSlot(env.Slot)
+	slot, err := protocol.ParseSlot(env.Slot)
 	if err != nil {
 		writeJSONErrorCode(w, http.StatusBadRequest, ErrCodeBadRequest, "malformed slot")
 		return
@@ -1147,7 +1169,7 @@ func (s *Server) pushSignal(w http.ResponseWriter, r *http.Request) {
 		writeJSONErrorCode(w, http.StatusBadRequest, ErrCodeBadRequest, "malformed signature")
 		return
 	}
-	input, err := protocol.SignalInput(pk, env.SessionID, env.Epoch, env.Role, env.Seq, env.Kind, body)
+	input, err := protocol.SignalInput(slot, env.SessionID, env.Epoch, env.Role, env.Seq, env.Kind, body)
 	if err != nil {
 		writeJSONErrorCode(w, http.StatusBadRequest, ErrCodeBadRequest, "malformed signal input")
 		return
@@ -1155,7 +1177,8 @@ func (s *Server) pushSignal(w http.ResponseWriter, r *http.Request) {
 	tok := bearerToken(r)
 
 	// Authenticate and check current session state without holding the
-	// global lock during Ed25519 verification.
+	// global lock during ML-DSA-87 verification. The session owns the
+	// public key; the envelope carries only the slot hash.
 	s.mu.Lock()
 	sess, ok := s.byID[id]
 	if !ok {
@@ -1180,9 +1203,10 @@ func (s *Server) pushSignal(w http.ResponseWriter, r *http.Request) {
 		writeJSONErrorCode(w, http.StatusConflict, ErrCodeSignalConflict, "signal epoch or state mismatch")
 		return
 	}
+	publicKey := sess.PublicKey
 	s.mu.Unlock()
 
-	if !protocol.Verify(pk, input, sig) {
+	if !protocol.Verify(publicKey, input, sig) {
 		writeJSONErrorCode(w, http.StatusForbidden, ErrCodeInvalidSig, "invalid signature")
 		return
 	}

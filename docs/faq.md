@@ -32,9 +32,10 @@ generated default is 256 bits). Details: [Security](security.md).
 ## What does the server see?
 
 It sees each device's IP address and fsend version, the code-derived
-Ed25519 public key used as the slot, and signed signaling payloads
-(ICE/candidates/control). When it relays, it sees the size and timing of
-the encrypted data. It stores only hashed bearer tokens in memory.
+ML-DSA-87 public key (sent once on Create), its hashed slot, and signed
+signaling payloads (ICE/candidates/control). When it relays, it sees the
+size and timing of the encrypted data. It stores only hashed bearer
+tokens in memory.
 
 It never sees the code, file names, contents, device names or your
 password. It stores nothing on disk and logs no IP addresses, paths,
@@ -72,7 +73,7 @@ first.
 - For one receiver at a time. After pairing, other receivers get `E002`.
 - Default codes have 80 bits of entropy; use `--code-length=32` for 160
   bits. Each guess costs an Argon2id derivation (32 MiB, 3 passes) plus
-  Ed25519 keygen, so online and offline guessing are expensive. The code
+  ML-DSA-87 keygen, so online and offline guessing are expensive. The code
   alone is post-quantum authenticated by CPaceOQUAKE; add the generated
   `--password` for a second factor. Details:
   [Security → Share codes](security.md#share-codes).

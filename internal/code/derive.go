@@ -1,13 +1,14 @@
 package code
 
 import (
-	"crypto/ed25519"
 	"crypto/hkdf"
+	"crypto/mldsa"
 	"crypto/sha256"
-	"encoding/hex"
 	"sync"
 
 	"golang.org/x/crypto/argon2"
+
+	"github.com/polius/fsend/internal/protocol"
 )
 
 // Key derivation parameters are protocol-wide fixed: both peers and every
@@ -41,28 +42,38 @@ func HKDF(master []byte, info string, n int) []byte {
 }
 
 // Identity is the code-derived signing identity. Slot is the lowercase-hex
-// Ed25519 public key used as the server lookup key.
+// SHA-256 hash of the ML-DSA-87 public key used as the server lookup key;
+// SlotBytes is the raw 32-byte form signed into Create/Join/signaling inputs.
 type Identity struct {
-	Master   []byte
-	SignSeed []byte
-	Private  ed25519.PrivateKey
-	Public   ed25519.PublicKey
-	Slot     string
+	Master    []byte
+	SignSeed  []byte
+	Private   *mldsa.PrivateKey
+	Public    []byte
+	Slot      string
+	SlotBytes []byte
 }
 
-// IdentityFromMaster derives an Ed25519 identity from a master key and
+// IdentityFromMaster derives an ML-DSA-87 identity from a master key and
 // domain-separating HKDF info label.
 func IdentityFromMaster(master []byte, signInfo string) *Identity {
 	m := append([]byte(nil), master...)
-	seed := HKDF(m, signInfo, ed25519.SeedSize)
-	priv := ed25519.NewKeyFromSeed(seed)
-	pub := append(ed25519.PublicKey(nil), priv.Public().(ed25519.PublicKey)...)
+	seed := HKDF(m, signInfo, mldsa.PrivateKeySize)
+	priv, err := mldsa.NewPrivateKey(mldsa.MLDSA87(), seed)
+	if err != nil {
+		panic("code: mldsa key: " + err.Error())
+	}
+	pub := priv.PublicKey().Bytes()
+	slotBytes, err := protocol.SlotForPublicKey(pub)
+	if err != nil {
+		panic("code: slot: " + err.Error())
+	}
 	return &Identity{
-		Master:   m,
-		SignSeed: seed,
-		Private:  priv,
-		Public:   pub,
-		Slot:     hex.EncodeToString(pub),
+		Master:    m,
+		SignSeed:  seed,
+		Private:   priv,
+		Public:    pub,
+		Slot:      protocol.Hex(slotBytes),
+		SlotBytes: slotBytes,
 	}
 }
 

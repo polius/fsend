@@ -65,7 +65,7 @@ func TestSignalChannel_SendsAndVerifies(t *testing.T) {
 func TestSignalChannel_RejectsMaliciousServerInjection(t *testing.T) {
 	mutations := map[string]func([]server.SignalEnvelope) []server.SignalEnvelope{
 		"forged_signature": func(in []server.SignalEnvelope) []server.SignalEnvelope {
-			in[0].Signature = strings.Repeat("0", 128)
+			in[0].Signature = strings.Repeat("0", 2*protocol.SignatureSize)
 			return in
 		},
 		"tampered_body": func(in []server.SignalEnvelope) []server.SignalEnvelope {

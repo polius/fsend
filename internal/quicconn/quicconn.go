@@ -17,6 +17,7 @@ package quicconn
 
 import (
 	"context"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
@@ -664,12 +665,13 @@ func (u *uniOutCloser) SetWriteDeadline(t time.Time) error { return u.s.SetWrite
 
 func wrapUniOut(s *quic.SendStream) io.ReadWriteCloser { return &uniOutCloser{s: s} }
 
-// selfSignedCert returns a fresh self-signed Ed25519 cert valid for 1 hour.
+// selfSignedCert returns a fresh self-signed ML-DSA-87 cert valid for 1 hour.
 func selfSignedCert() (tls.Certificate, error) {
-	pub, priv, err := generateEd25519()
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
 		return tls.Certificate{}, err
 	}
+	pub := priv.PublicKey()
 
 	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
 	if err != nil {
