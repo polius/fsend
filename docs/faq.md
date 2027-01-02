@@ -4,6 +4,7 @@
 - [What does the server see?](#what-does-the-server-see)
 - [Do both sides need fsend?](#do-both-sides-need-fsend)
 - [How long does a code last?](#how-long-does-a-code-last)
+- [Can I close the terminal while a send is waiting?](#can-i-close-the-terminal-while-a-send-is-waiting)
 - [What if the transfer is interrupted?](#what-if-the-transfer-is-interrupted)
 - [How is the route chosen?](#how-is-the-route-chosen)
 - [Which ports does it use?](#which-ports-does-it-use)
@@ -77,6 +78,12 @@ first.
   alone is post-quantum authenticated by CPaceOQUAKE; add the generated
   `--password` for a second factor. Details:
   [Security → Share codes](security.md#share-codes).
+
+## Can I close the terminal while a send is waiting?
+
+Yes, as long as the sender keeps running. Closing the terminal normally
+stops it, so run fsend inside `tmux`/`screen` or detach it with `nohup`.
+See [Usage → Sending in the background](usage.md#sending-in-the-background).
 
 ## What if the transfer is interrupted?
 
