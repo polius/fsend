@@ -5,9 +5,10 @@ they work, what a server learns, and how fast they are
 ([Speed](#speed)).
 
 > Behaviour checked against source code on 24 October 2026 (fsend PAKE
-> rows updated 12 December 2026); speed and memory measured on
+> rows updated 12 December 2026; croc relay logging and caps checked
+> 1 January 2027); speed and memory measured on
 > 14 December 2026 against the latest releases: fsend (CPaceOQUAKE, wire
-> protocol 4), croc v11.7.2, magic-wormhole 0.25.0, sendme v0.37.3,
+> protocol 5), croc v11.7.2, magic-wormhole 0.25.0, sendme v0.37.3,
 > LocalSend CLI v1.19.1. Out of date?
 > [Open an issue](https://github.com/polius/fsend/issues).
 
@@ -18,9 +19,12 @@ they work, what a server learns, and how fast they are
 | **Security** | | | | | |
 | Peer authenticated by a shared secret | ✓ | ✓ | ✓ | Sender only¹ | ✗⁵ |
 | No part of the code reaches a server | ✓ | ✗ | ✗ | n/a¹ | n/a |
-| Default code strength | **~45 bits** | ~38 bits² | 16 bits | n/a¹ | n/a |
+| Signed Create/Join and signaling with code-derived identity¹⁸ | ✓ | ✗ | ✗ | ✗ | ✗ |
+| Default code strength | **80 bits** | ~38 bits² | 16 bits | n/a¹ | n/a |
+| Optional stronger code | **160 bits** (`--code-length=32`) | ~113 bits (`--letters`)² | ✗ | n/a¹ | n/a |
 | Post-quantum encryption | ✓ | ~⁸ | ✗ | ✗ | ✗ |
 | Post-quantum authentication | ✓ | ~⁸ | ✗ | ✗ | ✗ |
+| PQ-only authentication (no classical fallback) | ✓ | ~⁸ | ✗ | ✗ | ✗ |
 | Optional end-to-end password | ✓ | ✗ | ✗ | ✗ | PIN only⁶ |
 | Online-guess protection | ✓ | ✓ | ✗ | n/a¹ | n/a |
 | Resume only by the original receiver | ✓ | ✗ | n/a | ✗ | n/a |
@@ -39,9 +43,11 @@ they work, what a server learns, and how fast they are
 
 ¹ sendme uses a long ticket that names the sender's public key. It must
 be copied whole, and anyone who sees it can download.
-² Three words from a 7,223-word list (~38 bits). croc's relay sees
-code-derived room material, so the relay-side search space is smaller;
-`--letters` raises the code to about 113 bits.
+² Three words from a 7,223-word list (~38 bits). croc's relay learns the
+first word and sees code-derived room material, so the relay-side search
+space is smaller than the nominal code strength; `--letters` raises
+croc's code to about 113 bits. fsend defaults to 80 bits and
+`--code-length=32` raises it to 160 bits.
 ³ Under 128 MiB, croc sends data through its relay; above, through
 Tailscale's WireGuard with Tailscale's public DERP servers as fallback.
 ⁴ Distributed as a Python package on PyPI.
@@ -69,13 +75,19 @@ the PAKE is bound.
 
 | Property | **fsend** | **croc** |
 |---|:---:|:---:|
+| Signed Create/Join and signaling | ✓ | ✗ |
+| Code-derived signing identity; server slot is not a join credential | ✓ | ✗ |
+| Per-epoch Join challenge and signaling sequence replay protection | ✓ | ✗ |
+| Resume only by the original receiver | ✓ | ✗ |
 | PQ authentication is the default | ✓ | ~⁹ |
 | PQ end-to-end encryption is the default | ✓ | ~⁹ |
 | No classical auth fallback | ✓ | ~⁹ |
 | PQ TLS group enforced on control and data | ✓ | ✗¹⁰ |
 | PAKE bound to the TLS session | ✓ | ~¹¹ |
 | Relay/server never learns a code word | ✓ | ✗ |
-| Default code strength | **45 bits** | 38 bits |
+| Server logs omit client IPs and secrets by default | ✓ | ✗¹⁹ |
+| Default code strength | **80 bits** | 38 bits |
+| Optional stronger code | **160 bits** (`--code-length=32`) | ~113 bits (`--letters`) |
 | Optional end-to-end password factor | ✓ | ✗¹² |
 | Peer confirmation part of the handshake | ✓ | ~¹³ |
 | Per-file BLAKE3 + resume | ✓ | ✗ |
@@ -109,21 +121,50 @@ send/receive negotiation themselves.
 ¹⁷ The protocol is documented and third-party libraries exist, and the
 official CLI has a headless `send --to` mode, but the core Rust crate is
 an unpublished path dependency inside the LocalSend repository.
+¹⁸ fsend signs Create, Join, and every signaling envelope with a
+code-derived Ed25519 identity, per-epoch challenges, and replay
+protection; croc's relay learns code-derived room material and has no
+equivalent signed rendezvous layer. The other tools use PAKE, ticket, or
+multicast models without code-derived signed signaling.
+¹⁹ fsend access logs carry route and status metadata only at every
+level, with no client IPs, paths, tokens, or bodies. croc's relay
+defaults to debug logging and logs connecting client IP addresses
+(`src/tcp/tcp.go`); it does redact room and password values from
+client-side errors.
 
 **Bottom line:** fsend is the stronger security design: PQ is mandatory
 for the end-to-end content and peer authentication, the PAKE is bound to
-the enforced TLS session, the server never gets a code word, and the code
-is 45 bits rather than 38. croc's one genuine advantage here is mixed-version
-compatibility: `auto` can fall back to SPAKE2. That is the price of
-fsend's no-fallback design, not a free win.
+the enforced TLS session, the server never gets a code word, rendezvous
+and signaling are signed with a code-derived identity (so the server
+cannot join or forge them with the public-key slot), and the code is 80
+bits by default rather than 38 (160 bits with `--code-length=32`). croc's
+one genuine advantage here is mixed-version compatibility: `auto` can
+fall back to SPAKE2. That is the price of fsend's no-fallback design, not
+a free win.
 
 Both PQ paths are unaudited; this table compares design and defaults, not
 implementation assurance.
 
 ## What sets fsend apart
 
-- **The server never learns the code.** It sees only argon2id(code),
-  salted daily. croc's relay learns the first of its three words.
+- **The server never learns the code.** It sees only the code-derived
+  Ed25519 public-key slot and signed rendezvous/signaling blobs, never the
+  code or password. Default fsend codes have 80 bits of entropy (160 with
+  `--code-length=32`). By contrast, croc's relay learns the first of its
+  three code words and code-derived room material (see ²), so the
+  relay-side search space is already narrower than the nominal 38 bits;
+  its `--pass` also only unlocks the relay instead of authenticating the
+  two peers end to end.
+- **No server-side code authority.** fsend requires signed Create, Join,
+  and signaling (with a fresh Join challenge per epoch), so the server
+  cannot join, impersonate a peer, or forge signaling with only the
+  public-key slot. Session creation, joins, waiting slots, signaling
+  envelopes, and relay bytes are bounded by configurable caps, and bearer
+  tokens are stored hashed. In croc, the relay learns the first code word
+  and code-derived room material; its `--pass` only unlocks the relay
+  rather than authenticating the peers, and its default `--pake auto` can
+  fall back to classical SPAKE2 — server-side weaknesses fsend avoids by
+  design.
 - **The code authenticates the encrypted channel itself** (CPaceOQUAKE
   bound to TLS 1.3). A man in the middle, even the server, fails. Add the
   generated `--password` for an independent second factor. croc's
@@ -262,8 +303,8 @@ machine, median of 3–5 runs (`/usr/bin/time -l`), re-measured on
 
 ¹ Including the Python 3.14 interpreter.
 
-fsend's figure includes the memory-hard Argon2id stretch of the share
-code (8 MiB, [Security](security.md#share-codes)). LocalSend is a
+fsend's figure includes the memory-hard Argon2id derivation of the share
+code (32 MiB, [Security](security.md#share-codes)). LocalSend is a
 desktop app and wasn't measured.
 
 ## Trade-offs

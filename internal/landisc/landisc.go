@@ -1,14 +1,9 @@
 // Package landisc handles same-LAN peer discovery via mDNS.
 //
-// The sender announces a service name derived from the code
-// (`fsend-<hash>.local`); the receiver queries for the same name and gets
-// back the sender's LAN address. The name is an argon2id stretch of the
-// code, not the code itself: the name is multicast to the whole broadcast
-// domain, the code is the PAKE secret, and the code has only ~45 bits of
-// entropy — a fast hash would let a passive LAN observer recover it by
-// offline brute force. argon2id makes each guess cost 8 MiB of memory and
-// 5 passes over it (code.Stretch), putting a full sweep out of practical
-// reach.
+// The sender announces a service name derived from the code's Argon2id
+// master (`fsend-<16 hex>.local`); the receiver queries the same name and
+// gets back the sender's LAN address. Deriving from the full master keeps
+// the code off the LAN and makes every guess cost an Argon2id derivation.
 //
 // This package only does discovery — the actual connection is established
 // via internal/quicconn after we have an address.
@@ -37,22 +32,15 @@ import (
 	"golang.org/x/net/ipv6"
 )
 
-// derive returns 18 key bytes from the code's argon2id stretch: 16 for
-// the service name, 2 for the port. The peers share no prior state, so
-// the salt is a domain label plus the UTC day (code.Epoch): the
-// memory-hardness carries the defense, and a precomputed table expires
-// daily. The stretch is shared with the pairing slot (code.Stretch).
-func derive(c string, epoch int64) []byte {
-	return code.Stretch(c, epoch, "fsend-landisc-v3", 18)
+// derive returns the pinned 18 bytes for a master key: 16 for the service
+// name, 2 for the UDP port.
+func derive(master []byte) []byte {
+	return code.HKDF(master, "fsend-landisc-v1", 18)
 }
 
-// serviceName builds the mDNS name we publish/query for a given code.
-//
-// We use `.local` so the name lives in the .local domain that every mDNS
-// stack on the planet honors. Both peers derive identically, so announce
-// and query still line up.
-func serviceName(code string, epoch int64) string {
-	return "fsend-" + hex.EncodeToString(derive(code, epoch)[:16]) + ".local"
+// serviceName builds the mDNS name for a master key.
+func serviceName(master []byte) string {
+	return "fsend-" + hex.EncodeToString(derive(master)[:16]) + ".local"
 }
 
 // unusableIfacePrefixes extends virtualIface with Apple-only interfaces
@@ -157,15 +145,14 @@ func closePacketConns(v4 *ipv4.PacketConn, v6 *ipv6.PacketConn) {
 // (a bridge, a VM network) may be unreachable from the asker.
 //
 // The port is not part of the announcement: pion/mdns only carries the
-// IP, and both sides derive the UDP port from the code via PortForCode.
-// epoch must match the one passed to PortForCode (see code.Epoch).
-func Announce(code string, epoch int64, ip net.IP) (*mdns.Conn, error) {
+// IP, and both sides derive the UDP port from the same master.
+func Announce(master []byte, ip net.IP) (*mdns.Conn, error) {
 	v4Conn, v6Conn, err := openMulticast()
 	if err != nil {
 		return nil, fmt.Errorf("landisc: opening multicast: %w", err)
 	}
 
-	name := serviceName(code, epoch)
+	name := serviceName(master)
 
 	opts := []mdns.ServerOption{
 		mdns.WithName("fsend-sender"),
@@ -249,7 +236,7 @@ var queryRetries = []time.Duration{100 * time.Millisecond, 200 * time.Millisecon
 // blows past the deadline (see watchdogGrace), Query closes the multicast
 // sockets out from under it — which both unblocks its read loop and stops
 // the query spam — and reports a miss.
-func Query(ctx context.Context, code string, timeout time.Duration) (*QueryResult, error) {
+func Query(ctx context.Context, master []byte, timeout time.Duration) (*QueryResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("landisc: query: %w", err)
 	}
@@ -268,7 +255,7 @@ func Query(ctx context.Context, code string, timeout time.Duration) (*QueryResul
 	ch := make(chan outcome, 2)
 	for _, filter := range []func(net.Interface, []net.Addr) bool{loop, lan} {
 		go func() {
-			res, err := queryOn(ctx, code, timeout, filter)
+			res, err := queryOn(ctx, master, timeout, filter)
 			ch <- outcome{res, err}
 		}()
 	}
@@ -290,8 +277,8 @@ func Query(ctx context.Context, code string, timeout time.Duration) (*QueryResul
 // can filter loopback multicast. Used by `fsend doctor` to separate "is
 // fsend's mDNS machinery working" from "does multicast cross the
 // physical network".
-func QueryLoopback(ctx context.Context, code string, timeout time.Duration) (*QueryResult, error) {
-	return queryOn(ctx, code, timeout, func(ifc net.Interface, _ []net.Addr) bool {
+func QueryLoopback(ctx context.Context, master []byte, timeout time.Duration) (*QueryResult, error) {
+	return queryOn(ctx, master, timeout, func(ifc net.Interface, _ []net.Addr) bool {
 		return ifc.Flags&net.FlagLoopback != 0
 	})
 }
@@ -302,8 +289,8 @@ func QueryLoopback(ctx context.Context, code string, timeout time.Duration) (*Qu
 // works, so only a scoped query tells the truth about the Wi-Fi/ethernet
 // interface — macOS 15's Local Network Privacy and some APs silently
 // block or stall multicast there.
-func QueryInterface(ctx context.Context, code string, timeout time.Duration, ip net.IP) (*QueryResult, error) {
-	return queryOn(ctx, code, timeout, func(ifc net.Interface, addrs []net.Addr) bool {
+func QueryInterface(ctx context.Context, master []byte, timeout time.Duration, ip net.IP) (*QueryResult, error) {
+	return queryOn(ctx, master, timeout, func(ifc net.Interface, addrs []net.Addr) bool {
 		for _, a := range addrs {
 			if ipnet, ok := a.(*net.IPNet); ok && ipnet.Contains(ip) {
 				return true
@@ -313,7 +300,7 @@ func QueryInterface(ctx context.Context, code string, timeout time.Duration, ip 
 	})
 }
 
-func queryOn(ctx context.Context, c string, timeout time.Duration, extra func(net.Interface, []net.Addr) bool) (*QueryResult, error) {
+func queryOn(ctx context.Context, master []byte, timeout time.Duration, extra func(net.Interface, []net.Addr) bool) (*QueryResult, error) {
 	v4Conn, v6Conn, err := openMulticast()
 	if err != nil {
 		return nil, fmt.Errorf("landisc: opening multicast: %w", err)
@@ -322,18 +309,11 @@ func queryOn(ctx context.Context, c string, timeout time.Duration, extra func(ne
 	qCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	// pion/mdns doesn't expose service-browsing — only name queries. So
-	// the port is not part of the announcement: both sides derive it
-	// from the code via PortForCode, and we just query the well-known
-	// service name to discover the sender's IP. Near a UTC day boundary
-	// the sender may have used the neighbouring epoch, so questions
-	// alternate between the candidate names.
-	epochs := code.EpochsFor(time.Now())
-	names := make([]string, len(epochs))
-	for i, e := range epochs {
-		names[i] = serviceName(c, e)
-	}
-	name := names[0]
+	// pion/mdns doesn't expose service-browsing — only name queries. The
+	// port is derived from the same master, so we query the single
+	// well-known service name to discover the sender's IP.
+	name := serviceName(master)
+	port := PortForMaster(master)
 
 	ifaces := discoveryInterfaces()
 	if extra != nil {
@@ -390,11 +370,9 @@ func queryOn(ctx context.Context, c string, timeout time.Duration, extra func(ne
 		// closing, ends the attempt.
 		var addr netip.Addr
 		var qerr error
-		var epoch int64
 		for i := 0; ; i++ {
-			epoch = epochs[i%len(epochs)]
 			sub, subCancel := context.WithTimeout(qCtx, queryRetries[min(i, len(queryRetries)-1)])
-			_, addr, qerr = conn.QueryAddr(sub, names[i%len(names)])
+			_, addr, qerr = conn.QueryAddr(sub, name)
 			subCancel()
 			if qerr == nil || qCtx.Err() != nil || sub.Err() == nil {
 				break
@@ -403,7 +381,7 @@ func queryOn(ctx context.Context, c string, timeout time.Duration, extra func(ne
 
 		// Deliver the result before Close: a wedged Close leaks this
 		// goroutine until process exit but can no longer hang the caller.
-		ch <- outcome{addr: addr, err: qerr, port: PortForCode(c, epoch)}
+		ch <- outcome{addr: addr, err: qerr, port: port}
 		_ = conn.Close()
 		closePacketConns(v4Conn, v6Conn)
 	}()
@@ -445,20 +423,10 @@ func queryOn(ctx context.Context, c string, timeout time.Duration, extra func(ne
 	}
 }
 
-// PortForCode deterministically derives a UDP port from the code so that
-// the receiver knows which port to dial without a second mDNS round-trip.
-//
-// We hash the code into the 50000-50999 range (1000 ports, far enough
-// above 49152 to avoid OS ephemeral port conflicts on most systems).
-//
-// Collisions across two concurrent sessions on the same LAN are rare
-// (1-in-1000). When they happen, the second sender's bind fails and the
-// LAN path returns ErrLANListenerFailed; the internet path keeps running
-// (sendpair.go always races the two) so the transfer still completes,
-// just without the same-LAN shortcut. A proper fix would require mDNS
-// service-browsing, which pion/mdns doesn't expose today.
-func PortForCode(code string, epoch int64) int {
-	return 50000 + int(binary.BigEndian.Uint16(derive(code, epoch)[16:18]))%1000
+// PortForMaster deterministically derives a UDP port from the master key:
+// 50000 + uint16_be(landisc[16:18]) % 1000.
+func PortForMaster(master []byte) int {
+	return 50000 + int(binary.BigEndian.Uint16(derive(master)[16:18]))%1000
 }
 
 // openMulticast creates the IPv4 and IPv6 multicast packet conns mDNS needs.

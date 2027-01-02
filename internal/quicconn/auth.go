@@ -51,8 +51,8 @@ const dirSenderToReceiver = "fsend-confirm-sender"
 // exporter, the PAKE, or the confirmation tags.
 //
 // A mismatch returns ErrIncompatibleVersion, not ErrPeerAuthFailed: the
-// peer did not test a guess, and the sender's per-code budget must not
-// be burned by a version or configuration mismatch.
+// peer did not test a guess, so it must not count as a failed PAKE for the
+// listener's backoff.
 func checkGroup(st tls.ConnectionState) error {
 	if st.CurveID != requiredGroup {
 		return fmt.Errorf("%w: negotiated group %v", fserrors.ErrIncompatibleVersion, st.CurveID)
@@ -67,8 +67,8 @@ var ErrUnconfirmed = errors.New("quicconn: the peer did not confirm the code")
 
 // ErrMalformedPake marks a malformed PAKE frame that never reached the
 // PAKE. It is returned alongside fserrors.ErrPeerAuthFailed so callers
-// keep the auth-failure class, but the sender's per-code budget and the
-// listener penalty must not charge it: it contains no code guess.
+// keep the auth-failure class, but the listener penalty must not charge
+// it: it contains no code guess.
 var ErrMalformedPake = errors.New("quicconn: malformed PAKE message")
 
 // readPeerTag reads the peer's confirmation tag and compares it with want.

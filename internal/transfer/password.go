@@ -42,8 +42,9 @@ const (
 // senderPasswordHandshake runs up to PasswordAttempts password exchanges.
 // Each mismatch below the cap answers with a WrongPassword error and a
 // fresh challenge; the final mismatch closes the stream. charge, when set,
-// is told of each mismatch and reports whether the code's budget is now
-// spent; when it is, the handshake ends with ErrTooManyPairingFailures.
+// is told of each mismatch and reports whether the sender's password budget
+// is now spent; when it is, the handshake ends with
+// ErrTooManyPairingFailures.
 func senderPasswordHandshake(s *Streams, password string, charge func() bool) error {
 	for attempt := 1; ; attempt++ {
 		var nonce [32]byte

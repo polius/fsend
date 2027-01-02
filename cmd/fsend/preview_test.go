@@ -335,7 +335,7 @@ func TestPrintSendArtifact_ListsFiles(t *testing.T) {
 		},
 	}
 	got := captureStderr(t, func() {
-		sp := printSendArtifact(&flags{}, "abc-defg-hij", plan, false)
+		sp := printSendArtifact(&flags{}, "7K3M-9Q2X-4V8B-R5TZ", plan, false)
 		if sp != nil {
 			sp.Stop()
 		}
@@ -399,7 +399,7 @@ func TestPrintSendArtifact_NoInstallHint(t *testing.T) {
 	plan := &sendPlan{mode: wire.ModeFiles, totalFiles: 1, totalBytes: 7, label: "a.txt"}
 	for _, hint := range []bool{true, false} {
 		got := captureStderr(t, func() {
-			sp := printSendArtifact(&flags{}, "abc-defg-hij", plan, hint)
+			sp := printSendArtifact(&flags{}, "7K3M-9Q2X-4V8B-R5TZ", plan, hint)
 			sp.Stop()
 		})
 		if strings.Contains(got, "No fsend there yet?") || strings.Contains(got, "curl") {

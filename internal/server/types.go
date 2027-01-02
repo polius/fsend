@@ -1,5 +1,5 @@
-// Package server implements the pairing + relay-allocation HTTP
-// signaling endpoints served by `fsend server`. All endpoints are
+// Package server implements fsend v5's signed slot rendezvous and relay
+// allocation HTTP endpoints served by `fsend server`. All endpoints are
 // under /v1/...
 package server
 
@@ -9,85 +9,125 @@ import (
 	"github.com/polius/fsend/internal/relay"
 )
 
-// CreateSessionRequest is the body of POST /v1/session.
-//
-// Slot is required: the argon2id-stretched lookup key the client derives
-// from its locally-generated code (internal/code.Slot). The raw code
-// never reaches the server — it is the PAKE secret, and a server that
-// knew it could MITM the transfer. The server only matches the two
-// peers that derived the same slot.
+// CreateSessionRequest is the body of POST /v1/session. The sender proves
+// possession of the code-derived Ed25519 private key by signing the Create
+// input; the server stores the public key as the slot.
 type CreateSessionRequest struct {
-	ClientVersion string `json:"client_version"`
-	Slot          string `json:"slot"`
+	ClientVersion   string `json:"client_version"`
+	Slot            string `json:"slot"`
+	SenderNonce     string `json:"sender_nonce"`
+	SenderSignaling string `json:"sender_signaling"`
+	Signature       string `json:"signature"`
 }
 
 // CreateSessionResponse is the success body of POST /v1/session.
-//
-// There is no code (or slot) field: the client generated the code and
-// owns it; the server has nothing to add.
-//
-// RoleToken is an opaque bearer credential the sender includes on
-// subsequent /candidates calls so the server can route candidate batches
-// to the right side without relying on source IP. Without this, two
-// peers behind the same NAT can't disambiguate.
 type CreateSessionResponse struct {
-	SessionID      string   `json:"session_id"`
-	IceCredentials IceCreds `json:"ice_credentials"`
-	TTLSeconds     int      `json:"ttl_seconds"`
-	ServerVersion  string   `json:"server_version"`
-	RoleToken      string   `json:"role_token"`
-	// RelayAddr is the server-wide STUN/relay address, so the client can
-	// gather srflx candidates without allocating a slot. Empty if no relay.
-	RelayAddr string `json:"relay_addr,omitempty"`
-	// RelayForwardingDisabled: relay answers STUN but won't carry data, so a
-	// client whose ICE fails fails fast instead of a doomed alloc. omitempty:
-	// absent/false both mean "try the relay" (matches old servers).
-	RelayForwardingDisabled bool `json:"relay_forwarding_disabled,omitempty"`
-}
-
-// JoinSessionRequest is the body of POST /v1/session/<slot>/join.
-type JoinSessionRequest struct {
-	ClientVersion string `json:"client_version"`
-	// Nonce, when set, makes the join idempotent: a retry carrying the
-	// same nonce after a lost response gets the same answer again instead
-	// of 409 "already paired". Random, at most MaxJoinNonceLen chars.
-	Nonce string `json:"nonce,omitempty"`
-}
-
-// MaxJoinNonceLen bounds JoinSessionRequest.Nonce.
-const MaxJoinNonceLen = 64
-
-// JoinSessionResponse is the success body of POST /v1/session/<slot>/join.
-type JoinSessionResponse struct {
-	SessionID          string   `json:"session_id"`
-	PeerIceCredentials IceCreds `json:"peer_ice_credentials"`
-	YourIceCredentials IceCreds `json:"your_ice_credentials"`
-	RoleToken          string   `json:"role_token"`
-	// RelayAddr / RelayForwardingDisabled: see CreateSessionResponse.
+	SessionID               string `json:"session_id"`
+	SenderToken             string `json:"sender_token"`
+	TTLSeconds              int    `json:"ttl_seconds"`
+	ServerVersion           string `json:"server_version"`
 	RelayAddr               string `json:"relay_addr,omitempty"`
 	RelayForwardingDisabled bool   `json:"relay_forwarding_disabled,omitempty"`
 }
 
-// WaitRequest is the body of POST /v1/session/<slot>/wait. It carries no
-// fields today — the slot in the path and the sender's role token (bearer)
-// are the only inputs — but is kept as a named type so the wire shape has
-// somewhere to grow.
+// JoinChallengeRequest is the body of POST /v1/session/join/challenge.
+type JoinChallengeRequest struct {
+	ClientVersion string `json:"client_version"`
+	Slot          string `json:"slot"`
+}
+
+// JoinChallengeResponse is returned only while a waiting session exists for
+// the slot. Challenge is fresh for each epoch.
+type JoinChallengeResponse struct {
+	SessionID string `json:"session_id"`
+	Challenge string `json:"challenge"`
+	Epoch     uint64 `json:"epoch"`
+}
+
+// SenderBlob is the signed sender Create payload stored by the server and
+// returned to the receiver in the Join response.
+type SenderBlob struct {
+	Slot            string `json:"slot"`
+	SenderNonce     string `json:"sender_nonce"`
+	SenderSignaling string `json:"sender_signaling"`
+	Signature       string `json:"signature"`
+}
+
+// ReceiverBlob is the signed receiver Join payload stored by the server and
+// returned to the sender in the Wait response.
+type ReceiverBlob struct {
+	Slot              string `json:"slot"`
+	SessionID         string `json:"session_id"`
+	Epoch             uint64 `json:"epoch"`
+	Challenge         string `json:"challenge"`
+	ReceiverNonce     string `json:"receiver_nonce"`
+	ReceiverSignaling string `json:"receiver_signaling"`
+	Signature         string `json:"signature"`
+}
+
+// JoinSessionRequest is the body of POST /v1/session/join.
+type JoinSessionRequest struct {
+	ClientVersion     string `json:"client_version"`
+	Slot              string `json:"slot"`
+	SessionID         string `json:"session_id"`
+	Epoch             uint64 `json:"epoch"`
+	Challenge         string `json:"challenge"`
+	ReceiverNonce     string `json:"receiver_nonce"`
+	ReceiverSignaling string `json:"receiver_signaling"`
+	Signature         string `json:"signature"`
+}
+
+// JoinSessionResponse is the success body of POST /v1/session/join.
+type JoinSessionResponse struct {
+	SessionID               string     `json:"session_id"`
+	Epoch                   uint64     `json:"epoch"`
+	Challenge               string     `json:"challenge"`
+	SenderBlob              SenderBlob `json:"sender_blob"`
+	ReceiverToken           string     `json:"receiver_token"`
+	RelayAddr               string     `json:"relay_addr,omitempty"`
+	RelayForwardingDisabled bool       `json:"relay_forwarding_disabled,omitempty"`
+}
+
+// WaitRequest is the body of POST /v1/session/{id}/wait.
 type WaitRequest struct{}
 
-// WaitResponse is the body the sender sees once a receiver pairs.
+// WaitResponse is the sender's long-poll result. State is "waiting" or
+// "paired"; ReceiverBlob is present only when paired.
 type WaitResponse struct {
-	PeerIceCredentials IceCreds `json:"peer_ice_credentials"`
+	State        string        `json:"state"`
+	Epoch        uint64        `json:"epoch,omitempty"`
+	Challenge    string        `json:"challenge,omitempty"`
+	ReceiverBlob *ReceiverBlob `json:"receiver_blob,omitempty"`
 }
 
-// CandidatesPushRequest is the body of POST /v1/session/<id>/candidates.
-type CandidatesPushRequest struct {
-	Candidates []string `json:"candidates"`
+// ConfirmRequest is the body of POST /v1/session/{id}/confirm.
+type ConfirmRequest struct {
+	Epoch uint64 `json:"epoch"`
 }
 
-// CandidatesPullResponse is the body of GET /v1/session/<id>/candidates.
-type CandidatesPullResponse struct {
-	Candidates []string `json:"candidates"`
-	NextSince  int      `json:"next_since"`
+// ReleaseRequest is the body of POST /v1/session/{id}/release.
+type ReleaseRequest struct {
+	Epoch uint64 `json:"epoch"`
+}
+
+// SignalEnvelope is a signed end-to-end signaling message. Role is the
+// sender's role ("sender" or "receiver"); Kind is an application-defined
+// string such as "candidate" or "control"; Body is base64url over the raw
+// bytes signed.
+type SignalEnvelope struct {
+	Slot      string `json:"slot"`
+	SessionID string `json:"session_id"`
+	Epoch     uint64 `json:"epoch"`
+	Role      string `json:"role"`
+	Seq       uint64 `json:"seq"`
+	Kind      string `json:"kind"`
+	Body      string `json:"body"`
+	Signature string `json:"signature"`
+}
+
+// SignalPullResponse is the body of GET /v1/session/{id}/signal.
+type SignalPullResponse struct {
+	Envelopes []SignalEnvelope `json:"envelopes"`
 }
 
 // RelayAllocateRequest is the body of POST /v1/relay/allocate.
@@ -96,18 +136,6 @@ type RelayAllocateRequest struct {
 }
 
 // RelayAllocateResponse is the body returned on relay allocation.
-//
-// ForwardingDisabled is set when the server does pairing + STUN only and
-// won't carry data. RelayAddr is still returned (it's the STUN server);
-// the client uses it for srflx gathering but skips the relay fallback.
-// omitempty so older servers round-trip as false (forwarding capable).
-//
-// BudgetExhausted is set when the relay's daily byte budget is already
-// spent. Like ForwardingDisabled it lets the client fail fast with a
-// specific reason instead of dialing a slot that can't forward.
-//
-// TCPFallback is set when the relay also accepts peers over a WebSocket at
-// GET /v1/relay/ws, for networks that block UDP. Older servers omit it.
 type RelayAllocateResponse struct {
 	RelayAddr          string `json:"relay_addr"`
 	SessionToken       string `json:"session_token"` // Crockford-base32 encoded 16 bytes
@@ -121,76 +149,83 @@ type RelayAllocateResponse struct {
 // unauthenticated /v1/relay/ws probe, so `fsend doctor` can test UDP to it.
 const RelayAddrHeader = "X-Fsend-Relay-Addr"
 
-// HealthResponse is the body of GET /health. Deliberately minimal: a
-// pure liveness signal (plus the 200/503 status code) with no version or
-// uptime, so an unauthenticated caller learns nothing about the build.
-// Version and uptime live on the gated /metrics for operators who need them.
+// HealthResponse is the body of GET /health.
 type HealthResponse struct {
 	Status string `json:"status"`
 }
 
 // RelayStatusResponse is the body of GET /v1/relay/status.
-//
-// State is one of:
-//
-//	active   – allocation is live, forwarding traffic
-//	evicted  – allocation was torn down (see Reason)
-//	unknown  – no allocation for this session_id
-//
-// Reason is set only when State == "evicted"; valid values are
-// relay.ReasonCapHit and relay.ReasonIdle.
-//
-// LimitBytes is populated when Reason == ReasonCapHit. It is omitempty
-// so older servers that don't set it round-trip as zero and the CLI
-// falls back to the generic message instead of saying "0 MiB".
 type RelayStatusResponse struct {
 	State      string `json:"state"`
 	Reason     string `json:"reason,omitempty"`
 	LimitBytes uint64 `json:"limit_bytes,omitempty"`
 }
 
-// ErrorResponse is the body of any 4xx/5xx response.
+// ErrorResponse is the body of any 4xx/5xx response. Code is a stable,
+// machine-readable reason so clients do not have to infer meaning from the
+// HTTP status alone.
 type ErrorResponse struct {
 	Error string `json:"error"`
+	Code  string `json:"code,omitempty"`
 }
 
-// IceCreds is a tiny ICE-credentials triple used during candidate exchange.
+// Stable error codes carried in ErrorResponse.Code.
+const (
+	ErrCodeServerPassword  = "server_password_required"
+	ErrCodeClientTooOld    = "client_too_old"
+	ErrCodeRateLimited     = "rate_limited"
+	ErrCodeSlotTaken       = "slot_taken"
+	ErrCodeCodeNotFound    = "code_not_found"
+	ErrCodeSessionNotFound = "session_not_found"
+	ErrCodeNotJoinable     = "not_joinable"
+	ErrCodeNotConfirmable  = "not_confirmable"
+	ErrCodeNotReleasable   = "not_releasable"
+	ErrCodeSignalConflict  = "signal_conflict"
+	ErrCodeInvalidToken    = "invalid_role_token"
+	ErrCodeRoleForbidden   = "role_forbidden"
+	ErrCodeInvalidSig      = "invalid_signature"
+	ErrCodeBodyTooLarge    = "body_too_large"
+	ErrCodeBadRequest      = "bad_request"
+)
+
+// IceCreds is the inner sender_signaling / receiver_signaling payload.
 type IceCreds struct {
 	Ufrag string `json:"ufrag"`
 	Pwd   string `json:"pwd"`
 }
 
-// internal: a session lives in the server's in-memory table.
-//
-// SenderRateKey / ReceiverRateKey are the rate-limit identities (raw v4, /64 for v6) — they're what
-// indexes ipCounts and ipBucket, and they're stored separately so the
-// decrement on session teardown lands on the same map key the
-// increment used.
+// CandidatesPushRequest is the inner signed "candidate" signal body.
+type CandidatesPushRequest struct {
+	Candidates []string `json:"candidates"`
+}
+
+// ControlMessage is the inner signed "control" signal body.
+type ControlMessage struct {
+	Control string `json:"control"`
+}
+
+// session lives in the server's in-memory table. Only public keys,
+// signatures, signaling blobs, and hashed bearer tokens are stored.
 type session struct {
-	ID              string
-	Slot            string // argon2id stretch of the code — the server never holds the code itself
-	SenderRateKey   string
-	SenderICE       IceCreds
-	SenderToken     string
-	ReceiverRateKey string
-	ReceiverICE     IceCreds
-	ReceiverToken   string
-	ReceiverNonce   string // JoinSessionRequest.Nonce of the receiver that paired
-	State           string // "waiting" | "paired" | "complete"
-	CreatedAt       time.Time
-	PairedAt        time.Time
-	// LastSeen is touched by the sender's /wait long-poll (recurs every
-	// LongPollTimeout while the client is alive). Sessions whose client
-	// stopped polling are reclaimed after AbandonedTTL instead of
-	// holding a per-IP slot for the full UnpairedTTL.
-	LastSeen           time.Time
-	SenderCandidates   []string
-	ReceiverCandidates []string
-	// relayToken is the shared relay session token, allocated lazily on
-	// the first AllocateRelay call and reused for any subsequent calls
-	// in the same session — both peers MUST end up with the same token
-	// for the relay's source-addr de-mux to pair them.
-	relayToken    relay.Token
-	relayTokenSet bool
-	waiters       chan struct{}
+	ID                string
+	Slot              string // 64 lowercase hex Ed25519 public key
+	SenderRateKey     string
+	ReceiverRateKey   string
+	SenderBlob        SenderBlob
+	senderTokenHash   [32]byte
+	ReceiverBlob      *ReceiverBlob
+	receiverTokenHash [32]byte
+	receiverTokenSet  bool
+	State             string // "waiting" | "paired_unconfirmed" | "confirmed"
+	Epoch             uint64
+	Challenge         string // 64 lowercase hex
+	CreatedAt         time.Time
+	LastSeen          time.Time
+	PairedAt          time.Time
+	ConfirmedAt       time.Time
+	signals           map[string][]SignalEnvelope
+	maxSeq            map[string]uint64
+	relayToken        relay.Token
+	relayTokenSet     bool
+	waiters           chan struct{}
 }

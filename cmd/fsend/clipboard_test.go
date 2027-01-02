@@ -26,10 +26,10 @@ func TestCopyViaHelper(t *testing.T) {
 		return argv[0] != "wl-copy" // the first helper fails, the next works
 	}
 	lookPath = func(name string) (string, error) { return "/bin/" + name, nil }
-	if !copyViaHelper("fsend abc-defg-jkm") {
+	if !copyViaHelper("fsend 7K3M-9Q2X-4V8B-R5TZ") {
 		t.Fatal("a working helper must confirm the copy")
 	}
-	if got[len(got)-1] != "fsend abc-defg-jkm" {
+	if got[len(got)-1] != "fsend 7K3M-9Q2X-4V8B-R5TZ" {
 		t.Errorf("helper got %q", got)
 	}
 	if runtime.GOOS == "linux" && !slices.Equal(ran, []string{"wl-copy", "xclip"}) {
@@ -60,7 +60,7 @@ func TestCopyCommandGuards(t *testing.T) {
 		return true
 	}
 	for _, f := range []*flags{{passArg: "pw"}, {quiet: true}, {}} {
-		if copyCommand(f, "fsend abc-defg-jkm") {
+		if copyCommand(f, "fsend 7K3M-9Q2X-4V8B-R5TZ") {
 			t.Errorf("flags %+v copied", f)
 		}
 	}

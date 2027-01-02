@@ -140,6 +140,9 @@ func runServerWithOptions(requirePasswordFlag bool) error {
 		ServerVersion:        version.Version,
 		MaxSessionsPerIP:     cfg.maxSessionsPerIP,
 		MaxNewSessionsPerMin: cfg.maxNewSessionsPerMin,
+		MaxJoinsPerIPPerMin:  cfg.maxJoinsPerIPPerMin,
+		MaxJoinsPerMin:       cfg.maxJoinsPerMin,
+		MaxWaitingSessions:   cfg.maxWaitingSessions,
 		Logger:               logger,
 		ServerPassword:       cfg.serverPassword,
 		MinClientVersion:     cfg.minClientVersion,
@@ -191,12 +194,10 @@ func runServerWithOptions(requirePasswordFlag bool) error {
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		// ReadTimeout also caps handler body reads — wanted: bodies are
-		// ≤16 KiB, and without it a client trickling a declared body one
-		// byte at a time parks a goroutine indefinitely (the rate limiter
-		// only runs after decode). It does not affect response writes, so
-		// /wait long-polls (25s before first byte) are untouched —
-		// WriteTimeout stays zero for them, and IdleTimeout has to clear
-		// the same bar comfortably.
+		// capped at 32 KiB, and without it a client trickling a declared
+		// body one byte at a time parks a goroutine indefinitely (the rate
+		// limiter only runs after decode). It does not affect response
+		// writes, so /wait long-polls (25s before first byte) are untouched.
 		ReadTimeout:    15 * time.Second,
 		IdleTimeout:    120 * time.Second,
 		MaxHeaderBytes: server.MaxHeaderBytes,
@@ -474,6 +475,9 @@ const (
 	envRelayAddr            = "FSEND_RELAY_ADDR"
 	envMaxSessionsPerIP     = "FSEND_SERVER_MAX_SESSIONS_PER_IP"
 	envMaxNewSessionsPerMin = "FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE"
+	envMaxJoinsPerIPPerMin  = "FSEND_SERVER_MAX_JOINS_PER_IP_PER_MINUTE"
+	envMaxJoinsPerMin       = "FSEND_SERVER_MAX_JOINS_PER_MINUTE"
+	envMaxWaitingSessions   = "FSEND_SERVER_MAX_WAITING_SESSIONS"
 	envMaxBytesPerSession   = "FSEND_RELAY_MAX_BYTES_PER_SESSION"
 	envMaxBytesPerDay       = "FSEND_RELAY_MAX_BYTES_PER_DAY"
 	envRelayEnabled         = "FSEND_RELAY_ENABLED"
@@ -488,11 +492,14 @@ const (
 
 	defaultServerAddr = ":8080"
 	defaultRelayAddr  = ":443"
-	// The caps default to 0 = unlimited: an unconfigured server imposes no
-	// per-IP session limits and no relay byte caps. Operators opt into
-	// protection by setting a positive value.
-	defaultMaxSessionsPerIP     = 0
-	defaultMaxNewSessionsPerMin = 0
+	// Pairing caps default to the design's abuse-resistant values. 0 still
+	// means unlimited when an operator explicitly sets it. Relay byte caps
+	// stay 0 (unlimited) because they bound egress cost, not memory/CPU.
+	defaultMaxSessionsPerIP     = 30
+	defaultMaxNewSessionsPerMin = 60
+	defaultMaxJoinsPerIPPerMin  = 240
+	defaultMaxJoinsPerMin       = 100000
+	defaultMaxWaitingSessions   = 100000
 	defaultMaxBytesPerSession   = 0
 	defaultMaxBytesPerDay       = 0
 	defaultRelayEnabled         = true
@@ -502,6 +509,7 @@ const (
 // typo'd name is reported instead of silently ignored.
 var knownServerEnv = []string{
 	envServerAddr, envRelayAddr, envMaxSessionsPerIP, envMaxNewSessionsPerMin,
+	envMaxJoinsPerIPPerMin, envMaxJoinsPerMin, envMaxWaitingSessions,
 	envMaxBytesPerSession, envMaxBytesPerDay, envRelayEnabled, envLogLevel,
 	envMinClientVersion, envRelayPublicAddr, envMetricsAddr, envLogFormat, envStateFile,
 	envTrustedProxies, envRequirePassword,
@@ -539,6 +547,9 @@ type serverRuntimeConfig struct {
 	logLevel             slog.Level
 	maxSessionsPerIP     int
 	maxNewSessionsPerMin int
+	maxJoinsPerIPPerMin  int
+	maxJoinsPerMin       int
+	maxWaitingSessions   int
 	maxBytesPerSession   uint64
 	maxBytesPerDay       uint64
 	serverPassword       string
@@ -577,6 +588,15 @@ func loadServerConfig(requirePasswordFlag bool) (serverRuntimeConfig, error) {
 		return cfg, err
 	}
 	if cfg.maxNewSessionsPerMin, err = envInt(envMaxNewSessionsPerMin, defaultMaxNewSessionsPerMin); err != nil {
+		return cfg, err
+	}
+	if cfg.maxJoinsPerIPPerMin, err = envInt(envMaxJoinsPerIPPerMin, defaultMaxJoinsPerIPPerMin); err != nil {
+		return cfg, err
+	}
+	if cfg.maxJoinsPerMin, err = envInt(envMaxJoinsPerMin, defaultMaxJoinsPerMin); err != nil {
+		return cfg, err
+	}
+	if cfg.maxWaitingSessions, err = envInt(envMaxWaitingSessions, defaultMaxWaitingSessions); err != nil {
 		return cfg, err
 	}
 	if cfg.maxBytesPerSession, err = envBytes(envMaxBytesPerSession, defaultMaxBytesPerSession); err != nil {
@@ -694,6 +714,9 @@ func serverSettings(cfg serverRuntimeConfig) []serverSetting {
 		{envRequirePassword, "true", cfg.requirePassword},
 		{envMaxSessionsPerIP, capCount(cfg.maxSessionsPerIP), cfg.maxSessionsPerIP != defaultMaxSessionsPerIP},
 		{envMaxNewSessionsPerMin, capCount(cfg.maxNewSessionsPerMin), cfg.maxNewSessionsPerMin != defaultMaxNewSessionsPerMin},
+		{envMaxJoinsPerIPPerMin, capCount(cfg.maxJoinsPerIPPerMin), cfg.maxJoinsPerIPPerMin != defaultMaxJoinsPerIPPerMin},
+		{envMaxJoinsPerMin, capCount(cfg.maxJoinsPerMin), cfg.maxJoinsPerMin != defaultMaxJoinsPerMin},
+		{envMaxWaitingSessions, capCount(cfg.maxWaitingSessions), cfg.maxWaitingSessions != defaultMaxWaitingSessions},
 		{envMinClientVersion, orNone(cfg.minClientVersion), cfg.minClientVersion != ""},
 		{envRelayEnabled, strconv.FormatBool(cfg.enableRelay), !cfg.enableRelay},
 		{envRelayAddr, cfg.udpAddr, cfg.udpAddr != defaultRelayAddr},
@@ -892,8 +915,9 @@ EXAMPLE
 
   Internet-exposed: put a TLS-terminating reverse proxy in front of :8080.
   File data over UDP/443 is already end-to-end encrypted, but the HTTP
-  pairing channel carries session slots, bearer tokens, and the
-  FSEND_SERVER_PASSWORD header in plaintext.
+  pairing channel carries public-key slots, signed signaling payloads,
+  bearer tokens, and the FSEND_SERVER_PASSWORD header in plaintext; do
+  not configure the proxy to log request bodies or Authorization headers.
   Per-IP session caps key on the direct connection peer unless that peer
   is listed in FSEND_SERVER_TRUSTED_PROXIES; behind an unlisted proxy they
   apply server-wide (every client shares the proxy's address).
@@ -903,7 +927,8 @@ CONFIGURATION (environment variables — all optional)
 
   Server-wide:
     FSEND_LOG_LEVEL                   Default info (debug/info/warn/error).
-                                      Only debug logs client IPs and slots.
+                                      Logs carry route/status only; never
+                                      paths, IPs, tokens, or bodies.
     FSEND_LOG_FORMAT                  Default text; json for log shippers.
     FSEND_METRICS_ADDR                Optional. Serve /metrics (Prometheus)
                                       and /metrics.json on this extra
@@ -935,12 +960,20 @@ CONFIGURATION (environment variables — all optional)
                                       none: forwarded headers are ignored.
     FSEND_SERVER_MAX_SESSIONS_PER_IP  How many sessions one IP may have
                                       alive at once (concurrency cap; gates
-                                      relay access too). Default 0 =
-                                      unlimited; set a positive value to cap.
+                                      relay access too). Default 30; 0 =
+                                      unlimited.
     FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE
                                       How many new sessions one IP may create
-                                      per minute (rate cap). Default 0 =
-                                      unlimited; set a positive value to cap.
+                                      per minute (rate cap). Default 60; 0 =
+                                      unlimited.
+    FSEND_SERVER_MAX_JOINS_PER_IP_PER_MINUTE
+                                      Join/challenge requests per IP per minute.
+                                      Default 240; 0 = unlimited.
+    FSEND_SERVER_MAX_JOINS_PER_MINUTE How many join/challenge requests the
+                                      whole server accepts per minute.
+                                      Default 100000; 0 = unlimited.
+    FSEND_SERVER_MAX_WAITING_SESSIONS Global cap on waiting sessions.
+                                      Default 100000; 0 = unlimited.
     FSEND_MIN_CLIENT_VERSION          Refuse fsend releases below this
                                       version (e.g. 1.15.0) with E060.
                                       Clients on an older wire protocol are

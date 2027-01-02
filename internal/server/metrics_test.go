@@ -94,7 +94,7 @@ func TestMetrics_Counters(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	createSession(t, srv.URL, testSlot)
-	resp := postJSON(t, srv.URL+"/v1/session", CreateSessionRequest{ClientVersion: "test", Slot: testSlot2})
+	resp := postJSON(t, srv.URL+"/v1/session", createRequest(t, testKey2, testSenderSignaling))
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("second create status = %d, want 429", resp.StatusCode)

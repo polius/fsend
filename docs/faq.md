@@ -20,8 +20,9 @@
 Yes, end to end. Only the two devices can read the files.
 
 - Every connection uses TLS 1.3 with a post-quantum key exchange.
-- The code proves both sides are who they should be. A man in the
-  middle, even the server, fails before any data moves.
+- The code proves both sides are who they should be and signs the
+  rendezvous and signaling messages. A man in the middle, even the
+  server, fails before any data moves.
 - The server and relay only ever carry encrypted data.
 
 Whoever has the code can receive, once. The code alone is post-quantum
@@ -30,13 +31,14 @@ generated default is 256 bits). Details: [Security](security.md).
 
 ## What does the server see?
 
-It sees each device's IP address and fsend version, and a value derived
-from the code (not the code). When it relays, it sees the size and
-timing of the encrypted data.
+It sees each device's IP address and fsend version, the code-derived
+Ed25519 public key used as the slot, and signed signaling payloads
+(ICE/candidates/control). When it relays, it sees the size and timing of
+the encrypted data. It stores only hashed bearer tokens in memory.
 
 It never sees the code, file names, contents, device names or your
-password. It stores nothing on disk and, by default, logs no IP
-addresses. Details:
+password. It stores nothing on disk and logs no IP addresses, paths,
+tokens, or bodies at any log level. Details:
 [Security](security.md#what-the-pairing-server-can-see).
 
 Even on one network, the sender registers with the server, so a receiver
@@ -45,17 +47,18 @@ the relay and the update check; only local discovery remains.
 
 ## Do both sides need fsend?
 
-Yes, and both sides need a compatible release: 1.22 and later use
-protocol 4 (CPaceOQUAKE), a hard cut that does not pair with older peers
+Yes, and both sides need a compatible release: this release uses
+protocol 5 (16/32-character Crockford codes with signed rendezvous and
+signaling), a hard cut that does not pair with older peers
 ([compatibility](compatibility.md)). A receiver
 without fsend can install it and receive in one line:
 
 ```bash
-curl -fsSL https://getfsend.alzina.dev | sh -s -- abc-defg-jkm
+curl -fsSL https://getfsend.alzina.dev | sh -s -- 7K3M-9Q2X-4V8B-R5TZ
 ```
 
 ```powershell
-iex "& {$(irm https://getfsend.alzina.dev/windows)} -Code abc-defg-jkm"
+iex "& {$(irm https://getfsend.alzina.dev/windows)} -Code 7K3M-9Q2X-4V8B-R5TZ"
 ```
 
 These lines use the code from the sender. The sender's JSON `code` event
@@ -66,10 +69,12 @@ first.
 ## How long does a code last?
 
 - While the sender runs, for up to an hour per wait (then `E007`).
-- For one receiver. After that, others get `E003`.
-- Guessing is impractical: about 45 bits, and each guess costs a slow,
-  memory-hard computation. The code alone is post-quantum authenticated by
-  CPaceOQUAKE; add the generated `--password` for a second factor. Details:
+- For one receiver at a time. After pairing, other receivers get `E002`.
+- Default codes have 80 bits of entropy; use `--code-length=32` for 160
+  bits. Each guess costs an Argon2id derivation (32 MiB, 3 passes) plus
+  Ed25519 keygen, so online and offline guessing are expensive. The code
+  alone is post-quantum authenticated by CPaceOQUAKE; add the generated
+  `--password` for a second factor. Details:
   [Security → Share codes](security.md#share-codes).
 
 ## What if the transfer is interrupted?
@@ -157,7 +162,7 @@ To check a download is genuine, see
 ```bash
 fsend --text "wifi: hunter2"            # the receiver prints it
 pg_dump mydb | fsend --as db.sql        # send a stream
-fsend abc-defg-jkm --out - | tar x      # receive to stdout
+fsend 7K3M-9Q2X-4V8B-R5TZ --out - | tar x      # receive to stdout
 ```
 
 For scripts, see [Usage → Scripting](usage.md#scripting).

@@ -161,6 +161,9 @@ func clearServerEnv(t *testing.T) {
 		"FSEND_LOG_LEVEL",
 		"FSEND_SERVER_MAX_SESSIONS_PER_IP",
 		"FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE",
+		"FSEND_SERVER_MAX_JOINS_PER_IP_PER_MINUTE",
+		"FSEND_SERVER_MAX_JOINS_PER_MINUTE",
+		"FSEND_SERVER_MAX_WAITING_SESSIONS",
 		"FSEND_RELAY_MAX_BYTES_PER_SESSION",
 		"FSEND_RELAY_MAX_BYTES_PER_DAY",
 		"FSEND_MIN_CLIENT_VERSION",
@@ -290,12 +293,15 @@ func TestServerLoadConfigDefaults(t *testing.T) {
 	if cfg.udpAddr != ":443" {
 		t.Errorf("udpAddr: got %q, want :443", cfg.udpAddr)
 	}
-	// The three caps default to 0 = unlimited when unset.
-	if cfg.maxSessionsPerIP != 0 {
-		t.Errorf("maxSessionsPerIP: got %d, want 0 (unlimited)", cfg.maxSessionsPerIP)
+	if cfg.maxSessionsPerIP != 30 || defaultMaxSessionsPerIP != 30 {
+		t.Errorf("maxSessionsPerIP: got %d (default %d), want 30", cfg.maxSessionsPerIP, defaultMaxSessionsPerIP)
 	}
-	if cfg.maxNewSessionsPerMin != 0 {
-		t.Errorf("maxNewSessionsPerMin: got %d, want 0 (unlimited)", cfg.maxNewSessionsPerMin)
+	if cfg.maxNewSessionsPerMin != 60 || defaultMaxNewSessionsPerMin != 60 {
+		t.Errorf("maxNewSessionsPerMin: got %d (default %d), want 60", cfg.maxNewSessionsPerMin, defaultMaxNewSessionsPerMin)
+	}
+	if cfg.maxJoinsPerIPPerMin != 240 || cfg.maxJoinsPerMin != 100000 || cfg.maxWaitingSessions != 100000 {
+		t.Errorf("join/waiting defaults: got %d/%d/%d",
+			cfg.maxJoinsPerIPPerMin, cfg.maxJoinsPerMin, cfg.maxWaitingSessions)
 	}
 	if cfg.maxBytesPerSession != 0 {
 		t.Errorf("maxBytesPerSession: got %d, want 0 (unlimited)", cfg.maxBytesPerSession)
@@ -314,6 +320,9 @@ func TestServerLoadConfigOverrides(t *testing.T) {
 	t.Setenv("FSEND_RELAY_ADDR", ":29999")
 	t.Setenv("FSEND_SERVER_MAX_SESSIONS_PER_IP", "12")
 	t.Setenv("FSEND_SERVER_MAX_SESSIONS_PER_IP_PER_MINUTE", "120")
+	t.Setenv("FSEND_SERVER_MAX_JOINS_PER_IP_PER_MINUTE", "240")
+	t.Setenv("FSEND_SERVER_MAX_JOINS_PER_MINUTE", "1000")
+	t.Setenv("FSEND_SERVER_MAX_WAITING_SESSIONS", "500")
 	t.Setenv("FSEND_RELAY_MAX_BYTES_PER_SESSION", "2MB")
 	t.Setenv("FSEND_RELAY_MAX_BYTES_PER_DAY", "10MB")
 	cfg, err := loadServerConfig(false)
@@ -331,6 +340,10 @@ func TestServerLoadConfigOverrides(t *testing.T) {
 	}
 	if cfg.maxNewSessionsPerMin != 120 {
 		t.Errorf("maxNewSessionsPerMin: got %d", cfg.maxNewSessionsPerMin)
+	}
+	if cfg.maxJoinsPerIPPerMin != 240 || cfg.maxJoinsPerMin != 1000 || cfg.maxWaitingSessions != 500 {
+		t.Errorf("join/waiting caps: got %d/%d/%d, want 240/1000/500",
+			cfg.maxJoinsPerIPPerMin, cfg.maxJoinsPerMin, cfg.maxWaitingSessions)
 	}
 	if cfg.maxBytesPerSession != 2*srvMB {
 		t.Errorf("maxBytesPerSession: got %d", cfg.maxBytesPerSession)
@@ -397,6 +410,9 @@ func defaultServerConfig() serverRuntimeConfig {
 		logLevel:             slog.LevelInfo,
 		maxSessionsPerIP:     defaultMaxSessionsPerIP,
 		maxNewSessionsPerMin: defaultMaxNewSessionsPerMin,
+		maxJoinsPerIPPerMin:  defaultMaxJoinsPerIPPerMin,
+		maxJoinsPerMin:       defaultMaxJoinsPerMin,
+		maxWaitingSessions:   defaultMaxWaitingSessions,
 		maxBytesPerSession:   defaultMaxBytesPerSession,
 		enableRelay:          defaultRelayEnabled,
 	}
@@ -419,7 +435,7 @@ func TestLogServerOverrides_AllDefaults(t *testing.T) {
 func TestLogServerOverrides_Changed(t *testing.T) {
 	cfg := defaultServerConfig()
 	cfg.serverPassword = "hunter2-do-not-leak"
-	cfg.maxSessionsPerIP = 10 // a finite cap differs from the unlimited default
+	cfg.maxSessionsPerIP = 10 // a non-default finite cap
 	cfg.enableRelay = false
 
 	var buf bytes.Buffer
@@ -452,12 +468,14 @@ func TestLogServerOverrides_Changed(t *testing.T) {
 	}
 }
 
-// The server help page must state the real default caps: 0 = unlimited,
-// matching the startup defaults and self-hosting docs.
+// The server help page must state the real default caps, matching the
+// startup defaults and self-hosting docs.
 func TestServerHelpDefaultsMatchCode(t *testing.T) {
 	for _, want := range []string{
-		fmt.Sprintf("Default %d =", defaultMaxSessionsPerIP),
-		fmt.Sprintf("Default %d =", defaultMaxNewSessionsPerMin),
+		fmt.Sprintf("Default %d;", defaultMaxSessionsPerIP),
+		fmt.Sprintf("Default %d;", defaultMaxNewSessionsPerMin),
+		fmt.Sprintf("Default %d; 0 = unlimited.", defaultMaxJoinsPerMin),
+		fmt.Sprintf("Default %d; 0 = unlimited.", defaultMaxWaitingSessions),
 	} {
 		if !strings.Contains(serverHelpTemplate, want) {
 			t.Errorf("server help missing %q", want)

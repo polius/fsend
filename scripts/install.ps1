@@ -27,9 +27,9 @@
 .PARAMETER Code
   A share code to receive right after installing. The one-liner can't pass
   parameters, so run the script as a block that can:
-    iex "& {$(irm https://getfsend.alzina.dev/windows)} -Code abc-defg-hjk"
+    iex "& {$(irm https://getfsend.alzina.dev/windows)} -Code 7K3M-9Q2X-4V8B-R5TY"
   (the line `fsend` prints for a receiver without it). The longer spelling
-    & ([scriptblock]::Create((irm https://getfsend.alzina.dev/windows))) -Code abc-defg-hjk
+    & ([scriptblock]::Create((irm https://getfsend.alzina.dev/windows))) -Code 7K3M-9Q2X-4V8B-R5TY
   is the same call.
 
 .PARAMETER NoModifyPath

@@ -33,6 +33,7 @@ res, err := fsend.Send(ctx, fsend.SendOptions{
     Server:         "https://fsend.example", // optional; default server if empty
     ServerPassword: os.Getenv("FSEND_SERVER_PASSWORD"),
     Password:       "optional transfer passphrase",
+    CodeLength:     16, // 16 (default, 80 bits) or 32 (160 bits)
     DeviceName:     "my-app",
     OnCode: func(code string) {
         fmt.Println("share code:", code)
@@ -57,6 +58,7 @@ and folders and is mutually exclusive with `Stream`.
 
 ```go
 codeCh := make(chan string, 1)
+errCh := make(chan error, 1)
 go func() {
     _, err := fsend.Send(ctx, fsend.SendOptions{
         Stream:  strings.NewReader("hello from my Go app\n"),
@@ -64,12 +66,23 @@ go func() {
         Server:  "https://fsend.example",
         OnCode:  func(code string) { codeCh <- code },
     })
-    if err != nil {
-        log.Println("send:", err)
-    }
+    errCh <- err
 }()
-fmt.Println("share code:", <-codeCh)
+select {
+case code := <-codeCh:
+    fmt.Println("share code:", code)
+case err := <-errCh:
+    if err != nil {
+        log.Fatal("send:", err)
+    }
+}
 ```
+
+`OnCode` fires when the code is usable to share: after the server accepts
+Create, or when local-network pairing begins/wins. It may fire again if an
+uncertain Create outcome replaces the code, and it may not fire at all if the
+send fails before either path succeeds, so select on the send error as above
+instead of blocking on the code channel unconditionally.
 
 `fsend.SendText(ctx, text, opts)` is shorthand for the text case. Use `Stream`
 with `IsText: false` for an opaque byte stream.
@@ -78,7 +91,7 @@ with `IsText: false` for an opaque byte stream.
 
 ```go
 res, err := fsend.Receive(ctx, fsend.ReceiveOptions{
-    Code:           code, // share code from the sender
+    Code:           code, // share code from the sender (display or canonical form)
     TargetDir:      "/path/to/downloads",
     Server:         "https://fsend.example",
     ServerPassword: os.Getenv("FSEND_SERVER_PASSWORD"),
@@ -146,12 +159,14 @@ fsend.Receive(ctx, fsend.ReceiveOptions{Code: code, TargetDir: "/path/to/downloa
 
 ## Callbacks and sanitization
 
-Callbacks run in sequence on the goroutine running `Send` or `Receive`.
-`Accept` and `PromptPassword` are synchronous and may block for user input; the
-transfer waits for them and stops when `ctx` is cancelled. Notification
-callbacks (`OnCode`, `OnPeer`, `OnProgress`, `OnText`) should return promptly
-and must not call `Send` or `Receive` recursively. Use your own synchronization
-if they read state shared with other goroutines.
+Callbacks are invoked in sequence and are not called concurrently with each
+other. `OnCode` may run on a pairing goroutine rather than the goroutine
+running `Send`. `Accept` and `PromptPassword` are synchronous and may block
+for user input; the transfer waits for them and stops when `ctx` is
+cancelled. Notification callbacks (`OnCode`, `OnPeer`, `OnProgress`,
+`OnText`) should return promptly and must not call `Send` or `Receive`
+recursively. Use your own synchronization if they read state shared with
+other goroutines.
 
 Peer-supplied display strings exposed through `Offer`, `Progress` and the
 `Peer`/`DisplayName` fields are sanitized: control characters, Unicode format
@@ -174,7 +189,9 @@ if errors.Is(err, fsend.ErrServerAuthRequired) {
 ```
 
 Common sentinels include `ErrServerUnreachable`, `ErrServerAuthRequired`,
-`ErrCodeNotFound`, `ErrReceiverDeclined`, `ErrWrongPassword`, `ErrPasswordRequired`,
+`ErrServerTooOld`, `ErrClientTooOld`,
+`ErrCodeNotFound`, `ErrSessionConflict`, `ErrReceiverDeclined`,
+`ErrWrongPassword`, `ErrPasswordRequired`,
 `ErrTransientFailure`, `ErrConnectFailed`, `ErrTargetExists`, `ErrUsage` and
 `ErrInvalidCodeFormat`. See the package reference for the full list. Cancelling
 `ctx` returns `context.Canceled` or `context.DeadlineExceeded`.

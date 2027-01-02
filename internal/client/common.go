@@ -27,7 +27,12 @@ const (
 	defaultSessionWatchEvery    = time.Second
 	defaultSessionGoneGrace     = 2 * time.Second
 	defaultSessionDeleteTimeout = 3 * time.Second
-	defaultFirstAcceptTimeout   = 60 * time.Second
+	// The server auto-requeues paired_unconfirmed sessions after its default
+	// TentativeTTL (45s). Keep path setup + QUIC accept + Confirm inside that
+	// window; defaultTentativeConfirmBudget leaves room for the final Confirm
+	// round-trip.
+	defaultFirstAcceptTimeout     = 30 * time.Second
+	defaultTentativeConfirmBudget = 38 * time.Second
 )
 
 // ClassifyRelayDrop promotes a relay-path failure to the relay eviction

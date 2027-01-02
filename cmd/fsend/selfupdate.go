@@ -45,7 +45,7 @@ func runUpdateQuiet(check, quiet bool) error {
 	// A brew build has self-update compiled out (see brew.go); --check is
 	// refused too.
 	if brewBuild {
-		return fmt.Errorf("%w: update it with: brew update && brew upgrade polius/tap/fsend", fserrors.ErrHomebrewManaged)
+		return fmt.Errorf("%w: update it with: %s", fserrors.ErrHomebrewManaged, brewUpgrade)
 	}
 
 	current := strings.TrimPrefix(version.Version, "v")
@@ -73,7 +73,7 @@ func runUpdateQuiet(check, quiet bool) error {
 		// the Cellar file would diverge from the formula's metadata and the
 		// next `brew upgrade` would fight it. Checked before any network work.
 		if managedByHomebrew(binPath) {
-			return fmt.Errorf("%w: update it with: brew update && brew upgrade polius/tap/fsend", fserrors.ErrHomebrewManaged)
+			return fmt.Errorf("%w: update it with: %s", fserrors.ErrHomebrewManaged, brewUpgrade)
 		}
 		if format := packagedAs(binPath); format != "" {
 			return fmt.Errorf("%w: %s", fserrors.ErrHomebrewManaged, packageAdvice(format, false))
@@ -202,7 +202,44 @@ func packageAdvice(format string, remove bool) string {
 		}
 	}
 	return "it was installed from a ." + format + " package; update it by installing the new one from " +
-		"https://github.com/polius/fsend/releases/latest"
+		latestReleasePage
+}
+
+const latestReleasePage = "https://github.com/polius/fsend/releases/latest"
+
+// updateAction is the update instruction shown when the running binary is
+// too old for a server or peer. It names the command that actually works for
+// this installation: Homebrew owns its binary, packages come from the
+// release page, and only a self-managed install uses `fsend --update`.
+func updateAction(twoSides bool) string {
+	by := detectInstaller()
+	if twoSides {
+		switch {
+		case by.brew:
+			return "Update both sides to the latest version; on this Homebrew install:\n" + uxlog.ItemRow(brewUpgrade)
+		case by.pkg != "":
+			return "Update both sides to the latest version; for this ." + by.pkg + " install:\n" + uxlog.ItemRow(latestReleasePage)
+		}
+		return "Update both sides to the latest version, then try again:\n" + uxlog.ItemRow("fsend --update")
+	}
+	switch {
+	case by.brew:
+		return "Update fsend with Homebrew, then try again:\n" + uxlog.ItemRow(brewUpgrade)
+	case by.pkg != "":
+		return "Update fsend by installing the new ." + by.pkg + " package:\n" + uxlog.ItemRow(latestReleasePage)
+	}
+	return "Update fsend, then try again:\n" + uxlog.ItemRow("fsend --update")
+}
+
+// updateFixSentence is updateAction for the one-line serverPairNotice.
+func updateFixSentence() string {
+	switch by := detectInstaller(); {
+	case by.brew:
+		return "Run " + brewUpgrade + ". "
+	case by.pkg != "":
+		return "Install the new ." + by.pkg + " package. "
+	}
+	return "Run fsend --update. "
 }
 
 // managedByHomebrew reports whether the (symlink-resolved) binary lives

@@ -41,6 +41,7 @@ type Config struct {
 	SchemaVersion  int    `json:"schema_version"`
 	Server         string `json:"server,omitempty"`          // empty = use compiled-in default
 	ServerPassword string `json:"server_password,omitempty"` // empty = no password
+	CodeLength     int    `json:"code_length,omitempty"`     // 0 or 16 = default; 32 = long code
 }
 
 // DefaultServer is the compiled-in default pairing server.

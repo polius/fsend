@@ -12,7 +12,7 @@ import (
 // and the lock goes with its holder.
 func TestLockReceive(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	const c = "abc-defg-jkm"
+	const c = "7K3M-9Q2X-4V8B-R5TZ"
 
 	release, err := lockReceive(c)
 	if err != nil {
@@ -21,7 +21,7 @@ func TestLockReceive(t *testing.T) {
 	if _, err := lockReceive(c); !errors.Is(err, errReceivingHere) || !errors.Is(err, fserrors.ErrCodeAlreadyClaimed) {
 		t.Fatalf("second lock on the same code: got %v, want errReceivingHere (E003)", err)
 	}
-	other, err := lockReceive("xyz-pqrs-tuv")
+	other, err := lockReceive("8N4Q-2S6V-9W3Y-5Z7B")
 	if err != nil {
 		t.Fatalf("another code is locked out: %v", err)
 	}
@@ -46,7 +46,7 @@ func TestLockReceive(t *testing.T) {
 // out: the system dropped the lock with the process.
 func TestLockReceive_StaleFile(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	const c = "abc-defg-jkm"
+	const c = "7K3M-9Q2X-4V8B-R5TZ"
 	rp, err := resumePath(c)
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +74,7 @@ func TestLockReceive_NoConfigDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("XDG_CONFIG_HOME", blocker) // a file where the directory should be
-	release, err := lockReceive("abc-defg-jkm")
+	release, err := lockReceive("7K3M-9Q2X-4V8B-R5TZ")
 	if err != nil {
 		t.Fatalf("got %v, want an unlocked go-ahead", err)
 	}

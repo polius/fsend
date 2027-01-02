@@ -27,6 +27,10 @@ var (
 	ErrCodeNotFound = errors.New("code not found")
 	// E003
 	ErrCodeAlreadyClaimed = errors.New("code already claimed")
+	// E065 — a signaling request hit a different pairing state/epoch than
+	// the one it was signed for (e.g. the session was requeued or its role
+	// token was replaced). Retryable protocol churn, not a password error.
+	ErrSessionConflict = errors.New("pairing session conflict")
 	// E004
 	ErrInvalidCodeFormat = errors.New("invalid code format")
 	// E006
@@ -147,6 +151,10 @@ var (
 	// own entry rather than E033's "check your internet connection", which
 	// would send a developer chasing the wrong thing.
 	ErrUpdateDevBuild = errors.New("development build")
+	// E064 — the pairing server speaks an older signaling protocol than
+	// this client requires (no X-Fsend-Protocol response header, or an old
+	// server's malformed-slot rejection).
+	ErrServerTooOld = errors.New("server too old for client")
 	// E060 — the pairing server refused this client as too old (HTTP 426):
 	// its wire protocol, or the operator's minimum release. Distinct from
 	// E018, which means the server itself is gone.
@@ -161,8 +169,8 @@ var (
 	// E043 — `fsend doctor` found at least one degraded check. The checks
 	// themselves already printed the details; this gives scripts an exit code.
 	ErrDoctorFailed = errors.New("doctor checks failed")
-	// E046 — the sender stopped after too many failed PAKE handshakes on
-	// its code: someone may be guessing it.
+	// E046 — the sender stopped after too many wrong password attempts
+	// under the separate password-failure cap.
 	ErrTooManyPairingFailures = errors.New("too many failed pairing attempts")
 	// E047 — the server's TLS certificate failed verification: a captive
 	// portal, a TLS-intercepting proxy, or a misconfigured server.
@@ -263,10 +271,17 @@ var catalog = map[error]Entry{
 		Message: "That code has already been claimed by another receiver.",
 		Action:  "Ask the sender to generate a fresh code.",
 	},
+	ErrSessionConflict: {
+		Code: "E065", Exit: 65,
+		Message: "The pairing session changed state.",
+		Action: "If the sender is still running, try again; otherwise ask for a new\n" +
+			"  code and start a fresh transfer.",
+	},
 	ErrInvalidCodeFormat: {
 		Code: "E004", Exit: 4,
 		Message: "Invalid code format.",
-		Action:  "Codes look like: abc-defg-jkm",
+		Action: "Codes look like: 7K3M-9Q2X-4V8B-R5TZ\n" +
+			"  If the sender is on an older fsend, update it: fsend --update",
 	},
 	ErrReceiverDeclined: {
 		Code: "E006", Exit: 6,
@@ -512,9 +527,9 @@ var catalog = map[error]Entry{
 	},
 	ErrTooManyPairingFailures: {
 		Code: "E046", Exit: 46,
-		Message: "Stopped: too many failed attempts to connect with this code.",
-		Action: "Someone may be guessing it. Run fsend again for a fresh code, and\n" +
-			"  share it only with the receiver.",
+		Message: "Stopped: too many wrong password attempts.",
+		Action: "Run fsend again for a fresh code and password, and share them\n" +
+			"  only with the receiver.",
 	},
 	ErrServerCertUntrusted: {
 		Code: "E047", Exit: 47,
@@ -539,6 +554,14 @@ var catalog = map[error]Entry{
 		Message: "This is a development build — there is no release to update to.",
 		Action: "Install a release build instead:\n" +
 			"    https://github.com/polius/fsend#install",
+	},
+	ErrServerTooOld: {
+		Code: "E064", Exit: 64,
+		Message: "The pairing server is too old for this version of fsend.",
+		Action: "Switch to a different server, or update the server:\n" +
+			"    fsend --connect <host:port>\n" +
+			"  Self-hosted with Docker Compose:\n" +
+			"    docker compose pull && docker compose up -d",
 	},
 	ErrClientTooOld: {
 		Code: "E060", Exit: 60,

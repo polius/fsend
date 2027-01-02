@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -13,7 +14,7 @@ import (
 
 	"github.com/polius/fsend/internal/connpath"
 	"github.com/polius/fsend/internal/iceconn"
-	"github.com/polius/fsend/internal/signaling"
+	"github.com/polius/fsend/internal/server"
 )
 
 // ICE timing defaults and path-choice protocol markers.
@@ -38,10 +39,10 @@ type ICEOptions struct {
 
 // PublishPathChoice tells the receiver which path the sender committed to.
 // Best effort: without it the receiver falls back to its own ICE outcome.
-func PublishPathChoice(ctx context.Context, sig *signaling.Client, sessionID, roleToken, choice string) {
+func PublishPathChoice(ctx context.Context, ch *SignalChannel, choice string) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	_ = sig.PushCandidates(ctx, sessionID, roleToken, []string{choice})
+	_ = ch.SendControl(ctx, choice)
 }
 
 // ICE runs the full ICE handshake: starts an agent, pumps local candidates
@@ -56,7 +57,7 @@ func PublishPathChoice(ctx context.Context, sig *signaling.Client, sessionID, ro
 // choice. Controlling=false → receiver role: calls Accept, and follows the
 // sender's published choice, so the two never split between ICE and the
 // relay when ICE completes right at the budget edge.
-func ICE(parent context.Context, sig *signaling.Client, sessionID, roleToken string, opts ICEOptions) (net.PacketConn, connpath.Info, error) {
+func ICE(parent context.Context, ch *SignalChannel, opts ICEOptions) (net.PacketConn, connpath.Info, error) {
 	debugf := func(format string, args ...any) {
 		if opts.Debugf != nil {
 			opts.Debugf(format, args...)
@@ -83,14 +84,14 @@ func ICE(parent context.Context, sig *signaling.Client, sessionID, roleToken str
 	agent, err := iceconn.New(opts.Connection)
 	if err != nil {
 		if opts.Controlling {
-			PublishPathChoice(parent, sig, sessionID, roleToken, PathChoiceRelay)
+			PublishPathChoice(parent, ch, PathChoiceRelay)
 		}
 		return nil, connpath.Info{}, fmt.Errorf("agent: %w", err)
 	}
 
-	// Pump local candidates out and remote candidates in. The signaling
-	// server's push/pull endpoints route candidates between peers; see
-	// internal/server.{pushCandidates,pullCandidates}.
+	// Pump local candidates out and remote candidates in via signed
+	// signaling envelopes; the channel verifies every inbound signature
+	// before this loop parses it.
 	pumpCtx, pumpCancel := context.WithCancel(ctx)
 	defer pumpCancel()
 	var wg sync.WaitGroup
@@ -142,10 +143,10 @@ func ICE(parent context.Context, sig *signaling.Client, sessionID, roleToken str
 					srflx.Store(true)
 				}
 			}
-			if err := sig.PushCandidates(pumpCtx, sessionID, roleToken, batch); err != nil {
+			if err := ch.SendCandidates(pumpCtx, batch); err != nil {
 				// Best-effort: pion's ICE will keep going with whatever
 				// candidates have already crossed.
-				debugf("ICE push candidates failed: %v", err)
+				debugf("ICE send candidates failed: %v", err)
 			}
 		}
 	}()
@@ -153,9 +154,7 @@ func ICE(parent context.Context, sig *signaling.Client, sessionID, roleToken str
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		since := 0
-		// Poll every 200ms; the server's GET is 204 when there's nothing
-		// new, so this is cheap.
+		// Poll every 200ms for newly signed envelopes from the peer.
 		t := time.NewTicker(200 * time.Millisecond)
 		defer t.Stop()
 		for {
@@ -164,27 +163,42 @@ func ICE(parent context.Context, sig *signaling.Client, sessionID, roleToken str
 				return
 			case <-t.C:
 			}
-			resp, err := sig.PullCandidates(pumpCtx, sessionID, roleToken, since)
-			if err != nil || resp == nil {
+			signals, err := ch.Pull(pumpCtx)
+			if err != nil {
+				if pumpCtx.Err() == nil {
+					debugf("ICE pull signals failed: %v", err)
+				}
 				continue
 			}
-			for _, cstr := range resp.Candidates {
-				if strings.HasPrefix(cstr, PathChoicePrefix) {
-					select {
-					case decision <- cstr:
-					default:
+			for _, signal := range signals {
+				switch signal.Kind {
+				case SignalKindControl:
+					var msg server.ControlMessage
+					if json.Unmarshal(signal.Body, &msg) != nil {
+						continue
 					}
-					continue
-				}
-				debugf("ICE remote candidate: %s", cstr)
-				if isSrflx(cstr) {
-					srflx.Store(true)
-				}
-				if err := agent.AddRemoteCandidate(cstr); err != nil {
-					debugf("ICE remote candidate rejected: %v", err)
+					if strings.HasPrefix(msg.Control, PathChoicePrefix) {
+						select {
+						case decision <- msg.Control:
+						default:
+						}
+					}
+				case SignalKindCandidate:
+					var msg server.CandidatesPushRequest
+					if json.Unmarshal(signal.Body, &msg) != nil {
+						continue
+					}
+					for _, cstr := range msg.Candidates {
+						debugf("ICE remote candidate: %s", cstr)
+						if isSrflx(cstr) {
+							srflx.Store(true)
+						}
+						if err := agent.AddRemoteCandidate(cstr); err != nil {
+							debugf("ICE remote candidate rejected: %v", err)
+						}
+					}
 				}
 			}
-			since = resp.NextSince
 		}
 	}()
 
@@ -227,7 +241,7 @@ func ICE(parent context.Context, sig *signaling.Client, sessionID, roleToken str
 		if dialErr != nil {
 			choice = PathChoiceRelay
 		}
-		PublishPathChoice(parent, sig, sessionID, roleToken, choice)
+		PublishPathChoice(parent, ch, choice)
 	} else {
 		conn, dialErr = acceptFollowingSender(ctx, agent, decision)
 	}

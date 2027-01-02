@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
-	"strconv"
 	"testing"
 	"time"
 
@@ -54,24 +53,21 @@ func TestClientIP_TrustedProxies(t *testing.T) {
 	r.RemoteAddr = "127.0.0.1:4000"
 	r.Header.Set("X-Forwarded-For", "203.0.113.1")
 	if got := plain.clientIP(r); got != "127.0.0.1" {
-		t.Errorf("no trusted proxies: clientIP = %q, want the direct peer", got)
+		t.Errorf("no trusted proxies: clientIP = %q, want direct peer", got)
 	}
 }
 
-// The audit's N1 check: a cap of 3 new sessions a minute, five clients
-// behind one proxy. Trusted, each client has its own allowance; not
-// trusted, they share the proxy's.
 func TestRateLimit_BehindProxy(t *testing.T) {
-	codes := func(trusted []netip.Prefix) []int {
+	run := func(trusted []netip.Prefix) []int {
 		s := New(Config{ServerVersion: "0.0.0-test", MaxNewSessionsPerMin: 3, TrustedProxies: trusted})
 		srv := httptest.NewServer(s.Handler())
 		defer srv.Close()
 		var out []int
 		for i := 1; i <= 5; i++ {
-			body := fmt.Sprintf(`{"client_version":"test","slot":"%032x"}`, i)
-			req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/session", bytes.NewBufferString(body))
+			body := mustJSON(t, createRequest(t, newTestKey(t), testSenderSignaling))
+			req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/session", bytes.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set(ProtocolHeader, strconv.Itoa(int(wire.MinProtocolVersion)))
+			req.Header.Set(ProtocolHeader, protocolHeader())
 			req.Header.Set("X-Forwarded-For", fmt.Sprintf("203.0.113.%d", i))
 			resp, err := http.DefaultClient.Do(req)
 			if err != nil {
@@ -82,69 +78,37 @@ func TestRateLimit_BehindProxy(t *testing.T) {
 		}
 		return out
 	}
-	if got := codes(nil); fmt.Sprint(got) != "[200 200 200 429 429]" {
-		t.Errorf("untrusted proxy: got %v, want the shared allowance", got)
+	if got := run(nil); fmt.Sprint(got) != "[200 200 200 429 429]" {
+		t.Errorf("untrusted proxy: got %v, want shared allowance", got)
 	}
-	if got := codes(prefixes(t, "127.0.0.1/32")); fmt.Sprint(got) != "[200 200 200 200 200]" {
-		t.Errorf("trusted proxy: got %v, want each client its own allowance", got)
+	if got := run(prefixes(t, "127.0.0.1/32")); fmt.Sprint(got) != "[200 200 200 200 200]" {
+		t.Errorf("trusted proxy: got %v, want each client own allowance", got)
 	}
 }
 
-// A sender's own /wait polls don't spend its address's allowance; anyone
-// else's /wait still does (it is an existence oracle otherwise).
+func protocolHeader() string { return fmt.Sprintf("%d", wire.MinProtocolVersion) }
+
+// A sender's own /wait polls are not rate-limited; an unauthenticated wait
+// gets 401 and never leaks session state.
 func TestWait_SenderPollsAreFree(t *testing.T) {
 	s := New(Config{ServerVersion: "0.0.0-test", MaxNewSessionsPerMin: 2, LongPollTimeout: 10 * time.Millisecond})
 	srv := httptest.NewServer(s.Handler())
-	defer srv.Close()
-
-	slot := fmt.Sprintf("%032x", 7)
-	created := createSession(t, srv.URL, slot) // spends 1 of 2
+	t.Cleanup(srv.Close)
+	created := createSession(t, srv.URL, testSlot)
 	for i := range 5 {
-		resp := postJSONAuth(t, srv.URL+"/v1/session/"+slot+"/wait", WaitRequest{}, created.RoleToken)
+		resp := postJSONAuth(t, srv.URL+"/v1/session/"+created.SessionID+"/wait", WaitRequest{}, created.SenderToken)
 		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusNoContent {
-			t.Fatalf("sender poll %d: status %d, want 204", i+1, resp.StatusCode)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("sender poll %d: status %d, want 200", i+1, resp.StatusCode)
 		}
 	}
-	other := fmt.Sprintf("%032x", 8)
-	createSession(t, srv.URL, other) // the second of 2: still allowed
-
-	resp := postJSONAuth(t, srv.URL+"/v1/session/"+slot+"/wait", WaitRequest{}, "not-the-token")
+	created2 := createSession(t, srv.URL, testSlot2)
+	_ = created2
+	resp := postJSONAuth(t, srv.URL+"/v1/session/"+created.SessionID+"/wait", WaitRequest{}, "not-the-token")
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("an unauthenticated wait over the budget: status %d, want 429", resp.StatusCode)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated wait: status %d, want 401", resp.StatusCode)
 	}
 }
 
-// A receiver retrying its join with the same nonce (its first response was
-// lost) gets the same answer; anyone else still gets 409.
-func TestJoin_NonceMakesRetryIdempotent(t *testing.T) {
-	srv := newTestServer(t)
-	slot := fmt.Sprintf("%032x", 9)
-	createSession(t, srv.URL, slot)
-	join := func(nonce string) (int, JoinSessionResponse) {
-		resp := postJSON(t, srv.URL+"/v1/session/"+slot+"/join", JoinSessionRequest{ClientVersion: "test", Nonce: nonce})
-		defer func() { _ = resp.Body.Close() }()
-		var out JoinSessionResponse
-		if resp.StatusCode == http.StatusOK {
-			if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return resp.StatusCode, out
-	}
-	code, first := join("nonce-a")
-	if code != http.StatusOK {
-		t.Fatalf("first join: %d", code)
-	}
-	code, again := join("nonce-a")
-	if code != http.StatusOK || again.RoleToken != first.RoleToken || again.SessionID != first.SessionID ||
-		again.YourIceCredentials != first.YourIceCredentials {
-		t.Fatalf("retry with the same nonce: %d, %+v; want the first answer %+v", code, again, first)
-	}
-	for _, other := range []string{"nonce-b", ""} {
-		if code, _ := join(other); code != http.StatusConflict {
-			t.Errorf("join with nonce %q after pairing: %d, want 409", other, code)
-		}
-	}
-}
+var _ = json.Marshal

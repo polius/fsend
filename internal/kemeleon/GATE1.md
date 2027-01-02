@@ -231,7 +231,7 @@ None holds.
   verdict threshold, but it cannot rule out a very small effect.
 - The caller owns the coins buffer; Go cannot promise it is wiped.
 - `DecodeEk` handles public data in CPaceOQUAKE. A hypothetical decode leak
-  would not expose the 45-bit code, but it is measured anyway.
+  would not expose the share code (80-bit default, 160-bit optional), but it is measured anyway.
 - Passing Gate 1 does not authorize CPaceOQUAKE on its own. CPaceOQUAKE
   also needs the gate-by-gate implementation and the integration evidence;
   a public audit remains outstanding and is an accepted risk for v1.22.0.

@@ -739,7 +739,7 @@ func (s *Server) evict(t Token, reason string) {
 		expiresAt: time.Now().Add(TombstoneTTL).UnixNano(),
 	}
 	s.mu.Unlock()
-	s.logger.Debug("relay: evicted", "token", t.String(), "reason", reason)
+	s.logger.Debug("relay: evicted", "reason", reason)
 }
 
 func (s *Server) janitor(ctx context.Context) {

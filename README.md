@@ -49,7 +49,7 @@ Then send your first file:
 
 ```bash
 fsend backup.zip        # prints a code to share
-fsend abc-defg-jkm      # run this on the other computer
+fsend 7K3M-9Q2X-4V8B-R5TZ  # run this on the other computer
 ```
 
 <details>
@@ -101,8 +101,9 @@ scripts in `completions/` and the pages in `manpages/`.
 - **Direct.** The bytes go straight from sender to receiver, on one network
   or across the internet. An encrypted relay is only the fallback.
 - **Private.** End-to-end encrypted and post-quantum authenticated: the
-  share code runs CPaceOQUAKE, a hybrid PAKE. Add `--password` for a second
-  factor. The server never learns the code, password, file names or contents.
+  share code runs CPaceOQUAKE, a hybrid PAKE, and signs all rendezvous and
+  signaling. Add `--password` for a second factor. The server never learns
+  the code, password, file names or contents.
 - **Fast.** Parallel connections and compression fill your link: 10,939 small
   files cross a lossy 100 Mbit/s path in 5.3 s ([benchmarks](#how-it-compares)).
 - **Resumable.** A dropped transfer continues where it stopped. Re-sending a
@@ -116,7 +117,7 @@ scripts in `completions/` and the pages in `manpages/`.
 
 ## Usage
 
-**Send.** fsend prints a short code to share:
+**Send.** fsend prints a share code to share:
 
 ```bash
 fsend backup.zip                   # a single file
@@ -125,15 +126,16 @@ fsend a.txt b.txt c.txt            # several files at once
 pg_dump mydb | fsend               # a stream from stdin
 fsend --text "wifi: hunter2"       # a line of text
 fsend backup.zip --password        # gated behind a password
+fsend backup.zip --code-length=32  # 160-bit code instead of the default 80-bit
 ```
 
 **Receive.** Run fsend with that code on the other computer:
 
 ```bash
-fsend abc-defg-jkm                    # save to the current folder
-fsend --yes abc-defg-jkm              # skip the confirmation prompt
-fsend --out ~/Downloads abc-defg-jkm  # save to a specific folder
-fsend --out - abc-defg-jkm | tar x    # stream to stdout (a folder arrives as tar)
+fsend 7K3M-9Q2X-4V8B-R5TZ                    # save to the current folder
+fsend --yes 7K3M-9Q2X-4V8B-R5TZ              # skip the confirmation prompt
+fsend --out ~/Downloads 7K3M-9Q2X-4V8B-R5TZ  # save to a specific folder
+fsend --out - 7K3M-9Q2X-4V8B-R5TZ | tar x    # stream to stdout (a folder arrives as tar)
 ```
 
 Install fsend on the other computer first, then run the code. See
@@ -148,15 +150,17 @@ Install fsend on the other computer first, then run the code. See
 | Works with only port 443 open | ✓ | ✗ | ✗ | ✓ | — |
 | Post-quantum encryption | ✓ | ~¹ | ✗ | ✗ | ✗ |
 | No part of the code reaches a server | ✓ | ✗ | ✗ | — | — |
-| Strength of the default code | ~45 bits | ~38 bits¹ | 16 bits | — | — |
+| Strength of the default code | 80 bits | ~38 bits¹ | 16 bits | — | — |
+| Optional stronger code | **160 bits** (`--code-length=32`) | ~113 bits (`--letters`)¹ | — | — | — |
 | Stdin and stdout streaming | ✓ | ✓ | ✗ | ✗ | ✗ |
 | Headless / embeddable API | ✓ | ✓² | ~² | ✗² | ~² |
 
 ¹ croc's default `--pake auto` is post-quantum only when both ends
 support it; otherwise it falls back to classical SPAKE2 (`--pake pq`
 forces it). Its default code is three words from a 7,223-word list, about
-38 bits. fsend's CPaceOQUAKE authentication is post-quantum by default,
-with no fallback.
+38 bits; its `--letters` option raises that to about 113 bits. fsend
+defaults to 80 bits and `--code-length=32` raises it to 160 bits; its
+CPaceOQUAKE authentication is post-quantum by default, with no fallback.
 ² croc's Go packages mirror the CLI options and have no embedding
 guide; magic-wormhole's Python library is a record pipe without file
 transfer; sendme is a binary-only crate; LocalSend documents its
@@ -246,16 +250,18 @@ Prefer reading? See <a href="docs/architecture.md">Architecture</a>.</em></p>
 - **Key exchange:** SecP384r1MLKEM1024 (P-384 + ML-KEM-1024), a
   post-quantum hybrid, with no classical fallback and the negotiated group
   enforced on control and data connections.
-- **Authentication:** CPaceOQUAKE binds the share code to the TLS session.
-  The 10-character code alone is post-quantum authenticated by the hybrid
-  PAKE. Three failed attempts end the code. The optional `--password` is a
-  256-bit PSK (Argon2id + HMAC) and an independent second factor.
+- **Authentication:** CPaceOQUAKE binds the share code to the TLS session,
+  and a code-derived Ed25519 identity signs rendezvous and signaling. Codes
+  are 16 Crockford characters (80 bits), or 32 with `--code-length=32`
+  (160 bits). The optional `--password` is a 256-bit PSK (Argon2id + HMAC)
+  and an independent second factor.
 - **Local-only:** `--local` skips the pairing server, relay, and update
   check; only local discovery and the direct LAN connection remain.
 - **Integrity:** a BLAKE3 hash per file, checked before the file is kept, and
   the count reported in the summary on both sides.
-- **What the server sees:** IP addresses, the fsend version and a value derived
-  from the code. It stores nothing on disk.
+- **What the server sees:** IP addresses, the fsend version, the public-key
+  slot, and signed signaling payloads. It stores nothing on disk and keeps
+  bearer tokens only as hashes.
 - **Releases:** reproducible builds, a Sigstore signature, build attestations
   and an SBOM.
 

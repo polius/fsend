@@ -8,7 +8,6 @@ import (
 	"github.com/polius/fsend/internal/client"
 	"github.com/polius/fsend/internal/connpath"
 	"github.com/polius/fsend/internal/quicconn"
-	"github.com/polius/fsend/internal/resume"
 	"github.com/polius/fsend/internal/retry"
 	"github.com/polius/fsend/internal/signaling"
 	"github.com/polius/fsend/internal/uxlog"
@@ -146,13 +145,8 @@ func runReceiveEngine(ctx context.Context, f *flags, code string, a *cliRecvAdap
 		Sink:         a.sink,
 		NewSignaling: func() (*signaling.Client, error) { c, _, err := signalingClient(loadConfig(f.quiet)); return c, err },
 		Debugf:       debugf,
-		LoadResume: func(c string) (resume.Key, bool) {
-			k, ok := loadResumeKey(c)
-			return resume.Key{Rendezvous: k.rendezvous, Secret: k.secret}, ok
-		},
-		SaveResume: func(c string, k resume.Key) {
-			saveResumeKey(c, pairKey{rendezvous: k.Rendezvous, secret: k.Secret})
-		},
+		LoadResume:   loadResumeKey,
+		SaveResume:   saveResumeKey,
 		ForgetResume: func(c string) { forgetResumeKey(c) },
 		Hooks:        hooks,
 	})

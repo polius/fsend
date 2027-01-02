@@ -18,9 +18,9 @@ On one network, devices find each other over mDNS. Across the internet
 they can't: NATs hide them. The server is a meeting point where both
 sides get introduced.
 
-They meet at a **slot**, a value both sides derive from the code
-(argon2id, salted with the UTC day). The server matches equal slots. It
-never learns the code or anything about your files
+They meet at a **slot**, the code-derived Ed25519 public key. The server
+matches equal slots and stores the signed Create/Join/signaling blobs; it
+never learns the code, password, or anything about your files
 ([Security](security.md#what-the-pairing-server-can-see)).
 
 The server has two jobs:
@@ -44,8 +44,8 @@ server offline.
 
 - The receiver connects over **TCP** first, the fastest route on a
   local link. If TCP doesn't connect within 300 ms, it uses **QUIC**.
-- Both run the same TLS 1.3 and code check; with `--password`, a
-  symmetric PSK gate follows.
+- Both run the same TLS 1.3 and CPaceOQUAKE code check; with
+  `--password`, a separate symmetric PSK gate follows after discovery.
 - The data never touches the server.
 
 If mDNS is blocked (Wi-Fi client isolation, a firewall), the devices pair
@@ -54,15 +54,16 @@ local network.
 
 ## Different networks
 
-The receiver joins the server, where the sender is waiting. Both share
-their possible addresses (ICE candidates) through it, then try to
-connect.
+The receiver fetches a per-epoch challenge, signs Join, and uploads it to
+the server where the sender is waiting. Both share their ICE credentials
+and candidates in signed signaling envelopes through the server, verify
+each other's signatures end to end, then try to connect.
 
 ```
    Sender               Pairing server               Receiver
-     │ ── register ──────► │ ◄────────────── join ──── │
-     │ ── addresses ─────► │ ◄───────── addresses ──── │
-     │ ◄── peer address ── │ ── peer address ────────► │
+     │ ── signed Create ──► │ ◄── challenge + Join ─── │
+     │ ── signed signals ─► │ ◄───────── signed signals│
+     │ ◄── signed Join ─── │ ── signed signals ──────► │
      │                                                  │
      │ ════════ direct, through both NATs (QUIC) ═════► │   usual case
      │ ═══════► relay (encrypted) ═══════►              │   fallback
@@ -77,7 +78,7 @@ connect.
   networks that allow only HTTPS, but it's slower.
 
 The relay over TCP doesn't help when an HTTPS proxy intercepts traffic
-(`E047`), the server is too old (`E042`), or the server has its relay
+(`E047`), the server is too old (`E064`), or the server has its relay
 turned off.
 
 For speeds on each route, see the [FAQ](faq.md#how-fast-is-it).

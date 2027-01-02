@@ -218,11 +218,11 @@ try { `$null = `$notSetAnywhere } catch { `$leaks += 'StrictMode' }
     $p9 = Join-Path $work 'bin-code'
     $codeRun = @"
 `$env:FSEND_VERSION = '$ver'; `$env:FSEND_PREFIX = '$p9'; `$env:FSEND_NO_MODIFY_PATH = '1'
-& ([scriptblock]::Create((irm '$($env:FSEND_RELEASE_BASE_URL)/install.ps1'))) -Code abc-defg-hjk
+& ([scriptblock]::Create((irm '$($env:FSEND_RELEASE_BASE_URL)/install.ps1'))) -Code 7K3M-9Q2X-4V8B-R5TY
 "@
     $out = @(& $ps -NoProfile -Command $codeRun 2>&1)
     Check "-Code installs" (Test-Path (Join-Path $p9 'fsend.exe'))
-    Check "-Code receives or says how" ($null -ne ($out | Where-Object { "$_" -like '*abc-defg-hjk*' -or "$_" -like '*receiv*' }))
+    Check "-Code receives or says how" ($null -ne ($out | Where-Object { "$_" -like '*7K3M-9Q2X-4V8B-R5TY*' -or "$_" -like '*receiv*' }))
     Check "-Code skips the newcomer sign-off" ($null -eq ($out | Where-Object { "$_" -like '*all options*' }))
     $env:FSEND_VERSION = $null; $env:FSEND_PREFIX = $null; $env:FSEND_NO_MODIFY_PATH = $null
 
@@ -235,7 +235,7 @@ try { `$null = `$notSetAnywhere } catch { `$leaks += 'StrictMode' }
     $p10 = Join-Path $work 'bin-code-iex'
     $iexRun = @"
 `$env:FSEND_VERSION = '$ver'; `$env:FSEND_PREFIX = '$p10'; `$env:FSEND_NO_MODIFY_PATH = '1'
-iex "& {`$(irm '$($env:FSEND_RELEASE_BASE_URL)/install.ps1')} -Code abc-defg-hjk"
+iex "& {`$(irm '$($env:FSEND_RELEASE_BASE_URL)/install.ps1')} -Code 7K3M-9Q2X-4V8B-R5TY"
 `$leaks = @()
 foreach (`$n in 'Info', 'Ok', 'Warn', 'Err', 'Fetch', 'Download') {
     if (Get-Command `$n -CommandType Function -ErrorAction SilentlyContinue) { `$leaks += `$n }
@@ -247,7 +247,7 @@ foreach (`$v in 'Repo', 'Binary', 'mark', 'tmp', 'Code') {
 "@
     $out = @(& $ps -NoProfile -Command $iexRun 2>&1)
     Check "iex -Code installs" (Test-Path (Join-Path $p10 'fsend.exe'))
-    Check "iex -Code receives or says how" ($null -ne ($out | Where-Object { "$_" -like '*abc-defg-hjk*' -or "$_" -like '*receiv*' }))
+    Check "iex -Code receives or says how" ($null -ne ($out | Where-Object { "$_" -like '*7K3M-9Q2X-4V8B-R5TY*' -or "$_" -like '*receiv*' }))
     Check "iex -Code skips the newcomer sign-off" ($null -eq ($out | Where-Object { "$_" -like '*all options*' }))
     $leakLine = $out | Where-Object { "$_" -like 'LEAKS:*' } | Select-Object -First 1
     Check "iex -Code leaves the session unchanged ($leakLine)" ("$leakLine" -eq 'LEAKS:')

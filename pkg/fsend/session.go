@@ -72,7 +72,13 @@ type SendOptions struct {
 	DeviceName string
 	// LocalOnly restricts discovery to same-LAN mDNS without contacting a server.
 	LocalOnly bool
-	// OnCode fires once when the share code is ready, before pairing starts.
+	// CodeLength selects the generated share-code length: 16 (default, 80
+	// bits) or 32 (160 bits).
+	CodeLength int
+	// OnCode fires when the share code is ready to share: after the
+	// pairing server accepted it, or when local-network pairing begins/wins.
+	// It may fire again if an uncertain Create outcome replaces the code,
+	// and may not fire if the send fails before either path succeeds.
 	OnCode func(shareCode string)
 	// OnPeer fires when a receiver answers the greeting. accepted reports
 	// whether the receiver agreed to receive.
@@ -120,7 +126,7 @@ type FileInfo struct {
 
 // ReceiveOptions configures Receive.
 type ReceiveOptions struct {
-	// Code is the sender's share code (for example "abc-defg-jkm").
+	// Code is the sender's share code (for example "7K3M-9Q2X-4V8B-R5TZ").
 	Code string
 	// TargetDir is the directory where received files are written. Mutually
 	// exclusive with Sink.
@@ -165,12 +171,24 @@ type ReceiveResult struct {
 	VerifiedFiles int        // files whose content hash was verified
 }
 
-// GenerateCode returns a fresh fsend share code.
-func GenerateCode() (string, error) { return code.Generate() }
+// GenerateCode returns a fresh 16-character fsend share code in display
+// form (XXXX-XXXX-XXXX-XXXX).
+func GenerateCode() (string, error) { return GenerateCodeLength(code.DefaultLength) }
 
-// ValidateCode checks whether codeStr has valid fsend syntax and check digits.
+// GenerateCodeLength returns a fresh 16- or 32-character share code in
+// display form.
+func GenerateCodeLength(length int) (string, error) {
+	c, err := code.Generate(length)
+	if err != nil {
+		return "", err
+	}
+	return code.Format(c), nil
+}
+
+// ValidateCode checks whether codeStr has valid fsend v5 syntax (16 or 32
+// Crockford characters, with optional hyphens/spaces and any case).
 func ValidateCode(codeStr string) error {
-	return code.Validate(strings.ToLower(strings.TrimSpace(codeStr)))
+	return code.Validate(codeStr)
 }
 
 func signalingBaseURL(serverAddr string) string {
@@ -217,10 +235,15 @@ func deviceName(name string) string {
 }
 
 // Send executes a headless sender session. Callbacks are invoked in sequence
-// during Send and are not called concurrently with each other. Notification
-// callbacks should return promptly and must not call Send or Receive
-// recursively; cancel the transfer through ctx instead.
+// during Send and are not called concurrently with each other; OnCode may
+// run on a pairing goroutine and may fire again if an uncertain Create
+// outcome replaces the code. Notification callbacks should return promptly
+// and must not call Send or Receive recursively; cancel the transfer through
+// ctx instead.
 func Send(ctx context.Context, opts SendOptions) (*SendResult, error) {
+	if opts.CodeLength != 0 && !code.ValidLength(opts.CodeLength) {
+		return nil, fmt.Errorf("%w: CodeLength must be 16 or 32", fserrors.ErrUsage)
+	}
 	var (
 		mode        wire.TransferMode
 		sources     []transfer.Source
@@ -307,13 +330,18 @@ func Send(ctx context.Context, opts SendOptions) (*SendResult, error) {
 		progMu.Unlock()
 		opts.OnProgress(p)
 	}
+	var onCode func(string)
+	if opts.OnCode != nil {
+		onCode = func(c string) { opts.OnCode(code.Format(c)) }
+	}
 	req := client.SendRequest{
 		Mode:         mode,
 		PathMode:     client.PathAuto,
 		NewSignaling: newSignalingFactory(opts.Server, opts.ServerPassword),
 		DisableLAN:   disableLAN,
+		CodeLength:   opts.CodeLength,
 		Hooks: client.SendHooks{
-			OnCode: opts.OnCode,
+			OnCode: onCode,
 			RunTransfer: func(ctx context.Context, res *quicconn.AcceptResult, route connpath.Info, attempt int, charge func() bool) error {
 				_ = attempt
 				connCtx := ctx
@@ -352,7 +380,7 @@ func Send(ctx context.Context, opts SendOptions) (*SendResult, error) {
 		return nil, err
 	}
 	return &SendResult{
-		Code:          result.Code,
+		Code:          code.Format(result.Code),
 		Peer:          peerName,
 		Route:         result.Path.Tag(),
 		TotalFiles:    totalFiles,
@@ -374,8 +402,8 @@ func SendText(ctx context.Context, text string, opts SendOptions) (*SendResult, 
 // them. Other callbacks should return promptly and must not call Send or
 // Receive recursively; cancel the transfer through ctx instead.
 func Receive(ctx context.Context, opts ReceiveOptions) (*ReceiveResult, error) {
-	codeStr := strings.ToLower(strings.TrimSpace(opts.Code))
-	if err := code.Validate(codeStr); err != nil {
+	codeStr, ok := code.Normalize(opts.Code)
+	if !ok {
 		return nil, fserrors.ErrInvalidCodeFormat
 	}
 	hasTarget := strings.TrimSpace(opts.TargetDir) != ""

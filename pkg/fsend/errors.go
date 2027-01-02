@@ -9,6 +9,7 @@ var (
 	ErrServerUnreachable      = fserrors.ErrServerUnreachable
 	ErrCodeNotFound           = fserrors.ErrCodeNotFound
 	ErrCodeAlreadyClaimed     = fserrors.ErrCodeAlreadyClaimed
+	ErrSessionConflict        = fserrors.ErrSessionConflict
 	ErrInvalidCodeFormat      = fserrors.ErrInvalidCodeFormat
 	ErrReceiverDeclined       = fserrors.ErrReceiverDeclined
 	ErrSessionExpired         = fserrors.ErrSessionExpired
@@ -41,5 +42,6 @@ var (
 	ErrServerCertUntrusted    = fserrors.ErrServerCertUntrusted
 	ErrTooManyEntries         = fserrors.ErrTooManyEntries
 	ErrClientTooOld           = fserrors.ErrClientTooOld
+	ErrServerTooOld           = fserrors.ErrServerTooOld
 	ErrUDPBlocked             = fserrors.ErrUDPBlocked
 )

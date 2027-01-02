@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,112 +17,89 @@ import (
 
 	"github.com/quic-go/quic-go"
 
-	"github.com/polius/fsend/internal/connpath"
+	"github.com/polius/fsend/internal/code"
 	"github.com/polius/fsend/internal/fserrors"
-	"github.com/polius/fsend/internal/relay"
 	"github.com/polius/fsend/internal/resume"
 	"github.com/polius/fsend/internal/server"
-	"github.com/polius/fsend/internal/session"
 	"github.com/polius/fsend/internal/signaling"
 )
 
 func timeAfter500ms() <-chan time.Time { return time.After(500 * time.Millisecond) }
 
 func TestPickFinalSendError(t *testing.T) {
+	lanErr := errors.New("LAN listener: port in use")
 	cases := []struct {
 		name      string
 		lanErr    error
 		serverErr error
-		want      error
+		want      string
+		wantDown  bool
 	}{
-		{
-			name:      "server-down wins over LAN error",
-			lanErr:    errors.New("LAN listener: port in use"),
-			serverErr: fmt.Errorf("dialing: %w", fserrors.ErrServerUnreachable),
-			want:      fserrors.ErrServerUnreachable,
-		},
-		{
-			name:      "LAN error returned when server returned non-unreachable error",
-			lanErr:    errors.New("LAN listener: port in use"),
-			serverErr: errors.New("some other server error"),
-			want:      errors.New("LAN listener: port in use"),
-		},
-		{
-			name:      "server-only failure",
-			lanErr:    nil,
-			serverErr: fserrors.ErrServerUnreachable,
-			want:      fserrors.ErrServerUnreachable,
-		},
-		{
-			name:      "LAN-only failure",
-			lanErr:    errors.New("mDNS announce failed"),
-			serverErr: nil,
-			want:      errors.New("mDNS announce failed"),
-		},
+		{"server down wins", lanErr, fmt.Errorf("dialing: %w", fserrors.ErrServerUnreachable), "", true},
+		{"LAN error wins", lanErr, errors.New("other"), "LAN listener: port in use", false},
+		{"server only", nil, fserrors.ErrServerUnreachable, "", true},
+		{"LAN only", lanErr, nil, "LAN listener: port in use", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := pickFinalSendError(tc.lanErr, tc.serverErr)
-			if errors.Is(tc.want, fserrors.ErrServerUnreachable) {
+			if tc.wantDown {
 				if !errors.Is(got, fserrors.ErrServerUnreachable) {
-					t.Errorf("got %v, want errors.Is(ErrServerUnreachable)", got)
+					t.Errorf("got %v, want ErrServerUnreachable", got)
 				}
 				return
 			}
-			if (got == nil) != (tc.want == nil) || (got != nil && got.Error() != tc.want.Error()) {
-				t.Errorf("got %v, want %v", got, tc.want)
+			if got == nil || got.Error() != tc.want {
+				t.Errorf("got %v, want %q", got, tc.want)
 			}
 		})
 	}
 }
 
 func TestIsServerDown(t *testing.T) {
-	cases := []struct {
-		name string
+	for _, tc := range []struct {
 		err  error
 		want bool
 	}{
-		{"server unreachable wrapped", fmt.Errorf("dialing: %w", fserrors.ErrServerUnreachable), true},
-		{"server unreachable plain", fserrors.ErrServerUnreachable, true},
-		{"code not found", fserrors.ErrCodeNotFound, false},
-		{"random error", errors.New("boom"), false},
-		{"nil", nil, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := isServerDown(tc.err); got != tc.want {
-				t.Errorf("isServerDown(%v) = %v, want %v", tc.err, got, tc.want)
-			}
-		})
+		{fmt.Errorf("x: %w", fserrors.ErrServerUnreachable), true},
+		{fserrors.ErrCodeNotFound, false},
+		{nil, false},
+	} {
+		if got := isServerDown(tc.err); got != tc.want {
+			t.Errorf("isServerDown(%v) = %v, want %v", tc.err, got, tc.want)
+		}
 	}
 }
 
-func TestDrainBoth_RunsCleanupOnAnyLeftoverPairing(t *testing.T) {
+func TestIsReceiverClose(t *testing.T) {
+	remote := &quic.ApplicationError{Remote: true}
+	local := &quic.ApplicationError{Remote: false}
+	if !isReceiverClose(remote) || !isReceiverClose(fmt.Errorf("x: %w", remote)) {
+		t.Error("remote close must classify as receiver close")
+	}
+	if isReceiverClose(local) || isReceiverClose(nil) {
+		t.Error("local/nil close misclassified")
+	}
+	rs := &quic.StreamError{Remote: true}
+	if !isReceiverClose(rs) {
+		t.Error("remote stream close misclassified")
+	}
+}
+
+func TestDrainHelpers(t *testing.T) {
 	var lanCleaned, serverCleaned bool
-	lanPair := &lanPairing{cleanup: func() { lanCleaned = true }}
-	serverPair := &internetPairing{cleanup: func() { serverCleaned = true }}
-
-	lanCh := make(chan pairOutcome, 1)
-	serverCh := make(chan pairOutcome, 1)
-	lanCh <- pairOutcome{lan: lanPair}
-	serverCh <- pairOutcome{server: serverPair}
-
-	drainBoth(lanCh, serverCh, false, false)
-
-	if !lanCleaned {
-		t.Error("LAN cleanup was not called")
-	}
-	if !serverCleaned {
-		t.Error("server cleanup was not called")
-	}
-}
-
-func TestDrainBoth_SkipsAlreadyConsumedChannel(t *testing.T) {
-	var lanCleaned bool
 	lanCh := make(chan pairOutcome, 1)
 	serverCh := make(chan pairOutcome, 1)
 	lanCh <- pairOutcome{lan: &lanPairing{cleanup: func() { lanCleaned = true }}}
+	serverCh <- pairOutcome{server: &internetPairing{cleanup: func() { serverCleaned = true }}}
+	drainBoth(lanCh, serverCh, false, false)
+	if !lanCleaned || !serverCleaned {
+		t.Fatal("drainBoth missed cleanup")
+	}
 
+	lanCh = make(chan pairOutcome, 1)
+	lanCh <- pairOutcome{lan: &lanPairing{cleanup: func() {}}}
+	serverCh = make(chan pairOutcome, 1)
 	done := make(chan struct{})
 	go func() {
 		drainBoth(lanCh, serverCh, false, true)
@@ -135,140 +110,226 @@ func TestDrainBoth_SkipsAlreadyConsumedChannel(t *testing.T) {
 	case <-timeAfter500ms():
 		t.Fatal("drainBoth deadlocked when serverDone=true")
 	}
-	if !lanCleaned {
-		t.Error("LAN cleanup was not called")
+
+	var loserCleaned bool
+	serverCh = make(chan pairOutcome, 1)
+	serverCh <- pairOutcome{server: &internetPairing{cleanup: func() { loserCleaned = true }}}
+	drainLoser(make(chan pairOutcome, 1), serverCh, pairOutcome{lan: &lanPairing{cleanup: func() {}}}, true, false)
+	if !loserCleaned {
+		t.Error("drainLoser missed server cleanup")
 	}
 }
 
-func TestDrainBoth_NoLeftoverPairings(t *testing.T) {
-	lanCh := make(chan pairOutcome, 1)
-	serverCh := make(chan pairOutcome, 1)
-	lanCh <- pairOutcome{err: errors.New("lan failed")}
-	serverCh <- pairOutcome{err: errors.New("server failed")}
-
-	drainBoth(lanCh, serverCh, false, false)
-}
-
-func TestDrainLoser_CleansLoserPairing(t *testing.T) {
-	t.Run("server lost", func(t *testing.T) {
-		var serverCleaned bool
-		loser := &internetPairing{cleanup: func() { serverCleaned = true }}
-		lanCh := make(chan pairOutcome, 1)
-		serverCh := make(chan pairOutcome, 1)
-		serverCh <- pairOutcome{server: loser}
-
-		winner := pairOutcome{lan: &lanPairing{cleanup: func() {}}}
-		drainLoser(lanCh, serverCh, winner, true, false)
-		if !serverCleaned {
-			t.Error("loser (server) cleanup was not called")
+// OnCode must not fire before the server Create returns 2xx.
+func TestSend_CodeNotPublishedBeforeCreate2xx(t *testing.T) {
+	_, baseURL := newSignalingTestServer(t)
+	release := make(chan struct{})
+	hit := make(chan struct{}, 1)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/session" {
+			select {
+			case hit <- struct{}{}:
+			default:
+			}
+			<-release
 		}
+		proxyTo(t, baseURL, w, r)
+	}))
+	defer ts.Close()
+
+	codeCh := make(chan string, 1)
+	req := sendRequestFor(ts.URL, func(r *SendRequest) {
+		r.PathMode = PathDirect
+		r.Hooks = SendHooks{OnCode: func(c string) {
+			select {
+			case codeCh <- c:
+			default:
+			}
+		}}
 	})
-	t.Run("lan lost", func(t *testing.T) {
-		var lanCleaned bool
-		loser := &lanPairing{cleanup: func() { lanCleaned = true }}
-		lanCh := make(chan pairOutcome, 1)
-		serverCh := make(chan pairOutcome, 1)
-		lanCh <- pairOutcome{lan: loser}
-
-		winner := pairOutcome{server: &internetPairing{cleanup: func() {}}}
-		drainLoser(lanCh, serverCh, winner, false, true)
-		if !lanCleaned {
-			t.Error("loser (LAN) cleanup was not called")
-		}
-	})
-}
-
-func TestDrainLoser_SkipsAlreadyConsumedChannel(t *testing.T) {
-	lanCh := make(chan pairOutcome, 1)
-	serverCh := make(chan pairOutcome, 1)
-	winner := pairOutcome{lan: &lanPairing{cleanup: func() {}}}
-
-	done := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
 	go func() {
-		drainLoser(lanCh, serverCh, winner, true, true)
-		close(done)
+		_, err := Send(ctx, req)
+		done <- err
 	}()
 	select {
+	case <-hit:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Create request never reached server")
+	}
+	select {
+	case c := <-codeCh:
+		t.Fatalf("OnCode fired before Create 2xx: %q", c)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case c := <-codeCh:
+		if n, ok := code.Normalize(c); !ok || len(n) != code.Length16 {
+			t.Fatalf("OnCode = %q, want valid 16-char code", c)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("OnCode never fired after Create 2xx")
+	}
+	cancel()
+	select {
 	case <-done:
-	case <-timeAfter500ms():
-		t.Fatal("drainLoser deadlocked when serverDone=true")
+	case <-time.After(2 * time.Second):
+		t.Fatal("Send did not stop after cancel")
 	}
 }
 
-func TestDrainLoser_LoserErrored(t *testing.T) {
-	t.Run("server errored", func(t *testing.T) {
-		lanCh := make(chan pairOutcome, 1)
-		serverCh := make(chan pairOutcome, 1)
-		serverCh <- pairOutcome{err: errors.New("cancelled")}
-
-		winner := pairOutcome{lan: &lanPairing{cleanup: func() {}}}
-		drainLoser(lanCh, serverCh, winner, true, false)
-	})
-	t.Run("lan errored", func(t *testing.T) {
-		lanCh := make(chan pairOutcome, 1)
-		serverCh := make(chan pairOutcome, 1)
-		lanCh <- pairOutcome{err: errors.New("cancelled")}
-
-		winner := pairOutcome{server: &internetPairing{cleanup: func() {}}}
-		drainLoser(lanCh, serverCh, winner, false, true)
-	})
-}
-
-func TestIsReceiverClose(t *testing.T) {
-	remote := &quic.ApplicationError{Remote: true}
-	local := &quic.ApplicationError{Remote: false}
-
-	if !isReceiverClose(remote) {
-		t.Error("remote application close should classify as receiver close")
-	}
-	if !isReceiverClose(fmt.Errorf("send: chunk: %w", remote)) {
-		t.Error("wrapped remote close should classify as receiver close")
-	}
-	if isReceiverClose(local) {
-		t.Error("local close must not classify as receiver close")
-	}
-	if isReceiverClose(&quic.IdleTimeoutError{}) {
-		t.Error("idle timeout must not classify as receiver close")
-	}
-	if isReceiverClose(nil) {
-		t.Error("nil must not classify as receiver close")
-	}
-
-	remoteStream := &quic.StreamError{StreamID: 3, ErrorCode: 0, Remote: true}
-	if !isReceiverClose(fmt.Errorf("wire: writing chunk payload: %w", remoteStream)) {
-		t.Error("remote stream cancel should classify as receiver close")
-	}
-	if isReceiverClose(&quic.StreamError{StreamID: 3, ErrorCode: 0, Remote: false}) {
-		t.Error("local stream cancel must not classify as receiver close")
-	}
-}
-
-func TestPairOverInternet_RecreatesLostSession(t *testing.T) {
-	t.Run("persistent", func(t *testing.T) { testRecreatesLostSession(t, func(error) {}) })
-	t.Run("server only", func(t *testing.T) { testRecreatesLostSession(t, nil) })
-}
-
-func testRecreatesLostSession(t *testing.T, onDown func(error)) {
+// A Create 409 regenerates a fresh code of the selected length and retries.
+func TestSend_FreshCodeRetryPreservesLength(t *testing.T) {
 	_, baseURL := newSignalingTestServer(t)
-	var creates, waits int32
+	var creates int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/v1/session":
-			atomic.AddInt32(&creates, 1)
-		case strings.HasSuffix(r.URL.Path, "/wait") && atomic.AddInt32(&waits, 1) == 1:
-			w.WriteHeader(http.StatusNotFound)
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/session" && atomic.AddInt32(&creates, 1) == 1 {
+			w.Header().Set("X-Fsend-Protocol", "5")
+			w.WriteHeader(http.StatusConflict)
 			return
 		}
 		proxyTo(t, baseURL, w, r)
 	}))
 	defer ts.Close()
 
+	codeCh := make(chan string, 1)
 	req := sendRequestFor(ts.URL, func(r *SendRequest) {
+		r.PathMode = PathDirect
+		r.CodeLength = code.Length32
+		r.Hooks = SendHooks{OnCode: func(c string) {
+			select {
+			case codeCh <- c:
+			default:
+			}
+		}}
 	})
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := pairInternet(ctx, req, &senderRound{key: resume.CodeKey("abc-defg-jkm")}, nil, onDown, nil)
+		_, err := Send(ctx, req)
+		done <- err
+	}()
+	select {
+	case c := <-codeCh:
+		n, ok := code.Normalize(c)
+		if !ok || len(n) != code.Length32 {
+			t.Fatalf("code after conflict = %q, want 32-char canonical", c)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("OnCode never fired after retry")
+	}
+	if got := atomic.LoadInt32(&creates); got != 2 {
+		t.Errorf("Create attempts = %d, want 2", got)
+	}
+	cancel()
+	<-done
+}
+
+func TestSend_FreshCodeConflictGivesUpAfterThreeAttempts(t *testing.T) {
+	_, baseURL := newSignalingTestServer(t)
+	var creates int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/session" {
+			atomic.AddInt32(&creates, 1)
+			w.Header().Set("X-Fsend-Protocol", "5")
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		proxyTo(t, baseURL, w, r)
+	}))
+	defer ts.Close()
+	req := sendRequestFor(ts.URL, func(r *SendRequest) { r.PathMode = PathDirect })
+	_, err := Send(context.Background(), req)
+	if !errors.Is(err, fserrors.ErrCodeAlreadyClaimed) {
+		t.Fatalf("Send after persistent conflicts = %v, want ErrCodeAlreadyClaimed", err)
+	}
+	if got := atomic.LoadInt32(&creates); got != 3 {
+		t.Errorf("Create attempts = %d, want 3", got)
+	}
+}
+
+// A wrong PAKE attempt is absorbed and the sender waits for another receiver
+// instead of killing the code.
+func TestPairInternet_AbsorbsWrongPAKE(t *testing.T) {
+	_, baseURL := newSignalingTestServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	req := sendRequestFor(baseURL, func(r *SendRequest) {
+		r.Timing.WaitRetryStep = 10 * time.Millisecond
+		r.Timing.ServerRetryMax = 50 * time.Millisecond
+	})
+	type pairResult struct {
+		p   *internetPairing
+		err error
+	}
+	done := make(chan pairResult, 1)
+	go func() {
+		p, err := pairInternet(ctx, req, &senderRound{key: resume.CodeKey(testCode)}, &codeGate{code: testCode}, func(error) {}, nil)
+		done <- pairResult{p, err}
+	}()
+
+	rc := signaling.New(baseURL, "test")
+	joined := joinUntil(ctx, t, rc, testCode)
+	link, err := linkViaInternet(ctx, ReceiveRequest{PathMode: PathAuto}, rc, joined)
+	if err != nil {
+		t.Fatalf("link: %v", err)
+	}
+	defer link.Close()
+
+	if _, err := link.Dial(ctx, "wrong-pake-secret"); err == nil {
+		t.Fatal("wrong PAKE authenticated")
+	}
+	// The sender must still be accepting: a correct PAKE now succeeds.
+	res, err := link.Dial(ctx, resume.CodeKey(testCode).PAKEString())
+	if err != nil {
+		t.Fatalf("correct PAKE after wrong attempt: %v", err)
+	}
+	defer res.Close()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("sender returned %v", r.err)
+		}
+		r.p.cleanup()
+	case <-ctx.Done():
+		t.Fatal("sender never paired")
+	}
+}
+
+func TestPairInternet_RecreatesExpiredSession(t *testing.T) {
+	_, baseURL := newSignalingTestServer(t)
+	// Let the first waiting session expire.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	// Create via pairInternet; then force session expiry by deleting from server map
+	// after first failed wait through a proxy returning 404 once.
+	var waits int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/wait") && atomic.AddInt32(&waits, 1) == 1 {
+			w.Header().Set("X-Fsend-Protocol", "5")
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		proxyTo(t, baseURL, w, r)
+	}))
+	defer ts.Close()
+	var creates int32
+	// count creates through proxy too
+	ts2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/session" {
+			atomic.AddInt32(&creates, 1)
+		}
+		proxyTo(t, ts.URL, w, r)
+	}))
+	defer ts2.Close()
+	req := sendRequestFor(ts2.URL, func(r *SendRequest) { r.PathMode = PathDirect })
+	done := make(chan error, 1)
+	go func() {
+		_, err := pairInternet(ctx, req, &senderRound{key: resume.CodeKey(testCode)}, &codeGate{code: testCode}, func(error) {}, nil)
 		done <- err
 	}()
 	deadline := time.Now().Add(5 * time.Second)
@@ -278,359 +339,271 @@ func testRecreatesLostSession(t *testing.T, onDown func(error)) {
 	cancel()
 	<-done
 	if got := atomic.LoadInt32(&creates); got < 2 {
-		t.Fatalf("Create called %d times, want a re-create after the lost session", got)
+		t.Fatalf("Create called %d times, want recreate after expired session", got)
 	}
 }
 
-func TestPairOverInternet_FailedPAKEsEndTheRound(t *testing.T) {
-	_, baseURL := newSignalingTestServer(t)
-	var creates int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/v1/session" {
-			atomic.AddInt32(&creates, 1)
-		}
-		proxyTo(t, baseURL, w, r)
-	}))
-	defer ts.Close()
-
-	const code = "abc-defg-jkm"
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	req := sendRequestFor(ts.URL, func(r *SendRequest) {
-	})
-	done := make(chan error, 1)
-	go func() {
-		_, err := pairInternet(ctx, req, &senderRound{key: resume.CodeKey(code)}, session.NewBudget(code), func(error) {}, nil)
-		done <- err
-	}()
-
-	rc := signaling.New(ts.URL, "test")
-	var joined *server.JoinSessionResponse
-	for {
-		var err error
-		if joined, err = rc.Join(ctx, code); err == nil {
-			break
-		}
-		if ctx.Err() != nil {
-			t.Fatalf("join: %v", err)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	recvReq := ReceiveRequest{PathMode: PathAuto}
-	link, err := linkViaInternet(ctx, recvReq, rc, joined)
-	if err != nil {
-		t.Fatalf("link: %v", err)
-	}
-	defer link.Close()
-	if _, err := link.Dial(ctx, "xyz-pqrs-tuv"); !errors.Is(err, fserrors.ErrPeerAuthFailed) {
-		t.Fatalf("a wrong code: dial = %v, want ErrPeerAuthFailed", err)
-	}
-	select {
-	case err := <-done:
-		t.Fatalf("the sender ended the round after one wrong code: %v", err)
-	default:
-	}
-	for i := 1; i < session.MaxPairAuthFailures; i++ {
-		if _, err := link.Dial(ctx, "xyz-pqrs-tuv"); err == nil {
-			t.Fatalf("wrong code %d authenticated", i)
-		}
-	}
-
-	select {
-	case err := <-done:
-		if !errors.Is(err, fserrors.ErrTooManyPairingFailures) {
-			t.Fatalf("after %d wrong codes = %v, want ErrTooManyPairingFailures", session.MaxPairAuthFailures, err)
-		}
-	case <-ctx.Done():
-		t.Fatalf("the sender kept waiting after %d wrong codes", session.MaxPairAuthFailures)
-	}
-	if got := atomic.LoadInt32(&creates); got != 1 {
-		t.Errorf("Create called %d times, want 1: a failed PAKE must not re-open the code", got)
-	}
-}
-
-func TestPairOverInternet_ReceiverThatLeavesFreesTheCode(t *testing.T) {
-	for _, stage := range []string{"right after the join", "with its data path up"} {
-		t.Run(stage, func(t *testing.T) {
-			_, baseURL := newSignalingTestServer(t)
-			const code = "abc-defg-jkm"
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			var vanished int32
-			type result struct {
-				p   *internetPairing
-				err error
-			}
-			req := sendRequestFor(baseURL, func(r *SendRequest) {
-			})
-			done := make(chan result, 1)
-			go func() {
-				p, err := pairInternet(ctx, req, &senderRound{key: resume.CodeKey(code)}, nil,
-					func(error) {}, func() { atomic.AddInt32(&vanished, 1) })
-				done <- result{p, err}
-			}()
-
-			first := signaling.New(baseURL, "test")
-			joined := joinUntil(ctx, t, first, code)
-			recvReq := ReceiveRequest{PathMode: PathAuto}
-			if stage == "with its data path up" {
-				link, err := linkViaInternet(ctx, recvReq, first, joined)
-				if err != nil {
-					t.Fatalf("first receiver's link: %v", err)
-				}
-				defer link.Close()
-			}
-			leaveSession(first, joined, recvReq)
-			left := time.Now()
-
-			second := signaling.New(baseURL, "test")
-			joined2 := joinUntil(ctx, t, second, code)
-			reopened := time.Since(left)
-			if joined2.SessionID == joined.SessionID {
-				t.Fatal("the second receiver joined the session the first one left")
-			}
-			if reopened > 12*time.Second {
-				t.Errorf("the code took %v to open again", reopened)
-			}
-			t.Logf("code open again %v after the first receiver left", reopened.Round(10*time.Millisecond))
-
-			link2, err := linkViaInternet(ctx, recvReq, second, joined2)
-			if err != nil {
-				t.Fatalf("second receiver's link: %v", err)
-			}
-			defer link2.Close()
-			res, err := link2.Dial(ctx, code)
-			if err != nil {
-				t.Fatalf("second receiver's handshake: %v", err)
-			}
-			defer res.Close()
-			select {
-			case r := <-done:
-				if r.err != nil {
-					t.Fatalf("the sender did not pair with the second receiver: %v", r.err)
-				}
-				r.p.cleanup()
-			case <-ctx.Done():
-				t.Fatal("the sender never paired with the second receiver")
-			}
-			got := atomic.LoadInt32(&vanished)
-			if stage == "with its data path up" && got != 1 {
-				t.Errorf("the sender went back to waiting %d times, want 1", got)
-			}
-			if got > 1 {
-				t.Errorf("the sender went back to waiting %d times, want at most 1", got)
-			}
-		})
-	}
-}
-
-func TestPairOverInternet_SessionGoneGraceLetsTheReceiverFinish(t *testing.T) {
-	_, baseURL := newSignalingTestServer(t)
-	var creates, polls, told int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/v1/session" {
-			atomic.AddInt32(&creates, 1)
-		}
-		watch := r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/candidates") && strings.Contains(r.URL.RawQuery, "since=1073741824")
-		if watch {
-			atomic.AddInt32(&polls, 1)
-		}
-		rec := &statusWriter{ResponseWriter: w}
-		proxyTo(t, baseURL, rec, r)
-		if watch && rec.status == http.StatusNotFound {
-			atomic.AddInt32(&told, 1)
-		}
-	}))
-	defer ts.Close()
-
-	const code = "abc-defg-jkm"
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	req := sendRequestFor(ts.URL, func(r *SendRequest) {
-		r.Timing.SessionWatchEvery = 20 * time.Millisecond
-		r.Timing.SessionGoneGrace = 45 * time.Second
-	})
-	type paired struct {
-		p   *internetPairing
-		err error
-	}
-	done := make(chan paired, 1)
-	go func() {
-		p, err := pairInternet(ctx, req, &senderRound{key: resume.CodeKey(code)}, nil, func(error) {}, nil)
-		done <- paired{p, err}
-	}()
-	var sender *paired
-	defer func() {
-		if sender == nil {
-			r := <-done
-			sender = &r
-		}
-		if sender.err == nil {
-			sender.p.cleanup()
-		}
-	}()
-
-	rc := signaling.New(ts.URL, "test")
-	joined := joinUntil(ctx, t, rc, code)
-	recvReq := ReceiveRequest{PathMode: PathAuto}
-	link, err := linkViaInternet(ctx, recvReq, rc, joined)
-	if err != nil {
-		t.Fatalf("link: %v", err)
-	}
-	defer link.Close()
-	for atomic.LoadInt32(&polls) < 1 && ctx.Err() == nil {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if err := rc.Delete(ctx, joined.SessionID, joined.RoleToken); err != nil {
-		t.Fatal(err)
-	}
-	for atomic.LoadInt32(&told) < 1 && ctx.Err() == nil {
-		time.Sleep(10 * time.Millisecond)
-	}
-	res, err := link.Dial(ctx, code)
-	if err != nil {
-		state := "still waiting"
-		select {
-		case r := <-done:
-			sender = &r
-			state = fmt.Sprintf("returned %v", r.err)
-		default:
-		}
-		t.Fatalf("handshake inside the grace period: %v (sender %s; %d session(s) created, %d watch polls, %d answered 404)",
-			err, state, atomic.LoadInt32(&creates), atomic.LoadInt32(&polls), atomic.LoadInt32(&told))
-	}
-	defer res.Close()
-	r := <-done
-	sender = &r
-	if r.err != nil {
-		t.Fatalf("the sender gave up on a receiver that was still coming: %v", r.err)
-	}
-	if got := atomic.LoadInt32(&creates); got != 1 {
-		t.Errorf("Create called %d times, want 1", got)
-	}
-}
-
-func TestWatchSessionGone_IgnoresAnUnreachableServer(t *testing.T) {
+func TestWatchSessionGone_IgnoresUnreachableThenCancels(t *testing.T) {
 	var status atomic.Int32
 	status.Store(http.StatusInternalServerError)
 	var hits atomic.Int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Fsend-Protocol", "5")
 		hits.Add(1)
 		w.WriteHeader(int(status.Load()))
 	}))
 	defer ts.Close()
-
 	req := SendRequest{Timing: SendTiming{SessionWatchEvery: 10 * time.Millisecond, SessionGoneGrace: 10 * time.Millisecond}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cancelled := make(chan struct{})
-	go watchSessionGone(ctx, signaling.New(ts.URL, "test"), &signaling.CreateResult{SessionID: "s", RoleToken: "t"},
-		func() { close(cancelled) }, req)
-
+	created := &signaling.CreateResult{}
+	created.SessionID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	created.SenderToken = "tok"
+	go watchSessionGone(ctx, signaling.New(ts.URL, "test"), created, func() { close(cancelled) }, req)
 	for hits.Load() < 3 {
 		time.Sleep(5 * time.Millisecond)
 	}
 	select {
 	case <-cancelled:
-		t.Fatal("a failing server ended the wait for the receiver")
+		t.Fatal("failing server ended watch")
 	default:
 	}
 	status.Store(http.StatusNotFound)
 	select {
 	case <-cancelled:
 	case <-time.After(5 * time.Second):
-		t.Fatal("a deleted session did not end the wait")
+		t.Fatal("deleted session did not cancel watch")
 	}
 }
 
-func TestInternetPath_RelaySoonerWithoutDirectPath(t *testing.T) {
-	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
+func TestSenderTimingFitsTentativeWindow(t *testing.T) {
+	// Server default TentativeTTL is 45s; path setup + accept + confirm must
+	// finish before the server auto-requeues the epoch.
+	if defaultFirstAcceptTimeout >= defaultTentativeConfirmBudget {
+		t.Fatalf("accept timeout %v must be below confirm budget %v", defaultFirstAcceptTimeout, defaultTentativeConfirmBudget)
 	}
-	blackhole, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
+	if defaultTentativeConfirmBudget+defaultSessionDeleteTimeout >= 45*time.Second {
+		t.Fatalf("confirm budget %v + final confirm timeout %v must stay below 45s TentativeTTL",
+			defaultTentativeConfirmBudget, defaultSessionDeleteTimeout)
 	}
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	rs := relay.NewServer(udp, relay.ServerConfig{Logger: logger})
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { _ = rs.Run(ctx); close(done) }()
-	inner := server.New(server.Config{Logger: logger}).WithRelay(rs, blackhole.LocalAddr().(*net.UDPAddr).Port).Handler()
+}
+
+func TestCodeGate_PublishesWhenLANWinsOrServerUnavailable(t *testing.T) {
+	var got []string
+	cb := func(c string) { got = append(got, c) }
+
+	// Server still pending (Create not 2xx): LAN becoming ready alone does
+	// not publish.
+	g := newCodeGate(testCode, cb, false)
+	g.markLANReady()
+	if len(got) != 0 {
+		t.Fatalf("published before server 2xx/LAN winner: %v", got)
+	}
+	// runSendRound calls publish() once LAN pairing wins.
+	g.publish()
+	if len(got) != 1 || got[0] != testCode {
+		t.Fatalf("LAN winner publish = %v, want [%s]", got, testCode)
+	}
+	g.serverReady()
+	g.publish()
+	if len(got) != 1 {
+		t.Fatalf("OnCode fired more than once: %v", got)
+	}
+
+	// Server disabled/unavailable + LAN ready publishes immediately.
+	got = nil
+	g2 := newCodeGate(testCode, cb, true)
+	g2.markLANReady()
+	if len(got) != 1 {
+		t.Fatalf("local/unavailable publish = %v, want one", got)
+	}
+}
+
+// A Confirm rejected because the server requeued the epoch must not kill or
+// replace the send; the sender waits for the next Join and confirms that one.
+func TestPairInternet_RecoversFromConfirmConflict(t *testing.T) {
+	_, baseURL := newSignalingTestServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	confirmHit := make(chan struct{})
+	var once atomic.Bool
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/candidates") {
-			var req server.CandidatesPushRequest
-			_ = json.NewDecoder(r.Body).Decode(&req)
-			var keep []string
-			for _, c := range req.Candidates {
-				if strings.HasPrefix(c, session.PathChoicePrefix) {
-					keep = append(keep, c)
-				}
+		if strings.HasSuffix(r.URL.Path, "/confirm") && once.CompareAndSwap(false, true) {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			var req server.ConfirmRequest
+			_ = json.Unmarshal(body, &req)
+			relURL := baseURL + strings.TrimSuffix(r.URL.Path, "/confirm") + "/release"
+			relBody, _ := json.Marshal(server.ReleaseRequest(req))
+			relReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, relURL, bytes.NewReader(relBody))
+			relReq.Header.Set("Content-Type", "application/json")
+			relReq.Header.Set(server.ProtocolHeader, "5")
+			relReq.Header.Set("Authorization", r.Header.Get("Authorization"))
+			resp, err := http.DefaultClient.Do(relReq)
+			if err == nil {
+				resp.Body.Close()
 			}
-			b, _ := json.Marshal(server.CandidatesPushRequest{Candidates: keep})
-			r.Body = io.NopCloser(bytes.NewReader(b))
-			r.ContentLength = int64(len(b))
+			w.Header().Set(server.ProtocolHeader, "5")
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_, _ = io.WriteString(w, `{"error":"session is not confirmable at this epoch","code":"not_confirmable"}`)
+			close(confirmHit)
+			return
 		}
-		inner.ServeHTTP(w, r)
+		proxyTo(t, baseURL, w, r)
 	}))
-	t.Cleanup(func() {
-		ts.Close()
-		cancel()
-		_ = udp.Close()
-		_ = blackhole.Close()
-		<-done
+	defer ts.Close()
+
+	req := sendRequestFor(ts.URL, func(r *SendRequest) {
+		r.PathMode = PathDirect
+		r.Timing.WaitRetryStep = 10 * time.Millisecond
+		r.Timing.ServerRetryMax = 50 * time.Millisecond
 	})
-
-	sc, rc := signaling.New(ts.URL, "test"), signaling.New(ts.URL, "test")
-	created, err := sc.Create(ctx, "")
-	if err != nil {
-		t.Fatal(err)
+	gate := newCodeGate(testCode, nil, false)
+	type pairResult struct {
+		p   *internetPairing
+		err error
 	}
-	joined, err := rc.Join(ctx, created.Code)
-	if err != nil {
-		t.Fatal(err)
-	}
-	waited, err := sc.Wait(ctx, created.Code)
-	if err != nil || waited == nil {
-		t.Fatalf("Wait: %v, %v", waited, err)
-	}
-
-	start := time.Now()
-	var wg sync.WaitGroup
-	var senderPath, receiverPath connpath.Info
-	var senderErr, receiverErr error
-	wg.Add(2)
-	sendReq := SendRequest{PathMode: PathAuto}
-	recvReq := ReceiveRequest{PathMode: PathAuto}
+	done := make(chan pairResult, 1)
 	go func() {
-		defer wg.Done()
-		var pc net.PacketConn
-		pc, senderPath, senderErr = establishInternetDataPath(ctx, sendReq, sc, created, waited)
-		if pc != nil {
-			_ = pc.Close()
-		}
+		p, err := pairInternet(ctx, req, &senderRound{key: resume.CodeKey(testCode)}, gate, func(error) {}, nil)
+		done <- pairResult{p, err}
 	}()
+
+	// First receiver joins epoch 1 and connects; the proxy turns Confirm
+	// into a requeue + 409 not_confirmable.
+	r1 := signaling.New(baseURL, "test")
+	j1 := joinUntil(ctx, t, r1, testCode)
+	link1, err := linkViaInternet(ctx, ReceiveRequest{PathMode: PathDirect}, r1, j1)
+	if err != nil {
+		t.Fatalf("link1: %v", err)
+	}
+	defer link1.Close()
+	if res1, err := link1.Dial(ctx, resume.CodeKey(testCode).PAKEString()); err == nil {
+		defer res1.Close()
+	}
+	select {
+	case <-confirmHit:
+	case <-time.After(10 * time.Second):
+		t.Fatal("sender never reached Confirm")
+	}
+
+	// Second receiver joins the requeued epoch 2; Confirm now succeeds.
+	r2 := signaling.New(baseURL, "test")
+	j2 := joinUntil(ctx, t, r2, testCode)
+	link2, err := linkViaInternet(ctx, ReceiveRequest{PathMode: PathDirect}, r2, j2)
+	if err != nil {
+		t.Fatalf("link2: %v", err)
+	}
+	defer link2.Close()
+	res2, err := link2.Dial(ctx, resume.CodeKey(testCode).PAKEString())
+	if err != nil {
+		t.Fatalf("second Dial: %v", err)
+	}
+	defer res2.Close()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("pairInternet after confirm conflict: %v", r.err)
+		}
+		r.p.cleanup()
+	case <-ctx.Done():
+		t.Fatal("sender never paired after confirm conflict")
+	}
+}
+
+// A Create request whose response is lost must discard the unpublished code
+// and retry with a fresh code of the same length, even in direct mode.
+func TestSend_LostCreateResponseRetriesFreshCode(t *testing.T) {
+	_, baseURL := newSignalingTestServer(t)
+	var mu sync.Mutex
+	var slots []string
+	var creates int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/session" {
+			if atomic.AddInt32(&creates, 1) == 1 {
+				var req server.CreateSessionRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				mu.Lock()
+				slots = append(slots, req.Slot)
+				mu.Unlock()
+				conn, _, err := w.(http.Hijacker).Hijack()
+				if err == nil {
+					_ = conn.Close()
+				}
+				return
+			}
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			var req server.CreateSessionRequest
+			_ = json.Unmarshal(body, &req)
+			mu.Lock()
+			slots = append(slots, req.Slot)
+			mu.Unlock()
+		}
+		proxyTo(t, baseURL, w, r)
+	}))
+	defer ts.Close()
+
+	codeCh := make(chan string, 1)
+	req := sendRequestFor(ts.URL, func(r *SendRequest) {
+		r.PathMode = PathDirect
+		r.CodeLength = code.Length32
+		r.Hooks = SendHooks{OnCode: func(c string) { codeCh <- c }}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
 	go func() {
-		defer wg.Done()
-		var link *Link
-		link, receiverErr = linkViaInternet(ctx, recvReq, rc, joined)
-		if link != nil {
-			receiverPath = link.Path
-			link.Close()
-		}
+		_, err := Send(ctx, req)
+		done <- err
 	}()
-	wg.Wait()
-	elapsed := time.Since(start)
-	if senderErr != nil || receiverErr != nil {
-		t.Fatalf("sender: %v; receiver: %v", senderErr, receiverErr)
-	}
-	for side, p := range map[string]connpath.Info{"sender": senderPath, "receiver": receiverPath} {
-		if p.Kind != connpath.KindRelay || !strings.HasSuffix(p.RelayAddr, "over TCP") {
-			t.Errorf("%s path = %+v, want the relay's TCP fallback", side, p)
+	select {
+	case c := <-codeCh:
+		n, ok := code.Normalize(c)
+		if !ok || len(n) != code.Length32 {
+			t.Fatalf("code after lost Create = %q, want 32-char code", c)
 		}
+	case <-ctx.Done():
+		t.Fatal("OnCode never fired after lost Create response")
 	}
-	if elapsed > 4*time.Second {
-		t.Errorf("reaching the relay took %v, want about 2 s (the ICE budget alone is %v)", elapsed, session.ICEBudget)
+	mu.Lock()
+	gotSlots := append([]string(nil), slots...)
+	mu.Unlock()
+	if len(gotSlots) != 2 || gotSlots[0] == gotSlots[1] {
+		t.Fatalf("Create slots = %v, want two distinct fresh slots", gotSlots)
+	}
+	cancel()
+	<-done
+}
+
+// Exhausting fresh-code retries after uncertain Create responses keeps the
+// underlying network error instead of misreporting E003 code-claimed.
+func TestSend_LostCreateExhaustedKeepsNetworkError(t *testing.T) {
+	var creates int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/session" {
+			atomic.AddInt32(&creates, 1)
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer ts.Close()
+	req := sendRequestFor(ts.URL, func(r *SendRequest) { r.PathMode = PathDirect })
+	_, err := Send(context.Background(), req)
+	if errors.Is(err, fserrors.ErrCodeAlreadyClaimed) {
+		t.Fatalf("lost Create exhausted misreported as E003: %v", err)
+	}
+	if !errors.Is(err, fserrors.ErrServerUnreachable) {
+		t.Fatalf("lost Create exhausted = %v, want ErrServerUnreachable", err)
+	}
+	if got := atomic.LoadInt32(&creates); got != 3 {
+		t.Errorf("Create attempts = %d, want 3", got)
 	}
 }

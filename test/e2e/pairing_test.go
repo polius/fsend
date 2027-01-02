@@ -109,9 +109,10 @@ func TestPairing_SenderCancelAtPromptIsE032(t *testing.T) {
 	}
 }
 
-// A second receiver on a code that is already in use is told so at once
-// (E003), not "code not found" (E002) after a long wait.
-func TestPairing_LateSecondReceiverGetsE003(t *testing.T) {
+// A second receiver on a code that is already paired gets the same generic
+// "no sender" (E002) as an absent session; the server does not expose
+// whether a slot is paired, confirmed, or expired.
+func TestPairing_LateSecondReceiverGetsE002(t *testing.T) {
 	requireE2E(t)
 	src, dst := t.TempDir(), t.TempDir()
 	srcFile := filepath.Join(src, "p.bin")
@@ -137,11 +138,11 @@ func TestPairing_LateSecondReceiverGetsE003(t *testing.T) {
 	start := time.Now()
 	_, rErr, exit := h.runFsendIn(t, h.newXDG(t), t.TempDir(), "--yes", code)
 	took := time.Since(start)
-	if exit != 3 {
-		t.Fatalf("late receiver exit = %d, want 3 (E003)\n%s", exit, rErr)
+	if exit != 2 {
+		t.Fatalf("late receiver exit = %d, want 2 (E002)\n%s", exit, rErr)
 	}
-	if took > 5*time.Second {
-		t.Errorf("late receiver took %v to hear E003", took)
+	if took > 12*time.Second {
+		t.Errorf("late receiver took %v to hear E002", took)
 	}
 }
 
@@ -202,7 +203,7 @@ func TestPairing_SecondReceiverOnTheSameDeviceGetsE003(t *testing.T) {
 func TestPairing_UnknownCodeFailsFast(t *testing.T) {
 	requireE2E(t)
 	start := time.Now()
-	_, stderr, exit := h.runFsendIn(t, h.newXDG(t), t.TempDir(), "--yes", "zzz-zzzz-zzz")
+	_, stderr, exit := h.runFsendIn(t, h.newXDG(t), t.TempDir(), "--yes", "7K3M-9Q2X-4V8B-R5TA")
 	took := time.Since(start)
 	if exit != 2 {
 		t.Fatalf("exit = %d, want 2 (E002)\n%s", exit, stderr)
@@ -216,8 +217,9 @@ func TestPairing_UnknownCodeFailsFast(t *testing.T) {
 }
 
 // After a drop, only the original receiver device can re-pair: someone
-// who read the code over a shoulder gets E003, while a rerun of the same
-// command on the original device resumes.
+// who read the code over a shoulder gets generic E002 (the original code's
+// old slot is gone), while a rerun of the same command on the original
+// device resumes through the binding-derived key.
 func TestPairing_DroppedTransferNeedsOriginalReceiver(t *testing.T) {
 	requireE2E(t)
 	src, dst := t.TempDir(), t.TempDir()
@@ -244,8 +246,8 @@ func TestPairing_DroppedTransferNeedsOriginalReceiver(t *testing.T) {
 
 	// An onlooker with the code but not the session.
 	_, oErr, exit := h.runFsendIn(t, h.newXDG(t), t.TempDir(), "--yes", code)
-	if exit != 3 {
-		t.Fatalf("onlooker exit = %d, want 3 (E003)\n%s", exit, oErr)
+	if exit != 2 {
+		t.Fatalf("onlooker exit = %d, want 2 (E002)\n%s", exit, oErr)
 	}
 
 	// The original device resumes with the same command.

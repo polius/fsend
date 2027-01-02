@@ -246,7 +246,14 @@ func TestHeadlessLocalOnly(t *testing.T) {
 		})
 		sendErr <- err
 	}()
-	code := <-codeCh
+	var code string
+	select {
+	case code = <-codeCh:
+	case err := <-sendErr:
+		t.Fatalf("Send local-only ended before a code: %v", err)
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for the local-only code")
+	}
 	res, err := fsend.Receive(ctx, fsend.ReceiveOptions{
 		Code:      code,
 		TargetDir: dstDir,

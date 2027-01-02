@@ -22,7 +22,6 @@ import (
 	"github.com/polius/fsend/internal/quicconn"
 	"github.com/polius/fsend/internal/resume"
 	"github.com/polius/fsend/internal/retry"
-	"github.com/polius/fsend/internal/server"
 	"github.com/polius/fsend/internal/session"
 	"github.com/polius/fsend/internal/signaling"
 	"github.com/polius/fsend/internal/wire"
@@ -88,9 +87,12 @@ type SendRequest struct {
 	Debugf       func(format string, args ...any)
 	Hooks        SendHooks
 	DisableLAN   bool
+	CodeLength   int
 }
 
 // SendHooks are behavior callbacks. They do not know about terminal UI.
+// OnCode and OnWaiting may be called from different goroutines; adapters
+// must synchronize shared UI state.
 type SendHooks struct {
 	OnCode        func(code string)
 	OnWaiting     func(kind WaitKind, remaining time.Duration)
@@ -112,7 +114,7 @@ type senderSession struct {
 	mu      sync.Mutex
 	key     resume.Key
 	resumed bool
-	budget  *session.Budget
+	budget  *session.PasswordBudget
 }
 
 func (s *senderSession) current() (resume.Key, bool) {
@@ -131,17 +133,18 @@ func (s *senderSession) paired(binding []byte) resume.Key {
 	return s.key
 }
 
-type senderRound struct {
-	key    resume.Key
-	resume bool
-	paired bool
-	mu     sync.Mutex
+func (s *senderSession) resetFreshCode(codeStr string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.resumed {
+		return
+	}
+	s.key = resume.CodeKey(codeStr)
+	s.budget = session.NewPasswordBudget()
 }
 
-func (r *senderRound) consumeCode() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.paired && !r.resume
+type senderRound struct {
+	key resume.Key
 }
 
 type lanPairing struct {
@@ -187,25 +190,68 @@ func durationOr(v, def time.Duration) time.Duration {
 	return v
 }
 
+// freshCodeError tells Send to discard an unpublished code after a Create
+// conflict or uncertain outcome and retry with a fresh code of the same
+// length, preserving the underlying cause for the final error.
+type freshCodeError struct{ cause error }
+
+func (e *freshCodeError) Error() string {
+	if e.cause != nil {
+		return "fresh code required: " + e.cause.Error()
+	}
+	return "fresh code required"
+}
+
+func (e *freshCodeError) Unwrap() error { return e.cause }
+
+func newFreshCodeError(cause error) error { return &freshCodeError{cause: cause} }
+
+func sessionGone(err error) bool {
+	return errors.Is(err, fserrors.ErrCodeNotFound) || errors.Is(err, fserrors.ErrSessionExpired)
+}
+
 // Send runs the complete pairing and transfer-retry policy.
 func Send(ctx context.Context, req SendRequest) (*SendResult, error) {
 	hooks := req.Hooks
-	shareCode, err := code.Generate()
+	codeLength := req.CodeLength
+	if codeLength == 0 {
+		codeLength = code.DefaultLength
+	}
+	if !code.ValidLength(codeLength) {
+		return nil, code.ErrInvalidLength
+	}
+	shareCode, err := code.Generate(codeLength)
 	if err != nil {
 		return nil, fmt.Errorf("generating code: %w", err)
 	}
-	if hooks.OnCode != nil {
-		hooks.OnCode(shareCode)
-	}
-	sess := &senderSession{key: resume.CodeKey(shareCode), budget: session.NewBudget(shareCode)}
+	sess := &senderSession{key: resume.CodeKey(shareCode), budget: session.NewPasswordBudget()}
 	var lastPath connpath.Info
 	var transferDropped bool
+	const freshCodeAttempts = 3
+	freshTries := 1
 	for {
 		path, err := runSendRound(ctx, req, hooks, sess)
 		if path != (connpath.Info{}) {
 			lastPath = path
 		}
-		if ctx.Err() == nil && sess.budget.Failures() >= session.MaxPairAuthFailures {
+		var freshErr *freshCodeError
+		if ctx.Err() == nil && errors.As(err, &freshErr) {
+			if freshTries < freshCodeAttempts {
+				freshTries++
+				shareCode, err = code.Generate(codeLength)
+				if err != nil {
+					return nil, fmt.Errorf("generating code: %w", err)
+				}
+				sess.resetFreshCode(shareCode)
+				continue
+			}
+			if errors.Is(freshErr.cause, fserrors.ErrCodeAlreadyClaimed) {
+				err = fserrors.ErrCodeAlreadyClaimed
+			} else {
+				err = freshErr.cause
+			}
+		}
+		if ctx.Err() == nil && sess.budget.Failures() >= session.MaxPasswordFailures {
 			return nil, fserrors.ErrTooManyPairingFailures
 		}
 		if ctx.Err() == nil && (errors.Is(err, fserrors.ErrWrongPassword) || errors.Is(err, fserrors.ErrPasswordRequired)) {
@@ -220,12 +266,84 @@ func Send(ctx context.Context, req SendRequest) (*SendResult, error) {
 			if transferDropped && errors.Is(err, fserrors.ErrServerUnreachable) {
 				return nil, fmt.Errorf("%w: %v", fserrors.ErrTransientFailure, err)
 			}
-			return &SendResult{Code: shareCode, Path: lastPath}, err
+			return &SendResult{Code: code.Format(shareCode), Path: lastPath}, err
 		}
 		transferDropped = true
 		if hooks.OnNotice != nil {
 			hooks.OnNotice(Notice{Kind: NoticeDrop, Err: err, ReceiverClose: isReceiverClose(err)})
 		}
+	}
+}
+
+// codeGate controls when the share code may be published: after server
+// Create returned 2xx, when LAN pairing wins, or on LAN when the server path
+// is unavailable/disabled.
+type codeGate struct {
+	mu         sync.Mutex
+	code       string
+	onCode     func(string)
+	serverDown bool
+	lanReady   bool
+	published  bool
+}
+
+func newCodeGate(codeStr string, onCode func(string), serverUnavailable bool) *codeGate {
+	if onCode == nil {
+		return nil
+	}
+	return &codeGate{code: codeStr, onCode: onCode, serverDown: serverUnavailable}
+}
+
+func (g *codeGate) publish() {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	cb := g.onCode
+	codeStr := g.code
+	publish := !g.published && codeStr != ""
+	if publish {
+		g.published = true
+	}
+	g.mu.Unlock()
+	if publish && cb != nil {
+		cb(codeStr)
+	}
+}
+
+func (g *codeGate) serverReady() { g.publish() }
+
+func (g *codeGate) serverUnavailable() {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	g.serverDown = true
+	publish := g.lanReady && !g.published
+	codeStr, cb := g.code, g.onCode
+	if publish {
+		g.published = true
+	}
+	g.mu.Unlock()
+	if publish && cb != nil {
+		cb(codeStr)
+	}
+}
+
+func (g *codeGate) markLANReady() {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	g.lanReady = true
+	publish := g.serverDown && !g.published
+	codeStr, cb := g.code, g.onCode
+	if publish {
+		g.published = true
+	}
+	g.mu.Unlock()
+	if publish && cb != nil {
+		cb(codeStr)
 	}
 }
 
@@ -286,9 +404,9 @@ func runSendRound(ctx context.Context, req SendRequest, hooks SendHooks, sess *s
 	pairCtx, cancelPair := context.WithCancel(ctx)
 	defer cancelPair()
 
-	charge := func() bool { return sess.budget.FailPassword() }
+	charge := func() bool { return sess.budget.Fail() }
 	key, resumed := sess.current()
-	roundInfo := &senderRound{key: key, resume: resumed}
+	roundInfo := &senderRound{key: key}
 
 	lanCh := make(chan pairOutcome, 1)
 	serverCh := make(chan pairOutcome, 1)
@@ -297,9 +415,14 @@ func runSendRound(ctx context.Context, req SendRequest, hooks SendHooks, sess *s
 
 	lanDisabled := req.PathMode == PathDirect || req.PathMode == PathRelay || (req.DisableLAN && req.PathMode != PathLocal)
 	serverDisabled := req.PathMode == PathLocal
+	gateCode := ""
+	if !resumed {
+		gateCode = key.Code
+	}
+	gate := newCodeGate(gateCode, hooks.OnCode, serverDisabled)
 	if !lanDisabled {
 		go func() {
-			p, err := pairLAN(pairCtx, key, sess.budget, req)
+			p, err := pairLAN(pairCtx, key, req, gate)
 			lanCh <- pairOutcome{lan: p, err: err}
 		}()
 	}
@@ -320,7 +443,7 @@ func runSendRound(ctx context.Context, req SendRequest, hooks SendHooks, sess *s
 				default:
 				}
 			}
-			p, err := pairInternet(pairCtx, req, roundInfo, sess.budget, onDown, onVanished)
+			p, err := pairInternet(pairCtx, req, roundInfo, gate, onDown, onVanished)
 			serverCh <- pairOutcome{server: p, err: err}
 		}()
 	}
@@ -372,6 +495,7 @@ func runSendRound(ctx context.Context, req SendRequest, hooks SendHooks, sess *s
 		if req.Debugf != nil {
 			req.Debugf("server pairing failed: %v", err)
 		}
+		gate.serverUnavailable()
 		if serverDownErr != nil || lanDisabled {
 			serverDownErr = err
 			return
@@ -444,7 +568,14 @@ func runSendRound(ctx context.Context, req SendRequest, hooks SendHooks, sess *s
 			if errors.Is(serverErr, context.Canceled) {
 				continue
 			}
-			if errors.Is(serverErr, fserrors.ErrTooManyPairingFailures) || errors.Is(serverErr, errPairedGone) {
+			var freshErr *freshCodeError
+			if errors.As(serverErr, &freshErr) {
+				return abort(serverErr)
+			}
+			if !resumed && errors.Is(serverErr, fserrors.ErrCodeAlreadyClaimed) {
+				return abort(newFreshCodeError(serverErr))
+			}
+			if errors.Is(serverErr, fserrors.ErrTooManyPairingFailures) {
 				return abort(serverErr)
 			}
 			noticeServerDown(serverErr)
@@ -454,11 +585,11 @@ func runSendRound(ctx context.Context, req SendRequest, hooks SendHooks, sess *s
 		return connpath.Info{}, pickFinalSendError(lanErr, serverErr)
 	}
 
-	roundInfo.mu.Lock()
-	roundInfo.paired = true
-	roundInfo.mu.Unlock()
 	newKey := sess.paired(winner.firstRes().Streams.Binding)
-	winner.listener().SetSecret(newKey.Secret)
+	winner.listener().SetSecret(newKey.PAKEString())
+	// If the LAN path won before Create returned 2xx, the code was never
+	// published; publish now that pairing is established so OnCode fires once.
+	gate.publish()
 
 	cancelPair()
 	var loserDone sync.WaitGroup
@@ -481,7 +612,7 @@ func runSendRound(ctx context.Context, req SendRequest, hooks SendHooks, sess *s
 		err := runTransferLoop(ctx, req, hooks, pathInfo, winner.lan.firstRes, func(ctx context.Context) (*quicconn.AcceptResult, error) {
 			acceptCtx, cancel := context.WithTimeout(ctx, DefaultReacceptTimeout)
 			defer cancel()
-			res, err := session.AcceptCounting(acceptCtx, winner.lan.listener, "", nil)
+			res, err := session.AcceptCounting(acceptCtx, winner.lan.listener)
 			if err != nil {
 				return nil, fmt.Errorf("QUIC accept: %w", err)
 			}
@@ -496,7 +627,7 @@ func runSendRound(ctx context.Context, req SendRequest, hooks SendHooks, sess *s
 	err := runTransferLoop(ctx, req, hooks, pathInfo, winner.server.firstRes, func(ctx context.Context) (*quicconn.AcceptResult, error) {
 		acceptCtx, cancel := context.WithTimeout(ctx, DefaultReacceptTimeout)
 		defer cancel()
-		res, err := session.AcceptCounting(acceptCtx, winner.server.listener, "", nil)
+		res, err := session.AcceptCounting(acceptCtx, winner.server.listener)
 		if err != nil {
 			return nil, fmt.Errorf("QUIC accept: %w", err)
 		}
@@ -575,21 +706,26 @@ func ListenLANWithRetry(ctx context.Context, port int, secret string) (*quicconn
 	}
 }
 
-func pairLAN(ctx context.Context, key resume.Key, budget *session.Budget, req SendRequest) (*lanPairing, error) {
-	epoch := code.Epoch(time.Now())
-	port := landisc.PortForCode(key.Rendezvous, epoch)
-	ln, err := ListenLANWithRetry(ctx, port, key.Secret)
+func pairLAN(ctx context.Context, key resume.Key, req SendRequest, gate *codeGate) (*lanPairing, error) {
+	master := key.Master()
+	if len(master) != 32 {
+		return nil, fmt.Errorf("%w: invalid pairing key", fserrors.ErrLANListenerFailed)
+	}
+	port := landisc.PortForMaster(master)
+	secret := key.PAKEString()
+	ln, err := ListenLANWithRetry(ctx, port, secret)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", fserrors.ErrLANListenerFailed, err)
 	}
-	mdnsConn, err := landisc.Announce(key.Rendezvous, epoch, nil)
+	mdnsConn, err := landisc.Announce(master, nil)
 	if err != nil {
 		_ = ln.Close()
 		return nil, fmt.Errorf("%w: mDNS announce: %v", fserrors.ErrLANListenerFailed, err)
 	}
+	gate.markLANReady()
 	var once sync.Once
 	stop := func() { once.Do(func() { landisc.StopAnnounce(mdnsConn) }) }
-	res, err := session.AcceptCounting(ctx, ln, key.Secret, budget)
+	res, err := session.AcceptCounting(ctx, ln)
 	stop()
 	if err != nil {
 		_ = ln.Close()
@@ -605,97 +741,150 @@ func pairLAN(ctx context.Context, key resume.Key, budget *session.Budget, req Se
 	}, nil
 }
 
-const maxVanishedReceivers = 3
-
-var errPairedGone = fmt.Errorf("%w: the receiver paired but the connection could not be established", fserrors.ErrConnectFailed)
-
-func pairInternet(ctx context.Context, req SendRequest, round *senderRound, budget *session.Budget, onDown func(error), onVanished func()) (*internetPairing, error) {
+func pairInternet(ctx context.Context, req SendRequest, round *senderRound, gate *codeGate, onDown func(error), onVanished func()) (*internetPairing, error) {
 	client, err := req.NewSignaling()
 	if err != nil {
 		return nil, err
 	}
-	round.mu.Lock()
 	key := round.key
-	round.mu.Unlock()
-	vanished := 0
-	waitAgain := func() bool {
-		if ctx.Err() != nil || vanished >= maxVanishedReceivers {
-			return false
-		}
-		vanished++
-		if onVanished != nil {
-			onVanished()
-		}
-		return true
-	}
-	for {
-		created, err := session.CreateWithRetry(ctx, client, key.Rendezvous, session.CreateOptions{
+	var created *signaling.CreateResult
+	create := func() error {
+		c, err := session.CreateWithRetry(ctx, client, key, session.CreateOptions{
 			RetryTransient: onDown != nil,
+			RetryConflict:  key.IsResume(),
 			OnDown:         onDown,
 			MaxDelay:       durationOr(req.Timing.ServerRetryMax, defaultServerRetryMax),
 		})
 		if err != nil {
-			return nil, err
-		}
-		endSession := func() {
-			cctx, cancel := context.WithTimeout(context.Background(), defaultSessionDeleteTimeout)
-			defer cancel()
-			if round.consumeCode() {
-				_ = client.Consume(cctx, created.SessionID, created.RoleToken)
-			} else {
-				_ = client.Delete(cctx, created.SessionID, created.RoleToken)
+			if !key.IsResume() && errors.Is(err, signaling.ErrCreateOutcomeUnknown) {
+				return newFreshCodeError(err)
 			}
+			return err
 		}
-		waitResp, err := session.WaitForReceiver(ctx, client, created.Code, session.WaitOptions{
+		created = c
+		if !key.IsResume() {
+			gate.serverReady()
+		}
+		return nil
+	}
+	if err := create(); err != nil {
+		return nil, err
+	}
+	endSession := func() {
+		cctx, cancel := context.WithTimeout(context.Background(), defaultSessionDeleteTimeout)
+		defer cancel()
+		_ = client.Delete(cctx, created.SessionID, created.SenderToken)
+	}
+	release := func(epoch uint64) error {
+		cctx, cancel := context.WithTimeout(context.Background(), defaultSessionDeleteTimeout)
+		defer cancel()
+		return client.Release(cctx, created.SessionID, created.SenderToken, epoch)
+	}
+	recreate := func() error {
+		endSession()
+		return create()
+	}
+	for {
+		waitResp, err := session.WaitForReceiver(ctx, client, created.SessionID, created.SenderToken, created.Identity, session.WaitOptions{
 			RetryStep: durationOr(req.Timing.WaitRetryStep, defaultWaitRetryStep),
 			MaxDelay:  durationOr(req.Timing.ServerRetryMax, defaultServerRetryMax),
 			OnDown:    onDown,
 		})
 		if errors.Is(err, fserrors.ErrSessionExpired) && ctx.Err() == nil {
+			if err := recreate(); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		if err != nil {
 			endSession()
 			return nil, err
 		}
-		pc, pathInfo, err := establishInternetDataPath(ctx, req, client, created, waitResp)
+		epoch := waitResp.Epoch
+		channel := session.NewSignalChannel(client, created.SessionID, created.SenderToken, epoch, "sender", created.Identity)
+		dataCtx, cancelData := context.WithTimeout(ctx, defaultTentativeConfirmBudget)
+		pc, pathInfo, err := establishInternetDataPath(dataCtx, req, client, created, waitResp, channel)
 		if err == nil {
 			pc = wrapPC(pc)
 		}
 		if err != nil {
+			cancelData()
 			if errors.Is(err, fserrors.ErrRelayBudgetExhausted) {
+				endSession()
 				return nil, err
 			}
-			endSession()
-			if waitAgain() {
+			relErr := release(epoch)
+			if sessionGone(relErr) && ctx.Err() == nil {
+				if err := recreate(); err != nil {
+					return nil, err
+				}
 				continue
 			}
-			if ctx.Err() == nil {
-				err = fmt.Errorf("%w: %v", errPairedGone, err)
+			if ctx.Err() != nil {
+				endSession()
+				return nil, ctx.Err()
 			}
-			return nil, err
+			if onVanished != nil {
+				onVanished()
+			}
+			continue
 		}
-		acceptCtx, cancelAccept := context.WithTimeout(ctx, defaultFirstAcceptTimeout)
+		acceptCtx, cancelAccept := context.WithTimeout(dataCtx, defaultFirstAcceptTimeout)
 		watched := make(chan struct{})
 		go func() {
 			defer close(watched)
 			watchSessionGone(acceptCtx, client, created, cancelAccept, req)
 		}()
-		ln, res, teardown, err := session.AcceptSenderQUIC(acceptCtx, pc, key.Secret, budget)
+		ln, res, teardown, err := session.AcceptSenderQUIC(acceptCtx, pc, key.PAKEString())
 		cancelAccept()
 		<-watched
 		if err != nil {
-			endSession()
-			if errors.Is(err, fserrors.ErrTooManyPairingFailures) || errors.Is(err, fserrors.ErrPeerAuthFailed) {
-				return nil, err
-			}
-			if waitAgain() {
+			cancelData()
+			_ = pc.Close()
+			relErr := release(epoch)
+			if sessionGone(relErr) && ctx.Err() == nil {
+				if err := recreate(); err != nil {
+					return nil, err
+				}
 				continue
 			}
-			if ctx.Err() == nil {
-				err = fmt.Errorf("%w: %v", errPairedGone, err)
+			if ctx.Err() != nil {
+				endSession()
+				return nil, ctx.Err()
 			}
-			return nil, err
+			if onVanished != nil {
+				onVanished()
+			}
+			continue
+		}
+		cctx, cancel := context.WithTimeout(context.Background(), defaultSessionDeleteTimeout)
+		confirmErr := client.Confirm(cctx, created.SessionID, created.SenderToken, epoch)
+		cancel()
+		cancelData()
+		if confirmErr != nil {
+			teardown()
+			switch {
+			case errors.Is(confirmErr, fserrors.ErrSessionConflict):
+				// The server requeued/changed epoch while we were finishing
+				// the handshake; keep waiting for the next Join instead of
+				// discarding the session or treating it as a code conflict.
+				if onVanished != nil {
+					onVanished()
+				}
+				continue
+			case errors.Is(confirmErr, fserrors.ErrSessionExpired):
+				if ctx.Err() != nil {
+					endSession()
+					return nil, ctx.Err()
+				}
+				if err := recreate(); err != nil {
+					return nil, err
+				}
+				continue
+			default:
+				endSession()
+				return nil, confirmErr
+			}
 		}
 		return &internetPairing{
 			listener:  ln,
@@ -703,7 +892,7 @@ func pairInternet(ctx context.Context, req SendRequest, round *senderRound, budg
 			pathInfo:  pathInfo,
 			sigClient: client,
 			sessionID: created.SessionID,
-			roleToken: created.RoleToken,
+			roleToken: created.SenderToken,
 			cleanup: func() {
 				teardown()
 				endSession()
@@ -724,9 +913,9 @@ func watchSessionGone(ctx context.Context, client *signaling.Client, created *si
 		case <-t.C:
 		}
 		rctx, rcancel := context.WithTimeout(ctx, defaultSessionDeleteTimeout)
-		_, err := client.PullCandidates(rctx, created.SessionID, created.RoleToken, 1<<30)
+		_, err := client.PullSignals(rctx, created.SessionID, created.SenderToken, ^uint64(0))
 		rcancel()
-		if !errors.Is(err, fserrors.ErrCodeNotFound) {
+		if !sessionGone(err) {
 			continue
 		}
 		select {
@@ -775,22 +964,22 @@ func (p *relayPrep) discard() {
 	}()
 }
 
-func establishInternetDataPath(ctx context.Context, req SendRequest, client *signaling.Client, created *signaling.CreateResult, waitResp *server.WaitResponse) (net.PacketConn, connpath.Info, error) {
+func establishInternetDataPath(ctx context.Context, req SendRequest, client *signaling.Client, created *signaling.CreateResult, waitResp *signaling.WaitResult, channel *session.SignalChannel) (net.PacketConn, connpath.Info, error) {
 	if req.PathMode == PathRelay {
-		session.PublishPathChoice(ctx, client, created.SessionID, created.RoleToken, session.PathChoiceRelay)
-		return session.AllocateAndDialRelay(ctx, client, created.SessionID, created.RoleToken, session.DefaultRelayOptions())
+		session.PublishPathChoice(ctx, channel, session.PathChoiceRelay)
+		return session.AllocateAndDialRelay(ctx, client, created.SessionID, created.SenderToken, session.DefaultRelayOptions())
 	}
-	stun := stunAddrForICE(ctx, client, created.RelayAddr, created.SessionID, created.RoleToken)
+	stun := stunAddrForICE(ctx, client, created.RelayAddr, created.SessionID, created.SenderToken)
 	var prep *relayPrep
 	if req.PathMode != PathDirect && !created.RelayForwardingDisabled {
-		prep = prepareRelay(ctx, client, created.SessionID, created.RoleToken)
+		prep = prepareRelay(ctx, client, created.SessionID, created.SenderToken)
 	}
-	conn, pathInfo, err := session.ICE(ctx, client, created.SessionID, created.RoleToken, session.ICEOptions{
+	conn, pathInfo, err := session.ICE(ctx, channel, session.ICEOptions{
 		Connection: iceconn.Options{
-			LocalUfrag:  created.IceCredentials.Ufrag,
-			LocalPwd:    created.IceCredentials.Pwd,
-			RemoteUfrag: waitResp.PeerIceCredentials.Ufrag,
-			RemotePwd:   waitResp.PeerIceCredentials.Pwd,
+			LocalUfrag:  created.LocalICE.Ufrag,
+			LocalPwd:    created.LocalICE.Pwd,
+			RemoteUfrag: waitResp.PeerICE.Ufrag,
+			RemotePwd:   waitResp.PeerICE.Pwd,
 			STUNAddr:    stun,
 		},
 		Controlling: true,

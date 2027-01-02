@@ -18,7 +18,7 @@ import (
 // note that says so, never a guess.
 
 // The listener's port range: a sender binds one port of it, derived from
-// the code (landisc.PortForCode), for both UDP and TCP.
+// the code (landisc.PortForMaster), for both UDP and TCP.
 const (
 	lanPortFirst = 50000
 	lanPortLast  = 50999

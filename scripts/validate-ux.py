@@ -110,6 +110,10 @@ PROMPT = re.compile(r'\[(?:Y/n|y/N|s/R|K\]eep both)|(?:Enter the password the se
                     r'Press Enter to use it, or type your own|Code from the sender|'
                     r'Wrong password — try again \(\d/\d\)): ')
 
+# Displayed v5 code: 16 Crockford chars in hyphenated groups, optionally 32.
+CODE_RE = r'((?:[0-9A-HJKMNP-TV-Z]{4}-){3}[0-9A-HJKMNP-TV-Z]{4}(?:-(?:[0-9A-HJKMNP-TV-Z]{4}-){3}[0-9A-HJKMNP-TV-Z]{4})?)\b'
+CODE_FULL = r'(?:[0-9A-HJKMNP-TV-Z]{4}-){3}[0-9A-HJKMNP-TV-Z]{4}(?:-(?:[0-9A-HJKMNP-TV-Z]{4}-){3}[0-9A-HJKMNP-TV-Z]{4})?'
+
 
 def cols_of(text):
     """Display columns of text: East Asian Wide/Fullwidth characters take
@@ -705,7 +709,7 @@ def pair(sc, d, sender_args, recv_args, recv_feed, sender_runtime=40, env=None, 
     """Concurrent sender (pty) + receiver (pty). Returns (sender, receiver)."""
     snd = PtyRun([H.bin] + sender_args, d, runtime=sender_runtime, env=env, cols=cols, bg=bg)
     snd.start()
-    m = snd.wait_for(r'([a-z]{3}-[a-z]{4}-[a-z]{3})\b')
+    m = snd.wait_for(CODE_RE)
     if not m:
         snd.stop()
         RESULTS.append((sc, 'sender produced no code', 'TIMEOUT', False))
@@ -726,8 +730,8 @@ def s1_single_file():
     d = fresh('s1')
     snd, rcv = pair(s, d, ['small.txt'], ['--out', 'recv_out'], [(4.0, b'y\n')])
     sp, rv = snd.text, rcv.text if rcv else ''
-    m = re.search(r'([a-z]{3}-[a-z]{4}-[a-z]{3})\b', sp)
-    code = m.group(1) if m else 'zzz-zzzz-zzz'
+    m = re.search(CODE_RE, sp)
+    code = m.group(1) if m else '0000-0000-0000-0000'
     check(s, 'arrow accent', sp, 'Sending', '→', ORANGE)
     check(s, 'subject bold default', sp, 'Sending', 'small.txt', DEFAULT, True)
     check(s, 'size detail faint', sp, '1 file', '1 file · 52 B', DEFAULT, False, True)
@@ -844,7 +848,7 @@ def s4_password():
         snd.stop()
         return
     pw = m.group(1)
-    code_m = snd.wait_for(r'([a-z]{3}-[a-z]{4}-[a-z]{3})\b')
+    code_m = snd.wait_for(CODE_RE)
     time.sleep(0.5)
     rcv = PtyRun([H.bin, code_m.group(1), '--out', 'recv_out'], d,
                  feed=[(4.0, b'wrongpw\n'), (6.5, (pw + '\n').encode()), (8.5, b'y\n')],
@@ -876,7 +880,7 @@ def s4_password():
     for cols in (80, 40):
         snd = PtyRun([H.bin, 'small.txt', '--password'], d, feed=[(2.0, b'\n')], runtime=30, cols=cols)
         snd.start()
-        code_m = snd.wait_for(r'([a-z]{3}-[a-z]{4}-[a-z]{3})\b')
+        code_m = snd.wait_for(CODE_RE)
         if not code_m:
             snd.stop()
             RESULTS.append((s, f'{cols} cols: sender produced no code', 'TIMEOUT', False))
@@ -888,11 +892,12 @@ def s4_password():
             rcv.start(); rcv.join()
             if i == 1:
                 snd.wait_for(r'They can rerun', timeout=15)  # a loaded runner is slow here
-        snd.wait_for(r'too many failed attempts', timeout=15)
+        snd.wait_for(r'too many wrong password attempts', timeout=15)
         snd.stop()
         has_text(s, f'{cols} cols: wrong-password headline', snd.text, 'still waiting')
         has_text(s, f'{cols} cols: the rerun on a faint line', snd.text, 'They can rerun')
-        has_text(s, f'{cols} cols: the third strike ends the code', snd.text, 'too many failed attempts')
+        glob_ok(s, f'{cols} cols: the third wrong password ends the transfer',
+                re.search(r'too many\s+wrong\s+password\s+attempts', snd.text) is not None, snd.text[-200:])
         if cols == 40:
             has_text(s, '40 cols: rerun command intact on its own row', snd.text,
                      '      fsend ' + code_m.group(1))
@@ -953,25 +958,25 @@ def s7_errors():
     out.start(); out.join()
     check(s, 'cross error glyph', out.text, 'E025', '✗', RED)
     has_text(s, 'sentence leads, code follows', out.text, 'No such file or directory: nope.txt [E025]')
-    # U3: a code typed as three words receives (no sender here: E002).
-    words = PtyRun([H.bin, 'abc', 'defg', 'jkm'], d, runtime=20)
+    # U3: a code typed as four words receives (no sender here: E002).
+    words = PtyRun([H.bin, '7K3M', '9Q2X', '4V8B', 'R5TZ'], d, runtime=20)
     words.start(); words.join()
-    has_text(s, 'three-word code receives', words.text, '[E002]')
-    lacks_text(s, 'three-word code is not three missing files', words.text, 'No such file')
+    has_text(s, 'four-word code receives', words.text, '[E002]')
+    lacks_text(s, 'four-word code is not four missing files', words.text, 'No such file')
     # ... and so it does behind --receive, which used to call it a usage error.
-    forced = PtyRun([H.bin, '--receive', 'abc', 'defg', 'jkm'], d, runtime=20)
+    forced = PtyRun([H.bin, '--receive', '7K3M', '9Q2X', '4V8B', 'R5TZ'], d, runtime=20)
     forced.start(); forced.join()
-    has_text(s, '--receive takes the three words too', forced.text, '[E002]')
-    lacks_text(s, '--receive with three words is not a usage error', forced.text, '[E024]')
-    glob_ok(s, '--receive with three words exits 2 (no sender), not 24', forced.status == 2, f'exit {forced.status}')
-    two = PtyRun([H.bin, '--receive', 'abc', 'defg'], d, runtime=6)
+    has_text(s, '--receive takes the four words too', forced.text, '[E002]')
+    lacks_text(s, '--receive with four words is not a usage error', forced.text, '[E024]')
+    glob_ok(s, '--receive with four words exits 2 (no sender), not 24', forced.status == 2, f'exit {forced.status}')
+    two = PtyRun([H.bin, '--receive', '7K3M', '9Q2X'], d, runtime=6)
     two.start(); two.join()
     has_text(s, '--receive with words that spell no code says what it takes', two.text,
-             '--receive takes one code (abc-defg-jkm, or its three words) [E024]')
+             '--receive takes one code (7K3M-9Q2X-4V8B-R5TZ, or its words) [E024]')
     glob_ok(s, 'that is still a usage error (24)', two.status == 24, f'exit {two.status}')
-    out2 = PtyRun([H.bin, 'abc-defg-jk'], d, runtime=6)
+    out2 = PtyRun([H.bin, '7K3M-9Q2X-4V8B-R5T'], d, runtime=6)
     out2.start(); out2.join()
-    check(s, 'code-typo hint accent', out2.text, 'receive code', 'abc-defg-jkm', ORANGE, True)
+    check(s, 'code-typo hint accent', out2.text, 'receive code', '7K3M-9Q2X-4V8B-R5TZ', ORANGE, True)
     # Usage errors lead with the specific reason, and typos get a "did you mean".
     out3 = PtyRun([H.bin, '--overwirte', 'x'], d, runtime=6)
     out3.start(); out3.join()
@@ -1048,7 +1053,7 @@ def s10_piped():
     glob_ok(s, 'piped stderr has no query or escape', '\x1b' not in err)
     glob_ok(s, 'no Ctrl-C hint in logs', 'Ctrl-C' not in err)
     glob_ok(s, 'piped stdout carries the bare code',
-            re.fullmatch(r'[a-z]{3}-[a-z]{4}-[a-z]{3}\n', out) is not None, repr(out))
+            re.fullmatch(CODE_FULL + r'\n', out) is not None, repr(out))
     # An empty stdin (cron, CI) is not a send: help, exit 0, no code.
     q = H.run_client([], capture_output=True, stdin=subprocess.DEVNULL, timeout=10)
     glob_ok(s, '/dev/null stdin shows help, not a send',
@@ -1084,8 +1089,8 @@ def s11_themes():
                         env={'FSEND_THEME': theme})
         sp, rv = snd.text, rcv.text if rcv else ''
         acc, pri, suc, _, _, _ = tokens(theme)
-        m = re.search(r'([a-z]{3}-[a-z]{4}-[a-z]{3})\b', sp)
-        check(s, f'{theme}: share code accent', sp, None, m.group(1) if m else 'zzz', acc, True)
+        m = re.search(CODE_RE, sp)
+        check(s, f'{theme}: share code accent', sp, None, m.group(1) if m else '0000-0000-0000-0000', acc, True)
         check(s, f'{theme}: prompt ? primary', rv, 'Save to', '?', pri, True)
         check(s, f'{theme}: summary ✓ success', sp, None, '✓', suc)
         glob_ok(s, f'{theme}: declared background skips the query', '\x1b]11;?' not in sp + rv)
@@ -1122,7 +1127,7 @@ def s14_late_arriver():
     d = fresh('s14')
     snd = PtyRun([H.bin, 'myproj'], d, runtime=40)
     snd.start()
-    m = snd.wait_for(r'([a-z]{3}-[a-z]{4}-[a-z]{3})\b')
+    m = snd.wait_for(CODE_RE)
     if not m:
         snd.stop()
         RESULTS.append((s, 'sender produced no code', 'TIMEOUT', False))
@@ -1137,7 +1142,7 @@ def s14_late_arriver():
     lacks_text(s, 'late receiver never sees E099', late.text, 'E099')
     lines = [line_colors(l)[0].strip() for l in split_stream(late.text)]
     errs = [l for l in lines if '[E0' in l]
-    glob_ok(s, 'late receiver gets E003', any('[E003]' in l for l in errs),
+    glob_ok(s, 'late receiver is rejected on this device (E003 local lock)', any('[E003]' in l for l in errs),
             errs[-1] if errs else repr([l for l in lines if l][-1:]))
 
 
@@ -1157,7 +1162,7 @@ def s16_notify():
         d = fresh('s16' + str(want))
         snd = PtyRun([H.bin, 'small.txt'], d, runtime=40, env=env)
         snd.start()
-        m = snd.wait_for(r'([a-z]{3}-[a-z]{4}-[a-z]{3})\b')
+        m = snd.wait_for(CODE_RE)
         if not m:
             snd.stop()
             RESULTS.append((s, 'sender produced no code', 'TIMEOUT', False))
@@ -1225,9 +1230,9 @@ def s19_detected_background():
         p = PtyRun([H.bin, 'small.txt'], d, runtime=4, bg=bg)
         p.start(); p.join()
         acc = tokens(name)[0]
-        m = re.search(r'([a-z]{3}-[a-z]{4}-[a-z]{3})\b', p.text)
+        m = re.search(CODE_RE, p.text)
         check(s, f'{name} answer: accent from the {name} palette', p.text, None,
-              m.group(1) if m else 'zzz', acc, True)
+              m.group(1) if m else '0000-0000-0000-0000', acc, True)
         contrast_ok(s, p.text, name)
         # The query is answered and consumed: nothing of it leaks as text.
         lacks_text(s, f'{name}: no query residue on screen', p.text, '11;rgb')
@@ -1293,7 +1298,7 @@ def s21_cancel_resume():
             f.write(os.urandom(10_000_000))
     snd = PtyRun([H.bin, 'big.bin'], d, runtime=90, cols=80)
     snd.start()
-    m = snd.wait_for(r'([a-z]{3}-[a-z]{4}-[a-z]{3})\b')
+    m = snd.wait_for(CODE_RE)
     if not m:
         snd.stop()
         RESULTS.append((s, 'sender produced no code', 'TIMEOUT', False))
@@ -1368,7 +1373,7 @@ def s22_clipboard():
         d = fresh('s22')
         p = PtyRun([H.bin] + args, d, runtime=4, env=env)
         p.start(); p.join()
-        m = re.search(r'([a-z]{3}-[a-z]{4}-[a-z]{3})\b', p.text)
+        m = re.search(CODE_RE, p.text)
         got = open(sink).read() if os.path.exists(sink) else ''
         tag = 'password send' if '--password=abc' in args else 'plain send'
         if want:
@@ -1394,16 +1399,16 @@ def s23_prompts():
     has_text(s, 'the correction is a neutral line', ask.text, "\n  That isn't a code — codes look like ")
     grid_ok(s, ask.text, 'code prompt')
     # An argument that is both a code and a file.
-    with open(os.path.join(d, 'abc-defg-jkm'), 'w') as f:
+    with open(os.path.join(d, '7K3M-9Q2X-4V8B-R5TZ'), 'w') as f:
         f.write('x')
-    both = PtyRun([H.bin, 'abc-defg-jkm'], d, feed=[(1.5, b'x\n'), (3.0, b'\x04')], runtime=6)
+    both = PtyRun([H.bin, '7K3M-9Q2X-4V8B-R5TZ'], d, feed=[(1.5, b'x\n'), (3.0, b'\x04')], runtime=6)
     both.start(); both.join()
     prompt_ok(s, 'code-or-file prompt behind the ? gutter', both.text, 'Send this file, or receive with this code?')
     has_text(s, 'code-or-file: options two spaces after the question', both.text,
              '? Send this file, or receive with this code?  [s/R] ')
     has_text(s, 'code-or-file: the re-ask hint in column 2', both.text, '\n  Please answer s or r.')
     grid_ok(s, both.text, 'code-or-file')
-    os.remove(os.path.join(d, 'abc-defg-jkm'))
+    os.remove(os.path.join(d, '7K3M-9Q2X-4V8B-R5TZ'))
     # A folder named like a subcommand (R1): a terminal is asked; "s" sends it.
     os.makedirs(os.path.join(d, 'server'), exist_ok=True)
     with open(os.path.join(d, 'server', 'main.go'), 'w') as f:
@@ -1437,7 +1442,7 @@ def s23_prompts():
     # receiver's hidden prompt.
     snd = PtyRun([H.bin, 'small.txt', '--password'], d, feed=[(2.0, b'hunter2\n')], runtime=30)
     snd.start()
-    m = snd.wait_for(r'([a-z]{3}-[a-z]{4}-[a-z]{3})\b')
+    m = snd.wait_for(CODE_RE)
     if not m:
         snd.stop()
         RESULTS.append((s, 'sender produced no code', 'TIMEOUT', False))
@@ -1570,8 +1575,8 @@ def s26_install_hint():
     p.start()
     p.join()
     t = p.text
-    m = re.search(r'([a-z]{3}-[a-z]{4}-[a-z]{3})\b', t)
-    code = m.group(1) if m else 'zzz-zzzz-zzz'
+    m = re.search(CODE_RE, t)
+    code = m.group(1) if m else '0000-0000-0000-0000'
     glob_ok(s, 'code block is present', code in t, code)
     for banned in ('No fsend there yet?', 'curl -fsSL', 'iex "&'):
         lacks_text(s, f'human output omits {banned!r}', t, banned)
@@ -1671,7 +1676,7 @@ def s27_update_notice():
             RESULTS.append((s, f'{label}: no update prompt', 'TIMEOUT', False))
             continue
         snd.type(b'n\n')
-        m = snd.wait_for(r'([a-z]{3}-[a-z]{4}-[a-z]{3})\b', timeout=20)
+        m = snd.wait_for(CODE_RE, timeout=20)
         if not m:
             snd.stop()
             RESULTS.append((s, f'{label}: decline did not continue to a code', 'TIMEOUT', False))
@@ -1738,7 +1743,7 @@ def s28_paused_terminal():
     d = fresh('s28')
     snd = PtyRun([H.bin, 'small.txt'], d, feed=[(1.0, b'\x13'), (14.0, b'\x11')], runtime=30)
     snd.start()
-    m = snd.wait_for(r'([a-z]{3}-[a-z]{4}-[a-z]{3})\b')
+    m = snd.wait_for(CODE_RE)
     if not m:
         snd.stop()
         RESULTS.append((s, 'sender produced no code', 'TIMEOUT', False))
@@ -1892,7 +1897,7 @@ def s32_cli_contracts():
         snd.wait()
     rest = snd.stdout.read()
     glob_ok(s, 'quiet sender prints only the code to stdout',
-            re.fullmatch(r'[a-z]{3}-[a-z]{4}-[a-z]{3}', code) is not None
+            re.fullmatch(CODE_FULL, code) is not None
             and rest == b'' and snd.stderr.read() == b'',
             (code, rest[:80]))
     glob_ok(s, 'quiet receiver is silent and saves the file',
@@ -1923,7 +1928,7 @@ def s33_sanitized_input():
     grid_ok(s, p.text, 'sanitized filename')
     t = os.path.join(H.tmp, 's33-typeahead')
     os.makedirs(t, exist_ok=True)
-    p = PtyRun([H.bin, 'abc-defg-jkm', '--password', '--out', 'out',
+    p = PtyRun([H.bin, '7K3M-9Q2X-4V8B-R5TZ', '--password', '--out', 'out',
                 '--server', 'http://127.0.0.1:9'], t, runtime=8,
                feed=[(0.05, b'hunter2\n')])
     p.start()

@@ -27,10 +27,10 @@ website to sign in, or try another network.
 
 | Code | Meaning | Fix |
 |---|---|---|
-| `E004` | Not a valid code. | Re-type it. Codes use `a–z` without `i`, `l`, `o`. |
-| `E002` | No sender is waiting on it. | Check for typos, or ask the sender to run again. If it says your clock is off, fix the date and time. Also check both sides run a compatible release; 1.22 and later do not pair with older versions ([compatibility](compatibility.md)). |
-| `E003` | Another receiver already used it. | A code works once. Ask the sender for a new one. |
-| `E003`, "already being received on this device" | Another fsend on this device is receiving it. | Wait for it, or stop it and try again. |
+| `E004` | Not a valid code. | Re-type it. Codes are 16 or 32 Crockford characters (`0-9`, `A-Z` without `I`, `L`, `O`, `U`); old 10-letter codes are rejected — if the sender is on an older fsend, run `fsend --update` there. |
+| `E002` | No sender is waiting on it. | Check for typos, or ask the sender to run again. Late receivers on an already-paired/confirmed/expired slot also get `E002`; both sides must run compatible protocol 5 builds ([compatibility](compatibility.md)). |
+| `E003` | Code conflict, or another fsend on this device is already receiving it. | Ask the sender for a new code, or wait for the local receiver to finish. |
+| `E065` | The pairing session changed state (requeued or expired mid-setup). | Retry while the sender is running; otherwise ask for a new code. |
 
 ### No receiver within an hour (`E007`, sender)
 
@@ -38,8 +38,17 @@ Run the send again for a new code.
 
 ### Too old for the server (`E060`)
 
-Run `fsend --update` (or `brew update && brew upgrade polius/tap/fsend`). The other side needs a
-[compatible version](compatibility.md) too.
+The error tells you how this installation updates: `fsend --update` for a
+self-managed install, the Homebrew command for a Homebrew install, or the
+release page for a `.deb`/`.rpm`/`.apk` package. The other side needs a
+[compatible version](compatibility.md) too. (`fsend --update` itself refuses
+a managed install with the right command.)
+
+### The server is too old (`E064`)
+
+Update the server to the protocol 5 release (`docker compose pull && docker
+compose up -d` for the included Compose setup), or switch servers with
+`fsend --connect <host:port>`.
 
 ### Can't reach the other side (`E014`)
 
@@ -86,12 +95,12 @@ The route shows `direct over internet` or `relay over internet` instead of `loca
   as Wi-Fi client isolation (guest networks) or a VPN. Try another
   network or a cable.
 
-### "Stopped: too many failed attempts to connect with this code" (E046)
+### "Stopped: too many wrong password attempts" (E046)
 
-Something tried to connect without the code. Three failed PAKEs end the
-code, whether the attacker came over the local network or the relay. The
-sender stops; run `fsend` again for a fresh code and share it only with
-the receiver. Reconnecting does not reset the count.
+The receiver entered three wrong passwords for this transfer. Run
+`fsend` again for a fresh code and password, and share them only with
+the receiver. Wrong codes do not trigger this cap; they only fail the
+handshake and are bounded by timeouts, requeues, and rate limits.
 
 ## Passwords
 

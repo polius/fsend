@@ -60,9 +60,16 @@ func TestProbeLANListener(t *testing.T) {
 
 // The range doctor names is the range senders derive their port from.
 func TestLANPortRangeMatchesSenders(t *testing.T) {
-	epoch := codepkg.Epoch(time.Now())
-	for i := range 8 {
-		if p := landisc.PortForCode("code-"+strconv.Itoa(i), epoch); p < lanPortFirst || p > lanPortLast {
+	for range 8 {
+		canonical, err := codepkg.Generate(codepkg.Length16)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := codepkg.Derive(canonical)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p := landisc.PortForMaster(id.Master); p < lanPortFirst || p > lanPortLast {
 			t.Fatalf("a sender's port %d is outside %s", p, lanPorts)
 		}
 	}

@@ -364,7 +364,14 @@ func TestHeadlessLocalOnlyInterop(t *testing.T) {
 			})
 			sendErr <- err
 		}()
-		code := <-codeCh
+		var code string
+		select {
+		case code = <-codeCh:
+		case err := <-sendErr:
+			t.Fatalf("headless Send ended before a code: %v", err)
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for the local-only code")
+		}
 		xdg := h.newXDG(t)
 		stdout, stderr, exit := h.runFsendIn(t, xdg, dst, "--local", "--yes", code)
 		if exit != 0 {

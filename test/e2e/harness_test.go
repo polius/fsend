@@ -32,9 +32,9 @@ import (
 // matches the test process. The old authentication build tags are gone.
 const buildTags = ""
 
-// codeRegex matches the canonical 3-4-3 fsend pairing code (Crockford
-// alphabet minus i/l/o).
-var codeRegex = regexp.MustCompile(`[a-hjkmnp-z]{3}-[a-hjkmnp-z]{4}-[a-hjkmnp-z]{3}`)
+// codeRegex matches a displayed v5 code: 16 or 32 Crockford characters in
+// groups of four separated by hyphens.
+var codeRegex = regexp.MustCompile(`(?:[0-9A-HJKMNP-TV-Z]{4}-){3}[0-9A-HJKMNP-TV-Z]{4}(?:-(?:[0-9A-HJKMNP-TV-Z]{4}-){3}[0-9A-HJKMNP-TV-Z]{4})?`)
 
 // h is the singleton harness shared by every test. nil while running
 // under -short.

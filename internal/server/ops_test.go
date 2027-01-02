@@ -2,7 +2,6 @@ package server
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -12,38 +11,45 @@ import (
 	"testing"
 	"time"
 
+	"github.com/polius/fsend/internal/protocol"
 	"github.com/polius/fsend/internal/wire"
 )
 
-// Default (info) logs must not carry the client IP or the slot; debug may.
-func TestAccessLog_PrivateByDefault(t *testing.T) {
-	for _, tc := range []struct {
-		level   slog.Level
-		private bool
-	}{{slog.LevelInfo, true}, {slog.LevelDebug, false}} {
+// Logs carry route pattern and status only; never IP, slot, token, body,
+// signature, or Authorization.
+func TestAccessLog_NoSecrets(t *testing.T) {
+	for _, level := range []slog.Level{slog.LevelInfo, slog.LevelDebug} {
 		var buf bytes.Buffer
 		s := New(Config{
-			LongPollTimeout: 100 * time.Millisecond,
-			Logger:          slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: tc.level})),
+			LongPollTimeout: 50 * time.Millisecond,
+			Logger:          slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: level})),
 		})
 		srv := httptest.NewServer(s.Handler())
-		resp := postJSON(t, srv.URL+"/v1/session/"+testSlot+"/join", nil)
-		resp.Body.Close()
+		created := createSessionKey(t, srv.URL, testKey)
+		joined := joinSessionKey(t, srv.URL, testKey, created)
+		bad := postJSON(t, srv.URL+"/v1/session", CreateSessionRequest{})
+		bad.Body.Close()
 		srv.Close()
 
 		out := buf.String()
-		if !strings.Contains(out, "/v1/session/{slot}/join") {
-			t.Errorf("level %v: route pattern missing from log:\n%s", tc.level, out)
+		if !strings.Contains(out, "/v1/session") {
+			t.Errorf("level %v: route pattern missing from log:\n%s", level, out)
 		}
-		leaks := strings.Contains(out, testSlot) || strings.Contains(out, "127.0.0.1")
-		if leaks == tc.private {
-			t.Errorf("level %v: leaks IP/slot = %v, want %v:\n%s", tc.level, leaks, !tc.private, out)
+		secrets := []string{
+			"7K3M9Q2X4V8BR5TZ", testSlot, created.SessionID, created.SenderToken, joined.ReceiverToken,
+			"127.0.0.1", "Authorization", "Bearer", "sender-password",
+			protocol.EncodeBlob([]byte(testSenderSignaling)),
+			protocol.EncodeBlob([]byte(testReceiverSignaling)),
+		}
+		for _, secret := range secrets {
+			if secret != "" && strings.Contains(out, secret) {
+				t.Errorf("level %v: log leaked %q:\n%s", level, secret, out)
+			}
 		}
 	}
 }
 
-// Create/join answer 426 to clients without a supported protocol header,
-// or below the operator's minimum release; dev builds pass the latter.
+// createRequest helper for gate tests; keep separate keys cheap.
 func TestClientGate(t *testing.T) {
 	s := New(Config{MinClientVersion: "1.5.0"})
 	h := s.Handler()
@@ -60,39 +66,36 @@ func TestClientGate(t *testing.T) {
 		{current, "fsend/dev", 200},
 		{current, "fsend/2.0.0", 200},
 	} {
-		req := httptest.NewRequest(http.MethodPost, "/v1/session",
-			strings.NewReader(fmt.Sprintf(`{"slot":"%032x"}`, i+1)))
+		priv := newTestKey(t)
+		body := mustJSON(t, createRequest(t, priv, testSenderSignaling))
+		req := httptest.NewRequest(http.MethodPost, "/v1/session", bytes.NewReader(body))
 		if tc.proto != "" {
 			req.Header.Set(ProtocolHeader, tc.proto)
 		}
 		req.Header.Set("User-Agent", tc.ua)
+		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		if rec.Code != tc.want {
-			t.Errorf("proto=%q ua=%q: status %d, want %d", tc.proto, tc.ua, rec.Code, tc.want)
+			t.Errorf("case %d proto=%q ua=%q: status %d, want %d", i, tc.proto, tc.ua, rec.Code, tc.want)
 		}
 	}
 }
 
-// /wait hands out the receiver's address: only the sender's token may ask.
 func TestWait_RequiresSenderToken(t *testing.T) {
 	srv := newTestServer(t)
 	created := createSession(t, srv.URL, testSlot)
-	jr := postJSON(t, srv.URL+"/v1/session/"+testSlot+"/join", JoinSessionRequest{})
-	var joined JoinSessionResponse
-	_ = json.NewDecoder(jr.Body).Decode(&joined)
-	jr.Body.Close()
-
+	joined := joinSessionKey(t, srv.URL, testKey, created)
 	for _, tc := range []struct {
 		name, tok string
 		want      int
 	}{
-		{"none", "", 404},
-		{"receiver", joined.RoleToken, 404},
-		{"bogus", "AAAA", 404},
-		{"sender", created.RoleToken, 200},
+		{"none", "", 401},
+		{"receiver", joined.ReceiverToken, 403},
+		{"bogus", "AAAA", 401},
+		{"sender", created.SenderToken, 200},
 	} {
-		resp := postJSONAuth(t, srv.URL+"/v1/session/"+testSlot+"/wait", WaitRequest{}, tc.tok)
+		resp := postJSONAuth(t, srv.URL+"/v1/session/"+created.SessionID+"/wait", WaitRequest{}, tc.tok)
 		resp.Body.Close()
 		if resp.StatusCode != tc.want {
 			t.Errorf("%s token: status %d, want %d", tc.name, resp.StatusCode, tc.want)
@@ -100,17 +103,14 @@ func TestWait_RequiresSenderToken(t *testing.T) {
 	}
 }
 
-// A session reaped while the sender is parked answers 404 (code gone),
-// never 410, which clients read as "server retired".
 func TestWait_ExpiryIs404(t *testing.T) {
 	s := New(Config{LongPollTimeout: 5 * time.Second, UnpairedTTL: time.Millisecond})
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
 	created := createSession(t, srv.URL, testSlot)
-
 	done := make(chan int, 1)
 	go func() {
-		resp := postJSONAuth(t, srv.URL+"/v1/session/"+testSlot+"/wait", WaitRequest{}, created.RoleToken)
+		resp := postJSONAuth(t, srv.URL+"/v1/session/"+created.SessionID+"/wait", WaitRequest{}, created.SenderToken)
 		resp.Body.Close()
 		done <- resp.StatusCode
 	}()
@@ -121,34 +121,31 @@ func TestWait_ExpiryIs404(t *testing.T) {
 	}
 }
 
-// Rotating /64s inside one IPv6 /48 hits the site budget (limit × v6SiteFactor).
 func TestRateLimit_V6SiteBudget(t *testing.T) {
 	const limit = 2
 	s := New(Config{MaxNewSessionsPerMin: limit})
 	h := s.Handler()
 	ok := 0
 	for i := range 20 {
-		remote := fmt.Sprintf("[2001:db8:abcd:%x::1]:443", i+1) // a fresh /64 each time
-		if postCreateDirect(t, h, remote, fmt.Sprintf("%032x", i+1)) == http.StatusOK {
+		remote := fmt.Sprintf("[2001:db8:abcd:%x::1]:443", i+1)
+		if postCreateDirect(t, h, remote, newTestKey(t)) == http.StatusOK {
 			ok++
 		}
 	}
 	if ok != limit*v6SiteFactor {
-		t.Errorf("ok = %d, want %d (the /48 must cap /64 rotation)", ok, limit*v6SiteFactor)
+		t.Errorf("ok = %d, want %d", ok, limit*v6SiteFactor)
 	}
-	// Another /48 is unaffected.
-	if got := postCreateDirect(t, h, "[2001:db8:ffff::1]:443", fmt.Sprintf("%032x", 99)); got != http.StatusOK {
+	if got := postCreateDirect(t, h, "[2001:db8:ffff::1]:443", newTestKey(t)); got != http.StatusOK {
 		t.Errorf("other /48: status %d, want 200", got)
 	}
 }
 
-// RelayPublicAddr overrides the Host-derived relay/STUN address.
 func TestRelayPublicAddr(t *testing.T) {
 	s := New(Config{RelayPublicAddr: "relay.example.com:3478"})
 	s.WithRelay(&fakeRelay{}, 9999)
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
-	if got := createSession(t, ts.URL, testSlot).RelayAddr; got != "relay.example.com:3478" {
-		t.Errorf("relay_addr = %q, want the configured public address", got)
+	if got := createSessionKey(t, ts.URL, testKey).RelayAddr; got != "relay.example.com:3478" {
+		t.Errorf("relay_addr = %q, want configured public address", got)
 	}
 }

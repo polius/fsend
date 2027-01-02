@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/polius/fsend/internal/client"
+	"github.com/polius/fsend/internal/code"
 	"github.com/polius/fsend/internal/config"
 	"github.com/polius/fsend/internal/connpath"
 	"github.com/polius/fsend/internal/conv"
@@ -27,6 +29,7 @@ type cliSendAdapter struct {
 	cfg  *config.Config
 	code string
 
+	waitMu   sync.Mutex
 	waitSpin *uxlog.Spinner
 	waitMsg  string
 
@@ -57,9 +60,17 @@ func newCLISendAdapter(f *flags, plan *sendPlan, cfg *config.Config) *cliSendAda
 	return &cliSendAdapter{f: f, plan: plan, cfg: cfg}
 }
 
-func (a *cliSendAdapter) onCode(code string) {
-	a.code = code
-	a.waitSpin = printSendArtifact(a.f, code, a.plan, withServerOverride(a.cfg).IsDefault())
+func (a *cliSendAdapter) onCode(canonical string) {
+	display := code.Format(canonical)
+	// The code is published asynchronously once pairing allows it, so
+	// onWaiting may already have started the waiting spinner. Stop that
+	// one before replacing the artifact; two live spinners would keep
+	// redrawing over later lines.
+	a.waitMu.Lock()
+	defer a.waitMu.Unlock()
+	a.stopWaitLocked()
+	a.code = display
+	a.waitSpin = printSendArtifact(a.f, display, a.plan, withServerOverride(a.cfg).IsDefault())
 }
 
 func (a *cliSendAdapter) onWaiting(kind client.WaitKind, remaining time.Duration) {
@@ -76,6 +87,8 @@ func (a *cliSendAdapter) onWaiting(kind client.WaitKind, remaining time.Duration
 	if remaining <= expiryWarn {
 		msg = expiringLabel(msg, remaining)
 	}
+	a.waitMu.Lock()
+	defer a.waitMu.Unlock()
 	if a.waitSpin == nil {
 		a.waitSpin = startWaitSpinner(a.f, msg)
 	} else if a.waitMsg != msg {
@@ -85,6 +98,12 @@ func (a *cliSendAdapter) onWaiting(kind client.WaitKind, remaining time.Duration
 }
 
 func (a *cliSendAdapter) stopWait() {
+	a.waitMu.Lock()
+	defer a.waitMu.Unlock()
+	a.stopWaitLocked()
+}
+
+func (a *cliSendAdapter) stopWaitLocked() {
 	a.waitSpin.Stop()
 	a.waitSpin = nil
 }
@@ -307,6 +326,13 @@ func (a *cliSendAdapter) finishSummary() error {
 }
 
 func runSendEngine(ctx context.Context, f *flags, plan *sendPlan, cfg *config.Config) error {
+	codeLength := f.codeLength
+	if !f.codeLengthSet && cfg.CodeLength != 0 {
+		codeLength = cfg.CodeLength
+	}
+	if !code.ValidLength(codeLength) {
+		return fmt.Errorf("%w: invalid code_length %d in config (expected 16 or 32)", fserrors.ErrUsage, codeLength)
+	}
 	a := newCLISendAdapter(f, plan, cfg)
 	defer a.stopWait()
 	hooks := client.SendHooks{
@@ -328,6 +354,7 @@ func runSendEngine(ctx context.Context, f *flags, plan *sendPlan, cfg *config.Co
 		PathMode:     clientPathMode(f),
 		NewSignaling: func() (*signaling.Client, error) { c, _, err := signalingClient(cfg); return c, err },
 		Timing:       client.SendTiming{PairTTL: pairTTL, ExpiryWarn: expiryWarn},
+		CodeLength:   codeLength,
 		Debugf:       debugf,
 		Hooks:        hooks,
 	})

@@ -7,12 +7,17 @@
 - The share code authenticates both sides through CPaceOQUAKE, a hybrid
   post-quantum PAKE, bound to the TLS session. A man in the middle, even
   the server, can't get in.
+- The share code is also the seed of a code-derived Ed25519 identity.
+  Create, Join, and every signaling message (ICE credentials, candidates,
+  control) are signed end to end; the server cannot forge or modify them.
 - The optional `--password` is a high-entropy PSK and an independent
-  second factor.
+  second factor, applied after the code handshake. It is never folded into
+  the code, key derivation, slot, or PAKE.
 - The pairing server never sees the code, password, file names or contents;
   the relay sees only encrypted data and its size/timing.
-- The code is the first secret: whoever uses it first receives the
-  transfer. Add `--password` for a second, independent factor.
+- Default codes are 16 Crockford characters (80 bits); `--code-length=32`
+  generates 32 characters (160 bits) for deployments that want a long-term
+  margin against an untrusted server retaining the public-key verifier.
 - Use `--local` for a transfer that never contacts the server, relay,
   or update checker.
 
@@ -20,36 +25,49 @@
 
 Every route runs **TLS 1.3** between the two devices, never ending at
 the server. On the local network that's TLS over TCP (QUIC as a
-fallback). Across the internet it's QUIC.
+fallback). Across the internet it's QUIC. The TLS key exchange is
+**SecP384r1MLKEM1024** on both control and data connections; no
+classical fallback is offered.
 
 TLS alone authenticates nothing: the sender's certificate is
 self-signed and not checked. Authentication comes from **CPaceOQUAKE**
 (draft-vos-cfrg-pqpake-04): CPace (CPACE-X25519-SHA512) composed with
-OQUAKE over ML-BUA-sKEM-1024. Both sides prove they know the code without
-sending it; the optional password adds a separate PSK check on top. The
-composition is post-quantum if either CPace or OQUAKE holds.
+OQUAKE over ML-BUA-sKEM-1024. Both sides prove they know the full
+selected canonical code without sending it; the optional password adds a
+separate PSK check on top. The composition is post-quantum if either
+CPace or OQUAKE holds.
 
-**Binding.** CPaceOQUAKE uses the TLS exporter (RFC 5705) as its session id.
-Both sides then exchange confirmation tags over the exporter, the PAKE
+**Binding.** CPaceOQUAKE uses the TLS exporter (RFC 5705) as its session
+id. Both sides then exchange confirmation tags over the exporter, the PAKE
 transcript and the direction. A man in the middle has a different TLS
 session with each side, so the tags can't match, and the handshake fails
-(`E022`) before any data moves.
+before any data moves.
 
-**Order.** The receiver sends its tag first, and the sender answers only
-a correct one. So every guess against a sender is a wrong tag that the
-sender sees and counts. A peer that leaves without a tag learns nothing.
+**Signed rendezvous and signaling.** A code determines an Ed25519 keypair
+in the client; the server slot is the 32-byte public key. The sender
+signs Create over the slot, sender nonce, and raw sender signaling bytes.
+The receiver signs Join over the slot, session ID, epoch, server
+challenge, receiver nonce, and raw receiver signaling bytes. Every
+signaling envelope (ICE credentials/candidates/control) is signed over
+slot, session ID, epoch, role, sequence, kind, and raw body. Peers verify
+these signatures before parsing or using any value; server verification
+is only an honest-server abuse control, not trust. A Join challenge is
+fresh per epoch and single-use, and sequence numbers are strictly
+increasing, so replayed or reordered envelopes are rejected. Signaling
+payloads are **signed, not encrypted**: the server sees their contents
+(ICE credentials, candidates, control messages) and metadata. It cannot
+alter or forge them.
 
 **`--password`** is a second, symmetric factor. The sender draws a fresh
 nonce; both sides derive a key with Argon2id over the password and the
 session binding, then exchange role-separated HMAC tags. The password
-never crosses the wire. An attacker who knows the code can attack the
-password offline, so its entropy is the limit; the generated 256-bit
-default makes that infeasible, and a quantum attacker gains nothing extra
-against it. The sender's bare `-p`/`--password`
-suggests a 32-byte password (43 base64url characters, 256 bits); press
-Enter to use it. Pass the same value on the receiver. The sender allows
-3 attempts per pairing and 3 pairings per send: at most 9 guesses. A
-custom password is only as strong as its entropy.
+never crosses the wire and is not an input to the code-derived key or
+the server slot. The receiver discovers the sender first, then can prompt
+for or retry the password; a missing password and a wrong password are
+distinct errors. An attacker who knows the code can attack the password
+offline, so its entropy is the limit; the generated 256-bit default makes
+that infeasible. The sender allows 3 password attempts per pairing/send;
+a custom password is only as strong as its entropy.
 
 If the receiver has a password and the sender claims none, the receiver
 aborts: a sender cannot skip the second factor by pretending it is not
@@ -57,52 +75,58 @@ there.
 
 ## Post-quantum posture
 
-**Encryption.** The TLS key exchange between the devices is
-**SecP384r1MLKEM1024** (P-384 plus ML-KEM-1024, FIPS 203). It's the only
-option offered, so there's no classical fallback to downgrade to, and
-the group the handshake actually settled on is checked after the
-handshake on both the control and data connections — a session that
-somehow negotiated anything else is refused before the PAKE. A passive
-recorder cannot decrypt the transfer with a future quantum computer.
-ML-KEM-1024 is chosen over 768 because the draft's conservative
-attacker-chosen-seed term leaves roughly 104-bit quantum security for
-1024 versus about 75 for 768.
+**Encryption.** The device-to-device TLS key exchange is
+**SecP384r1MLKEM1024** (P-384 plus ML-KEM-1024, FIPS 203). It is the only
+option offered, and the negotiated group is checked after the handshake
+on both control and data connections. A passive recorder cannot decrypt
+the transfer with a future quantum computer. ML-KEM-1024 is chosen over
+768 because the draft's conservative attacker-chosen-seed term leaves
+roughly 104-bit quantum security for 1024 versus about 75 for 768.
 
-**Authentication without a password.** The 45-bit code runs CPaceOQUAKE:
-CPace over X25519 composed with OQUAKE over ML-BUA-sKEM-1024. OQUAKE keeps
-the PAKE post-quantum even if X25519 falls, so an active quantum attacker
-cannot test code guesses offline against the OQUAKE component. The 45 bits
-still bound online guessing, as before.
+**Authentication without a password.** The full canonical code runs
+CPaceOQUAKE: CPace over X25519 composed with OQUAKE over ML-BUA-sKEM-1024.
+OQUAKE keeps the code PAKE post-quantum even if X25519 falls, so an
+active quantum attacker cannot test code guesses offline against the
+OQUAKE component. The code length bounds online guessing.
 
 **Authentication with a password.** The generated password is 32 random
-bytes (256 bits). It is used as a symmetric PSK — Argon2id over the
-password and session binding, then HMAC tags — not as a PAKE. It is a
-second, independent factor: even an attacker who breaks the code PAKE has
-to guess the password, and 256 bits is infeasible (~128-bit quantum
-margin). The receiver refuses a sender that claims no password when it
-expects one.
+bytes (256 bits), used as a symmetric PSK — Argon2id over the password and
+session binding, then HMAC tags — not as a PAKE. Even an attacker who
+breaks the code PAKE has to guess the password. The receiver refuses a
+sender that claims no password when it expects one.
+
+**Classical signature layer.** Ed25519 is used for Create/Join/signaling
+authentication and is not post-quantum. Its private key is derived from
+the code through Argon2id; an active quantum attacker with the code can
+break signing authenticity, though the TLS/CPaceOQUAKE layer still
+protects data confidentiality and peer authentication. Post-quantum
+signature migration is a future protocol decision.
 
 **Status.** CPaceOQUAKE is new and has not been independently audited.
-The implementation and vectors are in the repository; the public audit has
-not been performed.
-
-**Not covered.** The HTTPS connection to the pairing server uses Go's
-defaults, and the server sees metadata. The TLS certificate is Ed25519,
-self-signed and unverified; identity comes from the code and password,
-not the certificate. A custom password is only as strong as its entropy.
+The implementation and vectors are in the repository; an independent
+review remains a release gate.
 
 ## Keys and integrity
 
-- **Fresh identity per session.** The sender makes a new Ed25519 key and
-  a one-hour self-signed certificate, kept in memory only.
-- **TCP route.** The file data travels on a second TLS connection. It
-  counts only after both sides send a tag tying it to the session.
+- **Code-derived identity.** For canonical code `C`, `master =
+  Argon2id(C, SHA-256("fsend-master-salt-v1")[:16], 32 MiB, time=3,
+  lanes=4, 32 bytes)`. `sign_seed = HKDF-SHA256(master, SHA-256(
+  "fsend-kdf-salt-v1"), "fsend-sign-v1", 32)`; Ed25519 keypair comes from
+  that seed. Parameters are fixed protocol-wide, with no clock or UTC-day
+  salt, and the derivation is cached once per process. The password is
+  never an input.
+- **Slot is a verifier, not a capability.** The server slot is the
+  Ed25519 public key. Knowing it does not let an attacker Join or sign
+  anything; possessing the code lets them derive the private key and is
+  authorization to disrupt the transfer.
+- **Fresh transport identity per session.** The sender makes a new
+  transport key and one-hour self-signed certificate, kept in memory only.
+- **TCP route.** File data travels on a second TLS connection that counts
+  only after both sides send a tag tying it to the session.
 - **Integrity.** TLS protects every byte in transit. Each file also
   carries a BLAKE3 root (1 MiB blocks, plus the size). The receiver
-  recomputes it and rejects a mismatch (`E011`). A resumed file's
-  existing part is checked the same way. A clean transfer confirms it in
-  the summary (`All files transferred · 12 files verified (BLAKE3)`),
-  on both ends when both are 1.20.
+  recomputes it and rejects a mismatch (`E011`). A resumed file's existing
+  part is checked the same way.
 
 ## What the pairing server can see
 
@@ -116,79 +140,112 @@ outbound call at all.
 |---|---|
 | File contents, names, sizes, hashes | Never |
 | Device names | Never |
-| The share code | Never, only a value derived from it (the slot) |
+| The share code | Never |
 | `--password` | Never |
-| Slot, session ID, role tokens | Yes, in memory, while the session lasts |
-| Your public IP | Yes, in memory. Not logged by default. |
+| Slot (Ed25519 public key), session ID, signed Create/Join/signaling blobs | Yes, in memory, while the session lasts |
+| ICE candidates and control signaling | Yes, readable but signed; the server cannot alter them undetected |
+| Bearer role tokens | Only SHA-256 hashes in memory; raw tokens appear transiently on live request headers |
+| Your public IP | Yes, in memory; rate-limit key only |
 | Your local addresses | Yes, the ones offered for a direct connection. Link-local, VPN, container and VM interfaces are never sent. |
 | Your fsend version | Yes |
 | Relayed data | Only as encrypted bytes, with their size and timing |
 
-After the first handshake, the two devices re-pair under a slot derived
-from their session secret. It can't be linked to the code.
+After the first handshake, the two devices re-pair under a resume key
+derived from their session binding. It cannot be linked to the code.
 
 **What it writes to disk:** almost nothing.
 
 - No database. Sessions live in memory and expire within an hour.
-- No line per transfer. At the default log level: startup, shutdown,
-  errors, and one line per failed request (route and status, no IP or
-  slot). `FSEND_LOG_LEVEL=debug` adds IPs and slots.
+- No line per transfer. Access logs carry route and status metadata only —
+  never paths, IP addresses, tokens, bodies, signatures, slots, codes, or
+  `Authorization` headers at any log level. Documented deployment
+  requirement: TLS-terminating reverse proxies must not log request bodies
+  or `Authorization` headers.
 - Metrics, if enabled, are totals only, on a separate port.
 
 Don't want to trust the public server? [Run your own](self-hosting.md).
 
 ## Share codes
 
-A code like `abc-defg-jkm` has about **45 bits**: three groups of letters
-from a 23-letter alphabet (no `i`, `l`, `o`).
+A code is Crockford Base32 (`0-9 A-Z` without `I`, `L`, `O`, `U`), 16
+characters (`XXXX-XXXX-XXXX-XXXX`, 80 bits) by default or 32 characters
+(`XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`, 160 bits) with
+`--code-length=32`. Input is case-insensitive and accepts spaces or
+hyphens; other characters (including I/L/O/U and old 10-letter codes)
+are rejected. A truncated 32-character code is a different valid 16
+character code with a different slot, not a downgrade.
 
-- **The server sees a slot, not the code.** The slot is argon2id of the
-  code (8 MiB, 5 passes, a little above one of OWASP's recommended
-  settings), salted with the UTC day, cut to 16 bytes with HKDF.
-  Reversing it means about 2^44 argon2id runs, far more than fit in the
-  hour a code lives, and the daily salt makes precomputed tables useless
-  after midnight. The mDNS name on the local network costs the same to
-  reverse. Up to 1.17 the stretch used 64 MiB and 2 passes: each guess
-  cost about three times as much, and fsend's memory peak was more than
-  twice as high.
-- **One receiver.** After the handshake, both sides switch to a resume
-  key from their session secret. The code is marked used for 10 minutes
-  (`E003`, then `E002`). A receiver that joins but never finishes the
-  handshake doesn't use up the code.
-- **Resume from the same device only.** The receiver keeps the resume
-  key in its config folder (mode `0600`, up to 24 hours). Someone else
-  with the code can't take over a dropped transfer.
+- **The server sees a public-key verifier, not the code.** Each guess of
+  the code requires one Argon2id (32 MiB, 3 passes, 4 lanes) plus Ed25519
+  key generation. The first check is 80 bits in default mode, or 160 bits
+  in 32-character mode.
+- **Server verifier retention is an accepted limitation.** An honest
+  server deletes session state at TTL and never logs the slot; a malicious
+  or compromised server can retain the public key and test code guesses
+  offline indefinitely. Use `--code-length=32` when that matters, and
+  prefer your own server or `--local` for high-assurance transfers.
+- **Local discovery is independently derived.** mDNS name and port come
+  from `HKDF-SHA256(master, kdf_salt, "fsend-landisc-v1", 18)`:
+  `fsend-<16 hex>.local`, port `50000 + uint16_be(bytes[16:18]) % 1000`.
+  It never depends on the password, so the receiver can discover the
+  sender before prompting. The name is an opaque memory-hard verifier.
+- **One receiver, one epoch at a time.** A sender has one waiting session
+  per slot. Join requires a fresh server challenge and a signed Join; a
+  second Join while paired/confirmed or with a stale challenge conflicts.
+  A paired-unconfirmed epoch auto-requeues after 45 seconds (or on explicit
+  release), incrementing the epoch, issuing a new challenge, and
+  invalidating the old receiver token. Once confirmed the session lasts
+  until delete or its TTL.
+- **Generic absence.** Join challenge returns a generic 404 whether a slot
+  is absent, paired, confirmed, or expired; late receivers get `E002`.
 - **Time-limited.** Each wait lasts up to an hour. The code dies when the
   sender exits.
-- **Rate-limited.** The public server allows 30 new sessions and joins
-  per minute per IPv4 address or IPv6 /64 (4× that per /48). It trusts
-  `X-Forwarded-For` only from proxies in `FSEND_SERVER_TRUSTED_PROXIES`.
-  On your own server these limits are off until you set them.
-- **Three failed guesses end the code.** The sender counts every failed
-  PAKE it sees for the code — on the local listener or on a live relay
-  slot — and the third one stops
-  the pairing round (`E046`): the listener closes, the code is dead, and
-  you start a new transfer. A reconnect, a listener restart, or a
-  re-announcement does not reset the count; it lives on the send session,
-  keyed by the code, not on the connection or the client IP. Version and
-  group mismatches are not guesses and are not counted. This is a hard
-  availability trade: someone on the LAN can burn the three tries and
-  force a new code, but cannot buy more guesses.
-- **Not the encryption key.** The code drives the PAKE; the optional
-  password drives the PSK. Neither crosses the network, and neither feeds
-  the TLS encryption keys.
-- **Chosen by fsend.** You can't pick your own code.
+- **Rate-limited.** Deployments can cap new sessions per IP/minute,
+  join/challenge requests per IP/minute and globally, concurrent sessions
+  per IP, and total waiting sessions. The public server's limits are
+  documented in [Self-hosting](self-hosting.md). `X-Forwarded-For` is
+  trusted only from configured proxies.
+- **No hard PAKE-failure kill switch.** Failed PAKE handshakes are bounded
+  by handshake/accept timeouts, session TTLs, requeue/backoff, and server
+  rate limits. A code holder can still disrupt the transfer; an attacker
+  without the code cannot pass the PAKE, but can force timeouts/DoS
+  against a listener (availability is not protected). Password failures
+  remain separately capped at 3 attempts per send.
+- **Code holder disruption is accepted.** Anyone with the full code can
+  derive the signing key and act as either role or disrupt the transfer;
+  possessing the slot/public key alone grants none of that.
+- **Password separation.** Someone who knows the code but not the password
+  can pass the code PAKE and burn password attempts; this is an accepted
+  DoS trade-off. A malicious server alone cannot reach the password gate
+  without the code.
+- **Not the encryption key.** The code drives the PAKE and signing
+  identity; the password drives the separate PSK. Neither crosses the
+  network or directly feeds TLS encryption keys.
 
-**What this does not fix.** A wrong code against the relay produces an
-unknown slot, so the probe gets a 404 and never reaches the sender: those
-joins are bounded by the server's per-network rate limit, not by the
-three-try cap. And anyone who holds an argon2id-derived verifier can
-attack the code offline — the relay holds `Slot(code, epoch)`, and the
-mDNS name is an independent argon2id stretch of the same code. The bound
-there is 45 bits of entropy, the ~6.7 ms cost of one argon2id guess, and
-the one-hour window. It is out of reach for one machine, but it is a
-residual, not zero, and CPaceOQUAKE does not remove it. The LAN name is
-the price of serverless discovery.
+## Resume key
+
+After a successful PAKE, both peers derive a resume key from the session
+binding `B`:
+
+```text
+rendezvous = 16 Crockford chars from HMAC-SHA256(B, "fsend-resume-rendezvous-v3")[0:16],
+             each byte mod 32 mapped to the Crockford alphabet
+secret     = HMAC-SHA256(B, "fsend-resume-secret-v3")  // 32 bytes / 256 bits
+resume_input = LP("fsend-resume-master-v1") || LP(rendezvous_ASCII) || LP(secret)
+resume_master = Argon2id(resume_input, master_salt, 32 MiB, time=3, lanes=4, 32 bytes)
+resume_sign_seed = HKDF-SHA256(resume_master, kdf_salt, "fsend-resume-sign-v1", 32)
+resume_sk/pk = Ed25519(resume_sign_seed); resume_slot = pk
+resume_pake_secret = secret (32 raw bytes)
+```
+
+- Only the two original peers know `B`, so someone who read the code over
+  a shoulder cannot take over a dropped transfer.
+- The resume record is version 3 and old records are discarded. The
+  receiver stores it unencrypted (mode `0600`) in its config folder; anyone
+  who can read that folder could already run fsend as you. The sender
+  keeps it in memory only.
+- Resume uses the same signed Create/Join/signaling protocol and mDNS
+  derivation from `resume_master`; it never uses the password.
 
 ## Local-only transfers
 
@@ -203,8 +260,9 @@ rather than falling back to the server.
 The relay forwards encrypted data. Its protections stop abuse; secrecy
 comes from the encryption.
 
-- **Needs a session.** An allocation requires a session's role token,
-  and returns a random 128-bit relay token.
+- **Needs a session.** An allocation requires a session's 32-byte bearer
+  role token (stored hashed on the server), and returns a random 128-bit
+  relay token.
 - **Return-routability.** Over UDP, a peer registers only by echoing a
   cookie (an HMAC over a server secret, a 30-second epoch, the token and
   its address). A spoofed address never sees the cookie, so the relay
@@ -215,14 +273,6 @@ comes from the encryption.
 
 A malicious relay can drop, delay or watch the volume of traffic. It
 can't read it, change it, or pretend to be a peer.
-
-## The resume key
-
-- It's derived from a secret only the two devices hold, not from the
-  code.
-- The receiver stores it unencrypted (mode `0600`) in its config folder.
-  Anyone who can read that folder could already run fsend as you.
-- The sender keeps it in memory only.
 
 ## Release integrity
 

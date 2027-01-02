@@ -66,9 +66,9 @@ func renderErrorQuiet(t *testing.T, err error) (code int) {
 func TestRenderError_ReceiverResumeCommand(t *testing.T) {
 	t.Cleanup(func() { errorRole, receiveResume = "", "" })
 	errorRole = "receiver"
-	receiveResume = resumeCommand(&flags{outDir: "dl"}, "abc-defg-jkm")
+	receiveResume = resumeCommand(&flags{outDir: "dl"}, "7K3M-9Q2X-4V8B-R5TZ")
 	got := captureStderr(t, func() { renderError(fserrors.ErrTransientFailure, false) })
-	if !strings.Contains(got, "Resume with: fsend abc-defg-jkm --out dl") {
+	if !strings.Contains(got, "Resume with: fsend 7K3M-9Q2X-4V8B-R5TZ --out dl") {
 		t.Errorf("missing the resume command:\n%s", got)
 	}
 }

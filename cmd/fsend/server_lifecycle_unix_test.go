@@ -120,7 +120,7 @@ func TestServerIgnoresStateFile(t *testing.T) {
 
 	ctx := context.Background()
 	done := boot()
-	created, err := signaling.New("http://"+httpAddr, "test").Create(ctx, "")
+	created, err := signaling.New("http://"+httpAddr, "test").Create(ctx, "", 0)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}

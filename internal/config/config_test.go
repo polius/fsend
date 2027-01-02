@@ -45,6 +45,7 @@ func TestSaveLoad_Roundtrip(t *testing.T) {
 	original := &Config{
 		Server:         "relay.example.com:443",
 		ServerPassword: "secret",
+		CodeLength:     32,
 	}
 	if err := Save(original); err != nil {
 		t.Fatalf("Save: %v", err)
@@ -75,6 +76,9 @@ func TestSaveLoad_Roundtrip(t *testing.T) {
 	}
 	if loaded.ServerPassword != original.ServerPassword {
 		t.Errorf("ServerPassword mismatch")
+	}
+	if loaded.CodeLength != 32 {
+		t.Errorf("CodeLength = %d, want 32", loaded.CodeLength)
 	}
 	if loaded.EffectiveServer() != "relay.example.com:443" {
 		t.Errorf("EffectiveServer wrong: %q", loaded.EffectiveServer())
