@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/polius/fsend/internal/connpath"
 	"github.com/polius/fsend/internal/fserrors"
 	"github.com/polius/fsend/internal/quicconn"
 	"github.com/polius/fsend/internal/resume"
@@ -82,6 +83,44 @@ func TestReceiveOver_UnconfirmedNotRetried(t *testing.T) {
 	}
 	if dials != 1 {
 		t.Fatalf("dialed %d times, want 1", dials)
+	}
+}
+
+// PhaseChecking drives the receiver's "Checking existing files" spinner, so
+// it must only fire once a connection to the sender is actually up. A failed
+// dial stays in the connecting phase and reports the retry/error instead.
+func TestReceiveOver_PhaseCheckingOnlyAfterDial(t *testing.T) {
+	const c = "abc-defg-jkm"
+	newState := func(req ReceiveRequest) *recvSessionState {
+		return &recvSessionState{code: c, key: resume.CodeKey(c), req: req}
+	}
+
+	var phases []ReceivePhase
+	req := ReceiveRequest{Hooks: ReceiveHooks{
+		OnPhase: func(p ReceivePhase) { phases = append(phases, p) },
+		RunReceive: func(context.Context, *quicconn.AcceptResult, connpath.Info, int) error {
+			return nil
+		},
+	}}
+
+	link := &Link{Dial: func(context.Context, string) (*quicconn.AcceptResult, error) {
+		return nil, fserrors.ErrPeerAuthFailed
+	}}
+	err := receiveOver(context.Background(), req, newState(req), link, false)
+	if !errors.Is(err, fserrors.ErrPeerAuthFailed) {
+		t.Fatalf("failed dial: err = %v, want ErrPeerAuthFailed", err)
+	}
+	if len(phases) != 0 {
+		t.Fatalf("failed dial emitted phases %v, want none", phases)
+	}
+
+	phases = nil
+	link = &Link{First: &quicconn.AcceptResult{}}
+	if err := receiveOver(context.Background(), req, newState(req), link, false); err != nil {
+		t.Fatalf("linked receive: %v", err)
+	}
+	if len(phases) != 1 || phases[0] != PhaseChecking {
+		t.Fatalf("linked receive emitted phases %v, want [PhaseChecking]", phases)
 	}
 }
 

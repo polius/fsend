@@ -91,9 +91,16 @@ The route shows `direct over internet` or `relay over internet` instead of `loca
   usually means the "allow access?" prompt was cancelled once.
 - **`firewall` has no mark:** doctor couldn't read the rules. Run
   `sudo fsend doctor`.
-- **Everything passes:** something between the devices blocks them, such
-  as Wi-Fi client isolation (guest networks) or a VPN. Try another
-  network or a cable.
+- **`route` shows `!`:** a VPN or policy route (such as Cloudflare WARP's
+  Include mode) sends a LAN address through a tunnel instead of your LAN
+  interface. Doctor names the address and interface. Exclude your local
+  network from the VPN's split tunnel, or disconnect the VPN for the
+  transfer.
+- **Everything else passes:** something between the devices blocks them,
+  such as Wi-Fi client isolation (guest networks). Try another network or
+  a cable. To check a specific device, run `ip route get <other-device-ip>`
+  (or `route get` on macOS): it should name your LAN interface, not a
+  tunnel such as `tun0`, `utun` or `CloudflareWARP`.
 
 ### "Stopped: too many wrong password attempts" (E046)
 

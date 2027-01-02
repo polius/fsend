@@ -29,10 +29,11 @@ import (
 
 // doctorCmd implements `fsend doctor`: a read-only diagnostic covering the
 // pieces a transfer depends on — config, pairing server, the relay over UDP
-// and over its TCP fallback, local address, the local-network listener and
-// the firewall in front of it, mDNS roundtrip. It changes no state. It
-// exits 0 when every check passes and with E043 when any is degraded, so
-// scripts can gate on it; the report says which fallback will kick in.
+// and over its TCP fallback, local address and route, the local-network
+// listener and the firewall in front of it, mDNS roundtrip. It changes no
+// state. It exits 0 when every check passes and with E043 when any is
+// degraded, so scripts can gate on it; the report says which fallback will
+// kick in.
 func doctorCmd() *cobra.Command {
 	var server string
 	c := &cobra.Command{
@@ -273,6 +274,9 @@ func runDoctor(serverFlag string) (failed int) {
 		sayf(false, "network", "no non-loopback address found — only same-machine transfers will work")
 	} else {
 		sayf(true, "network", "LAN address %s", ip)
+	}
+	if c, ok := routeCheck(ip); ok {
+		say(c)
 	}
 	say(ipv6Check(localAddrs()))
 	// The listener first, the firewall after: opening the listener is what
@@ -523,6 +527,10 @@ then the physical interface — as separate rows:
   NAT       whether this machine is behind NAT, from the public
             address the relay saw (informational)
   network   the local LAN address fsend would announce
+  route     whether addresses in that LAN subnet actually leave through
+            the LAN interface (Linux; catches VPNs such as Cloudflare
+            WARP whose policy routes send local addresses through a
+            tunnel)
   IPv6      whether this machine has a global IPv6 address
             (informational)
   listener  opens the local-network listener as a send does (UDP for
