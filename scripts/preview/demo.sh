@@ -14,6 +14,10 @@
 # Nothing here touches your real fsend config or home dir.
 set -euo pipefail
 
+# The recording needs fsend's truecolor dark palette; honouring a caller's
+# NO_COLOR would silently flatten the demo to white text.
+unset NO_COLOR
+
 SESSION=fsenddemo
 ROOT="${FSEND_DEMO_ROOT:-/tmp/fsend-demo}"
 HTTP_ADDR="${FSEND_DEMO_HTTP:-127.0.0.1:8799}"
@@ -122,6 +126,7 @@ export PATH='$shim':"\$PATH"
 export FSEND_NO_UPDATE_CHECK=1
 export FSEND_DEMO_NAME='$5'
 export FSEND_THEME=dark COLORTERM=truecolor
+unset NO_COLOR
 PS1='\[\e[1;38;2;$3m\]$2\[\e[0m\]:\w\$ '
 cd '$4'
 clear
@@ -140,6 +145,16 @@ EOF
   tmux set -t "$SESSION" status off
   tmux set -t "$SESSION" pane-border-status off
   tmux set -t "$SESSION" pane-border-lines spaces   # the divider row stays blank
+  # The divider is blank padding; neutral styles keep tmux from painting
+  # invisible coloured space runs into the cast.
+  tmux set -t "$SESSION" pane-border-style 'fg=default,bg=default'
+  tmux set -t "$SESSION" pane-active-border-style 'fg=default,bg=default'
+  # ptyrec attaches with TERM=xterm-256color; tell tmux that client takes RGB
+  # so the recorder gets fsend's truecolour hexes rather than 256-colour
+  # approximations (and the light SVG can remap them).
+  if ! tmux show-options -s -v terminal-features 2>/dev/null | grep -q 'xterm-256color:RGB'; then
+    tmux set-option -sa terminal-features ',xterm-256color:RGB'
+  fi
   tmux select-pane -t "$P0"  # sender types first; the cursor follows the typist
 }
 
